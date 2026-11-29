@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { DIM_ALPHA, LabelMotion, REST_MS, SIDE_MS, STEADY_MS } from './labelMotion'
+import { DIM_ALPHA, LabelMotion, REST_MS, SHORT_AFTER_MS, SIDE_MS, STEADY_MS } from './labelMotion'
 import type { LabelPlace } from './labelMotion'
 
 const caret = { left: 100, top: 40, right: 102, bottom: 60 }
@@ -81,7 +81,42 @@ describe('LabelMotion (R9)', () => {
     const labels = new LabelMotion()
     labels.place('a', at(false), 0, true)
     labels.moved('a', false, 10)
-    expect(labels.place('a', at(true), 10, false)).toEqual({ y: 60, alpha: 1 })
-    expect(labels.place('a', at(false), 20, false)).toEqual({ y: 26, alpha: 1 })
+    expect(labels.place('a', at(true), 10, false)).toEqual({ y: 60, alpha: 1, short: false })
+    expect(labels.place('a', at(false), 20, false)).toEqual({ y: 26, alpha: 1, short: false })
+  })
+
+  it('gets short a while after it was shown, also while its writer writes on', () => {
+    const labels = new LabelMotion()
+    const short = (t: number, more: Partial<LabelPlace> = {}) =>
+      labels.place('a', at(false, { shortWidth: 14, shortX: 100, ...more }), t, true).short
+    expect(short(0)).toBe(false)
+    for (let t = 100; t < SHORT_AFTER_MS; t += 100) {
+      labels.moved('a', false, t)
+      expect(short(t)).toBe(false)
+    }
+    expect(labels.waitMs(SHORT_AFTER_MS - 100)).toBe(100)
+    labels.moved('a', false, SHORT_AFTER_MS)
+    expect(short(SHORT_AFTER_MS)).toBe(true)
+    // the mouse over where the short label is shows it in full, and a while after it left
+    const hover = { x: 112, y: 30 }
+    expect(short(SHORT_AFTER_MS + 100, { hover })).toBe(false)
+    expect(short(SHORT_AFTER_MS + 200)).toBe(false)
+    expect(short(2 * SHORT_AFTER_MS + 100)).toBe(true)
+    // beyond the short label, not over it
+    expect(short(2 * SHORT_AFTER_MS + 200, { hover: { x: 140, y: 30 } })).toBe(true)
+    // a jump shows it in full
+    labels.moved('a', true, 3 * SHORT_AFTER_MS)
+    expect(short(3 * SHORT_AFTER_MS)).toBe(false)
+    // and coming into view
+    expect(short(4 * SHORT_AFTER_MS)).toBe(true)
+    short(4 * SHORT_AFTER_MS + 10, { inView: false })
+    expect(short(4 * SHORT_AFTER_MS + 20)).toBe(false)
+  })
+
+  it('gets short without animations too, but not shown in full by every move', () => {
+    const labels = new LabelMotion()
+    expect(labels.place('a', at(false), 0, false).short).toBe(false)
+    labels.moved('a', true, SHORT_AFTER_MS)
+    expect(labels.place('a', at(false), SHORT_AFTER_MS, false).short).toBe(true)
   })
 })

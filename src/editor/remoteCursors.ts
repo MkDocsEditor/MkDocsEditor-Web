@@ -5,6 +5,7 @@ import type { DecorationSet } from '@codemirror/view'
 
 import { SURFACE, contrastRatio } from '@/plugins/codeColors'
 import { avatarUrl, loadedAvatarUrl } from '@/services/avatars'
+import { initials } from '@/services/names'
 import type { AvatarOwner } from '@/services/avatars'
 import { instanceName } from '@/sync/session'
 
@@ -93,14 +94,23 @@ class CursorWidget extends WidgetType {
     const label = document.createElement('span')
     label.className = 'cm-remote-caret-label'
     label.style.backgroundColor = this.color
-    label.textContent = this.name
+    // the initials stand in for a missing picture when the label is short (not in its text)
+    label.dataset.initials = initials(this.name)
+    const name = document.createElement('span')
+    name.className = 'cm-remote-caret-name'
+    name.textContent = this.name
+    label.appendChild(name)
     caret.appendChild(label)
     // the profile picture in front of the name, once it is there; without one only the name
+    const withPicture = (url: string) => {
+      label.prepend(avatarImage(url))
+      label.classList.add('cm-remote-caret-label--picture')
+    }
     const loaded = loadedAvatarUrl(this.owner)
-    if (loaded) label.prepend(avatarImage(loaded))
+    if (loaded) withPicture(loaded)
     else
       void avatarUrl(this.owner)
-        ?.then((url) => label.prepend(avatarImage(url)))
+        ?.then(withPicture)
         .catch(() => undefined)
     return caret
   }
@@ -267,6 +277,16 @@ const caretStyles: Parameters<typeof EditorView.baseTheme>[0] = {
     {
       boxShadow: '0 0 0 1px rgba(var(--v-theme-on-surface), 0.6)',
     },
+  // short (`labelMotion`): the picture alone, or the initials without one
+  '.cm-remote-caret-label--short .cm-remote-caret-name': {
+    display: 'none',
+  },
+  '.cm-remote-caret-label--short:not(.cm-remote-caret-label--picture)::before': {
+    content: 'attr(data-initials)',
+  },
+  '.cm-remote-caret-label--short .cm-remote-caret-avatar': {
+    marginRight: '-2px',
+  },
   // a circle the height of the text, in front of the name
   '.cm-remote-caret-avatar': {
     display: 'inline-block',

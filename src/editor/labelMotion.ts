@@ -11,8 +11,12 @@
  *   jump or a cursor that comes into view shows it again.
  * - A label that covers the cursor of the person here fades down too; a mouse over a label or its
  *   cursor (`HOVER_SLACK` around them) shows it.
+ * - A label is short `SHORT_AFTER_MS` after it was shown in full: the picture (or the initials)
+ *   only, so that the names of others do not cover the text all the time. It shows in full when
+ *   its cursor appears, jumps or comes into view, and while the mouse is over it.
  *
- * Without animations, a label takes the side its cursor needs and is shown. Times are those of the
+ * Without animations, a label takes the side its cursor needs and is shown; it gets short the
+ * same, but a jump does not show it in full (every move is one then). Times are those of the
  * frames (`frameNow`).
  */
 export const REST_MS = 2_000
@@ -21,6 +25,7 @@ export const SIDE_MS = 120
 export const LABEL_FADE_MS = 200
 export const DIM_ALPHA = 0.35
 export const HOVER_SLACK = 8
+export const SHORT_AFTER_MS = 3_000
 
 export interface Box {
   left: number
@@ -47,6 +52,9 @@ interface Label {
   alphaFrom: number
   alphaTarget: number
   alphaStart: number | null
+  /** When it was last shown in full for a reason: it gets short `SHORT_AFTER_MS` later. */
+  shownAt: number | null
+  short: boolean
 }
 
 const easeOut = (t: number) => 1 - (1 - t) ** 3
@@ -69,6 +77,9 @@ export interface LabelPlace {
   height: number
   /** Where the label starts. */
   x: number
+  /** The same when it is short; without them the full ones. */
+  shortWidth?: number
+  shortX?: number
   /** Whether it must be below its cursor now; else it is above. */
   below: boolean
   inView: boolean
@@ -101,6 +112,8 @@ export class LabelMotion {
         alphaFrom: 1,
         alphaTarget: 1,
         alphaStart: null,
+        shownAt: null,
+        short: false,
       }
       this.labels.set(key, label)
     }
@@ -121,28 +134,32 @@ export class LabelMotion {
 
   /**
    * Places the label of `key` at `now`: where its top is, relative to the top of its cursor's box
-   * above (`caret.top - height`) as 0, and how visible it is.
+   * above (`caret.top - height`) as 0, how visible it is, and whether it is short.
    */
   place(
     key: string,
     place: LabelPlace,
     now: number,
     animate: boolean,
-  ): { y: number; alpha: number } {
+  ): { y: number; alpha: number; short: boolean } {
     const label = this.label(key)
-    const { caret, height, width, x } = place
+    const { caret, height } = place
     const above = caret.top - height
     if (!animate) {
+      if (label.shownAt === null || !place.inView) label.shownAt = now
       label.below = place.below
       label.placed = false
+      label.jumped = false
       label.alphaFrom = label.alphaTarget = 1
       label.alphaStart = null
       label.sideStart = null
-      return { y: place.below ? caret.bottom : above, alpha: 1 }
+      const y = place.below ? caret.bottom : above
+      return { y, alpha: 1, short: this.shorten(label, place, y, now) }
     }
     const rested = label.movedAt === null || now - label.movedAt >= REST_MS
     const first = !label.placed
     if (first || label.jumped) {
+      label.shownAt = now
       label.placed = true
       label.jumped = false
       label.below = place.below
@@ -157,13 +174,11 @@ export class LabelMotion {
     else if (label.unseen) {
       label.unseen = false
       label.runStart = now
+      label.shownAt = now
     }
-    const box = { left: x, top: y, right: x + width, bottom: y + height }
-    const hover = place.hover
-    const hovered =
-      !!hover &&
-      (contains(inflate(box, HOVER_SLACK), hover.x, hover.y) ||
-        contains(inflate(caret, HOVER_SLACK), hover.x, hover.y))
+    const hovered = this.hovered(label, place, y)
+    const short = this.shorten(label, place, y, now)
+    const box = this.box(label, place, y)
     const steady = !rested && label.runStart !== null && now - label.runStart >= STEADY_MS
     const target = hovered
       ? 1
@@ -179,7 +194,30 @@ export class LabelMotion {
       label.alphaTarget = target
       label.alphaStart = now
     }
-    return { y, alpha: this.alpha(label, now) }
+    return { y, alpha: this.alpha(label, now), short }
+  }
+
+  /** Where the label is at `y`, as long as it is now. */
+  private box(label: Label, place: LabelPlace, y: number): Box {
+    const x = label.short ? (place.shortX ?? place.x) : place.x
+    const width = label.short ? (place.shortWidth ?? place.width) : place.width
+    return { left: x, top: y, right: x + width, bottom: y + place.height }
+  }
+
+  private hovered(label: Label, place: LabelPlace, y: number): boolean {
+    const hover = place.hover
+    return (
+      !!hover &&
+      (contains(inflate(this.box(label, place, y), HOVER_SLACK), hover.x, hover.y) ||
+        contains(inflate(place.caret, HOVER_SLACK), hover.x, hover.y))
+    )
+  }
+
+  /** Whether the label is short now: shown in full long enough, and not under the mouse. */
+  private shorten(label: Label, place: LabelPlace, y: number, now: number): boolean {
+    if (this.hovered(label, place, y)) label.shownAt = now
+    label.short = label.shownAt !== null && now - label.shownAt >= SHORT_AFTER_MS
+    return label.short
   }
 
   /** Whether a label moves or fades at `now`: frames are needed then. */
@@ -193,11 +231,14 @@ export class LabelMotion {
 
   /**
    * How long after `now` a label changes next without anything else happening (its writer rests,
-   * or has written steadily for long enough), null if none waits for that.
+   * has written steadily for long enough, or it was shown in full long enough), null if none waits
+   * for that.
    */
   waitMs(now: number): number | null {
     let next = Infinity
     for (const label of this.labels.values()) {
+      if (!label.short && label.shownAt !== null)
+        next = Math.min(next, label.shownAt + SHORT_AFTER_MS)
       if (label.movedAt === null || now - label.movedAt >= REST_MS) continue
       next = Math.min(next, label.movedAt + REST_MS)
       if (label.runStart !== null && now - label.runStart < STEADY_MS)
