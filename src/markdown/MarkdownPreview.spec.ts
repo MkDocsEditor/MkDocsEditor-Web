@@ -129,6 +129,62 @@ describe('MarkdownPreview', () => {
     wrapper.unmount()
   })
 
+  it('goes to the page of a linked file, and shows the browser where links go', async () => {
+    const open = vi.spyOn(window, 'open')
+    const { wrapper, router } = await setup(
+      '[Plan](Plan%20%28alt%29.pdf) [Suppe](../Kürbissuppe.md) [Web](https://example.com) [oben](#oben) [weg](fehlt.pdf)',
+    )
+    const links = wrapper.findAll('a')
+    // the pages in the app, for the status bar, new tabs and the context menu
+    expect(links.map((a) => a.attributes('href'))).toEqual([
+      '/resource/r-plan',
+      '/document/d-suppe',
+      'https://example.com',
+      '#oben',
+      'fehlt.pdf',
+    ])
+    expect(links[0]!.attributes('data-wiki-href')).toBe('Plan%20%28alt%29.pdf')
+
+    // a modifier: the browser opens it, not the app
+    const ctrl = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })
+    links[0]!.element.dispatchEvent(ctrl)
+    expect(ctrl.defaultPrevented).toBe(false)
+    expect(router.currentRoute.value.name).not.toBe('resource')
+
+    await links[0]!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/resource/r-plan')
+    // not the file itself
+    expect(open).not.toHaveBeenCalled()
+    open.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('goes to the page of a file from an image linked to it', async () => {
+    const { wrapper, router } = await setup('[![Logo](../../logo.png)](../../logo.png)')
+    expect(wrapper.find('a').attributes('href')).toBe('/resource/r-logo')
+    await wrapper.find('img').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/resource/r-logo')
+    wrapper.unmount()
+  })
+
+  it('gives a link back its target when it leaves the tree', async () => {
+    let gone = false
+    const { wrapper } = await setup('[Plan](Plan%20%28alt%29.pdf)', () => {
+      const root = sampleTree()
+      if (gone) root.subsections[0]!.subsections[0]!.resources = []
+      return root
+    })
+    expect(wrapper.find('a').attributes('href')).toBe('/resource/r-plan')
+    gone = true
+    await useTreeStore().load()
+    await flushPromises()
+    expect(wrapper.find('a').attributes('href')).toBe('Plan%20%28alt%29.pdf')
+    expect(wrapper.find('a').attributes('data-wiki-href')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('opens external links in a new tab', async () => {
     const { wrapper } = await setup('[Web](https://example.com)')
     const link = wrapper.find('a')

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import type { RouteLocationRaw } from 'vue-router'
 
 import type { ResourceModel } from '@/api'
 import CopySvgButton from '@/components/resources/CopySvgButton.vue'
 import { useDebounced } from '@/composables/useDebounced'
 import { isSvg } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
-import { openFile } from '@/composables/useOpenFile'
 import { resourceObjectUrl } from '@/services/resourceUrls'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
@@ -81,6 +81,39 @@ async function loadImages(): Promise<void> {
 }
 watch([html, () => tree.root], loadImages, { immediate: true })
 
+/**
+ * The page of the app that a link of the text goes to: the page, folder or file it points to in
+ * the wiki. None for anchors, web addresses and targets not in the tree.
+ */
+function appRoute(href: string): RouteLocationRaw | undefined {
+  if (!href || href.startsWith('#') || isExternalUrl(href)) return undefined
+  const item = resolve(href)
+  return item && { name: item.type, params: { id: item.id } }
+}
+
+/**
+ * Points the links into the wiki at their pages in the app, so that the browser shows where
+ * they go and opens them in a new tab (middle or Ctrl+click, the context menu). The link of the
+ * text stays in `data-wiki-href`; a link whose target went away gets it back.
+ */
+async function linkPages(): Promise<void> {
+  await nextTick()
+  const anchors =
+    container.value?.querySelectorAll<HTMLAnchorElement>('a[href], a[data-wiki-href]') ?? []
+  for (const anchor of anchors) {
+    const href = anchor.dataset.wikiHref ?? anchor.getAttribute('href') ?? ''
+    const route = appRoute(href)
+    if (route) {
+      anchor.dataset.wikiHref = href
+      anchor.setAttribute('href', router.resolve(route).href)
+    } else if (anchor.dataset.wikiHref !== undefined) {
+      anchor.setAttribute('href', href)
+      delete anchor.dataset.wikiHref
+    }
+  }
+}
+watch([html, () => tree.root], linkPages, { immediate: true })
+
 /** The SVG image under the pointer, with a button to copy it as SVG at its top right corner. */
 const svgImage = shallowRef<{ resource: ResourceModel; top: number; right: number } | null>(null)
 let hoveredImage: HTMLImageElement | null = null
@@ -121,15 +154,9 @@ function onScroll(): void {
   if (hoveredImage) placeCopySvg()
 }
 
-function openWithRetry(id: string, name: string): void {
-  openFile(id).catch((e: unknown) =>
-    notify.error(e, 'Could not open the file', () => openWithRetry(id, name)),
-  )
-}
-
 async function onClick(event: MouseEvent): Promise<void> {
   const anchor = (event.target as HTMLElement).closest('a')
-  const href = anchor?.getAttribute('href')
+  const href = anchor?.dataset.wikiHref ?? anchor?.getAttribute('href')
   if (!anchor || !href || event.defaultPrevented || event.button !== 0) return
   if (href.startsWith('#')) return
   if (isExternalUrl(href)) {
@@ -137,11 +164,12 @@ async function onClick(event: MouseEvent): Promise<void> {
     anchor.rel = 'noopener'
     return
   }
+  const route = appRoute(href)
+  // with a modifier the browser opens the page (`linkPages`): a new tab or window
+  if (route && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return
   event.preventDefault()
-  const item = resolve(href)
-  if (item?.type === 'document') await router.push({ name: 'document', params: { id: item.id } })
-  else if (item?.type === 'section') await router.push({ name: 'section', params: { id: item.id } })
-  else if (item?.type === 'resource') openWithRetry(item.id, item.name)
+  // a file goes to its page too, which opens and downloads it
+  if (route) await router.push(route)
   else notify.push(`Link target not found: ${href}`, 'warning')
 }
 

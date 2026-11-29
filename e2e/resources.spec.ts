@@ -201,3 +201,40 @@ test('shows a 3D model that can be turned, and turned back', async ({ page }, te
     .poll(() => page.evaluate(() => (window as unknown as { glLost: boolean }).glLost))
     .toBe(true)
 })
+
+test('a link to a file in a page goes to the page of the file', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'the same on every screen')
+  const folder = await createFolder(testName('Verlinkt', testInfo))
+  const file = await uploadResource(folder.id, 'Liste.txt', 'Mehl\nZucker\n', 'text/plain')
+  const doc = (await (
+    await backendRequest('POST', '/document/', { parent: folder.id, name: 'Einkauf' })
+  ).json()) as { id: string }
+  await login(page)
+  await openEditor(page, doc.id)
+  await page.locator('.cm-content').click()
+  await page.keyboard.insertText('[Die Liste](Liste.txt) und [weg](fehlt.txt)')
+  await page.getByRole('button', { name: 'Preview', exact: true }).click()
+  const link = page.getByTestId('markdown-preview').getByRole('link', { name: 'Die Liste' })
+  await expect(link).toHaveAttribute('href', `/resource/${file.id}`)
+
+  // Ctrl+click: the page of the file in a new tab
+  const [tab] = await Promise.all([
+    page.context().waitForEvent('page'),
+    link.click({ modifiers: ['ControlOrMeta'] }),
+  ])
+  await expect(tab.getByTestId('resource-title')).toHaveText('Liste.txt')
+  await tab.close()
+  await expect(page).toHaveURL(new RegExp(`/document/${doc.id}`))
+
+  // a click: there, in this tab; back to the page
+  await link.click()
+  await expect(page).toHaveURL(new RegExp(`/resource/${file.id}$`))
+  await expect(page.getByTestId('resource-preview')).toContainText('Zucker')
+  await page.goBack()
+  await expect(page).toHaveURL(new RegExp(`/document/${doc.id}`))
+
+  // a link to nothing stays as written
+  await expect(
+    page.getByTestId('markdown-preview').getByRole('link', { name: 'weg' }),
+  ).toHaveAttribute('href', 'fehlt.txt')
+})
