@@ -8,7 +8,7 @@ import {
   mdiOpenInNew,
   mdiPencil,
 } from '@mdi/js'
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
 
 import PageHeader from '@/components/common/PageHeader.vue'
 import BacklinksList from '@/components/references/BacklinksList.vue'
@@ -22,6 +22,16 @@ import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
 import { resourceObjectUrl, resourceVersion } from '@/services/resourceUrls'
 import { useMovedRedirect } from '@/composables/useMovedRedirect'
+import {
+  MAX_STL_BYTES,
+  StlError,
+  boundsOf,
+  formatDimensions,
+  isStl,
+  parseStl,
+  sizeOf,
+} from '@/services/stl'
+import type { Mesh } from '@/services/stl'
 import { formatDate } from '@/services/time'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useMoveStore } from '@/stores/move'
@@ -30,6 +40,9 @@ import { useTransfersStore } from '@/stores/transfers'
 import { useTreeStore } from '@/stores/tree'
 
 const props = defineProps<{ id: string }>()
+
+/** three.js is large: loaded only for a model. */
+const StlViewer = defineAsyncComponent(() => import('@/components/resources/StlViewer.vue'))
 
 const tree = useTreeStore()
 const notify = useNotifyStore()
@@ -49,6 +62,8 @@ const lookingUp = useMovedRedirect(
 )
 const ancestors = computed(() => tree.ancestors(props.id))
 const kind = computed(() => (resource.value ? resourceKind(resource.value) : 'other'))
+const stl = computed(() => !!resource.value && isStl(resource.value))
+const kindLabel = computed(() => (stl.value ? '3D model (STL)' : KIND_LABELS[kind.value]))
 const path = computed(() => tree.path(props.id))
 const modified = computed(() => {
   const time = resource.value?.modtime
@@ -60,6 +75,15 @@ const previewUrl = ref<string | null>(null)
 const previewText = ref<string | null>(null)
 const previewFailed = ref(false)
 const MAX_TEXT = 200_000
+
+/** A 3D model: what was read, why it is not shown, and whether this browser can draw it. */
+const model = shallowRef<Mesh | null>(null)
+const modelProblem = ref<string | null>(null)
+const modelTooLarge = ref(false)
+const noWebGl = ref(false)
+const dimensions = computed(() =>
+  model.value ? formatDimensions(sizeOf(boundsOf(model.value))) : '',
+)
 
 /** Changes when the preview must load again: another resource, or the file was replaced. */
 const previewKey = () =>
@@ -74,9 +98,29 @@ watch(
     previewUrl.value = null
     previewText.value = null
     previewFailed.value = false
+    model.value = null
+    modelProblem.value = null
+    modelTooLarge.value = false
+    noWebGl.value = false
     if (!id || !resource.value) return
     try {
-      if (kind.value === 'text') {
+      if (stl.value) {
+        if (resource.value.filesize > MAX_STL_BYTES) {
+          modelTooLarge.value = true
+          return
+        }
+        const blob = await transfers.track(`Loading “${resource.value.name}”`, (t) =>
+          useApi().getResourceContent(id, t.progress),
+        )
+        const data = await blob.arrayBuffer()
+        if (!current()) return
+        try {
+          model.value = parseStl(data)
+        } catch (error) {
+          if (!(error instanceof StlError)) throw error
+          modelProblem.value = error.message
+        }
+      } else if (kind.value === 'text') {
         const blob = await transfers.track(`Loading “${resource.value.name}”`, (t) =>
           useApi().getResourceContent(id, t.progress),
         )
@@ -177,7 +221,7 @@ async function copyPath(): Promise<void> {
 
       <v-card variant="outlined" class="mb-4">
         <v-list lines="one">
-          <v-list-item title="Kind" :subtitle="KIND_LABELS[kind]" />
+          <v-list-item title="Kind" :subtitle="kindLabel" />
           <v-list-item title="Size" :subtitle="formatSize(resource.filesize)" />
           <v-list-item v-if="modified" title="Modified" :subtitle="modified" />
           <v-list-item title="Path" :subtitle="path" data-testid="resource-path" />
@@ -209,6 +253,30 @@ async function copyPath(): Promise<void> {
         <video v-else-if="previewUrl && kind === 'video'" :src="previewUrl" controls />
         <audio v-else-if="previewUrl && kind === 'audio'" :src="previewUrl" controls />
         <pre v-else-if="previewText !== null" class="resource-view__text">{{ previewText }}</pre>
+        <template v-else-if="model">
+          <p class="text-body-medium mb-2" data-testid="stl-dimensions">
+            {{ dimensions }} · {{ model.triangles.toLocaleString('en') }} triangles
+          </p>
+          <v-alert v-if="noWebGl" type="info" variant="tonal" data-testid="stl-no-webgl">
+            This browser cannot draw 3D models (no WebGL). Download the file to look at it.
+          </v-alert>
+          <StlViewer v-else :mesh="model" @failed="noWebGl = true" />
+          <p class="text-body-small text-medium-emphasis mt-1">
+            Drag to turn, scroll or pinch to zoom, right-drag or two fingers to move. Squares are 10
+            mm.
+          </p>
+        </template>
+        <v-alert v-else-if="modelTooLarge" type="info" variant="tonal" data-testid="stl-too-large">
+          This model is larger than {{ formatSize(MAX_STL_BYTES) }}, too large to show here.
+          <template #append>
+            <v-btn variant="outlined" :prepend-icon="mdiDownload" @click="download">
+              Download
+            </v-btn>
+          </template>
+        </v-alert>
+        <v-alert v-else-if="modelProblem" type="warning" data-testid="stl-problem">
+          The model could not be read: {{ modelProblem }}
+        </v-alert>
         <v-alert v-else-if="previewFailed" type="warning">
           The preview could not be loaded.
         </v-alert>
