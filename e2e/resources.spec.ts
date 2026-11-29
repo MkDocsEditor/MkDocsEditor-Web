@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
@@ -237,4 +239,28 @@ test('a link to a file in a page goes to the page of the file', async ({ page },
   await expect(
     page.getByTestId('markdown-preview').getByRole('link', { name: 'weg' }),
   ).toHaveAttribute('href', 'fehlt.txt')
+})
+
+test('a file downloads from the menu of the tree, under its name', async ({
+  page,
+  isMobile,
+}, testInfo) => {
+  const folder = await createFolder(testName('Herunterladen', testInfo))
+  await uploadResource(folder.id, 'Einkauf Liste.txt', 'Mehl\nZucker\n', 'text/plain')
+  await login(page)
+  await page.goto(`/section/${folder.id}`)
+  const drawer = await openDrawer(page, isMobile)
+  const file = drawer.getByTestId('tree-resource').filter({ hasText: 'Einkauf Liste.txt' })
+  // right click on a desktop, the ⋮ button on a phone
+  if (isMobile) await file.getByTestId('item-actions').click()
+  else await file.click({ button: 'right' })
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('item-download').click(),
+  ])
+  expect(download.suggestedFilename()).toBe('Einkauf Liste.txt')
+  const saved = await download.path()
+  expect(readFileSync(saved, 'utf8')).toBe('Mehl\nZucker\n')
+  // the page stays where it was
+  await expect(page).toHaveURL(new RegExp(`/section/${folder.id}$`))
 })
