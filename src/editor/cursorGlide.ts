@@ -310,6 +310,9 @@ export function animates(view: EditorView): boolean {
 
 const CARET = '.cm-remote-caret[data-peer]'
 
+/** A label that shows the picture or the initials only (`labelMotion`). */
+export const SHORT = 'cm-remote-caret-label--short'
+
 /** The first cursor of a user: the one with the label (the key of `peerKey`). */
 const isFirst = (key: string) => key.startsWith('0 ')
 
@@ -318,6 +321,8 @@ interface LabelInfo {
   /** The box of the cursor without the shift of its glide. */
   caret: Box
   width: number
+  /** Its width when it is short (`SHORT`). */
+  shortWidth: number
   height: number
   below: boolean
   inView: boolean
@@ -505,9 +510,16 @@ class CursorGlider {
       const left = box.left - origin.left - dx
       const top = box.top - origin.top - dy
       const height = label.offsetHeight
+      // both widths, the one it does not have now for a moment
+      const short = label.classList.contains(SHORT)
+      const asIs = label.offsetWidth
+      label.classList.toggle(SHORT, !short)
+      const other = label.offsetWidth
+      label.classList.toggle(SHORT, short)
       labels.set(key, {
         caret: { left, top, right: left + box.width, bottom: top + box.height },
-        width: label.offsetWidth,
+        width: short ? other : asIs,
+        shortWidth: short ? asIs : other,
         height,
         // no room above on the first row; at the start of a row that continues a wrapped line
         // it would cover what was just written in the row above
@@ -697,17 +709,26 @@ class CursorGlider {
       bottom: info.caret.bottom + dy,
     }
     // the cursor stays under the label; a label of a cursor out of sight stays with it
-    const x =
+    const left = (width: number) =>
       box.left > info.right
         ? box.left
-        : Math.max(box.left - info.width, Math.min(box.left, info.right - info.width))
+        : Math.max(box.left - width, Math.min(box.left, info.right - width))
     const hover = this.hover && { x: this.hover.x - origin.left, y: this.hover.y - origin.top }
-    const { y, alpha } = this.labels.place(
+    const { y, alpha, short } = this.labels.place(
       key,
-      { ...info, caret: box, x, localCaret: this.localCaret, hover },
+      {
+        ...info,
+        caret: box,
+        x: left(info.width),
+        shortX: left(info.shortWidth),
+        localCaret: this.localCaret,
+        hover,
+      },
       now,
       animate,
     )
+    const x = left(short ? info.shortWidth : info.width)
+    label.classList.toggle(SHORT, short)
     const shiftX = x - box.left
     const shiftY = y - (box.top - info.height)
     label.style.transform =
