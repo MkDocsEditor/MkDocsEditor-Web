@@ -16,7 +16,13 @@ import { useRoute, useRouter } from 'vue-router'
 import { useDisplay, useTheme } from 'vuetify'
 
 import { ApiError } from '@/api'
-import { showFilesInTree as showFiles, startPage, themeChoice } from '@/composables/preferences'
+import {
+  showFilesInTree as showFiles,
+  startPage,
+  themeChoice,
+  treeSidebar,
+} from '@/composables/preferences'
+import { useSidebar } from '@/composables/sidebar'
 import { isShowInTreeKey, showInTree, showInTreeRequest } from '@/composables/showInTree'
 import ReauthDialog from '@/components/auth/ReauthDialog.vue'
 import NotificationHost from '@/components/common/NotificationHost.vue'
@@ -58,7 +64,10 @@ const { mobile } = useDisplay()
 const showShell = computed(() => auth.isLoggedIn && !route.meta.public)
 /** The wiki needs a full session: a restricted one (2FA setup pending) only sees its account. */
 const showWiki = computed(() => showShell.value && !auth.secondFactorSetupRequired)
-const drawer = ref<boolean | null>(null)
+/** The tree; Vuetify's own opening and closing with the width and the route is off for it. */
+const { open: drawer, dismiss: dismissDrawer } = useSidebar(treeSidebar, mobile, true)
+// on a narrow window the tree covers the page: it goes when the page changes
+watch(() => route.fullPath, dismissDrawer)
 const searchOpen = ref(false)
 const opened = reactive(new Set<string>())
 
@@ -337,6 +346,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       v-if="showWiki"
       v-model="drawer"
       :temporary="mobile"
+      disable-resize-watcher
+      disable-route-watcher
       width="300"
       data-testid="nav-drawer"
     >
@@ -348,7 +359,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           class="font-weight-bold"
           :class="{ 'app-tree__drop': tree.root && dropTarget === tree.root.id }"
           data-testid="tree-root"
-          @click="mobile && (drawer = false)"
+          @click="dismissDrawer"
           @dragover="onRootDragOver"
           @dragleave="dropTarget = null"
           @drop="onRootDrop"
@@ -373,7 +384,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           :opened="opened"
           :show-files="showFiles"
           @toggle="toggle"
-          @navigate="mobile && (drawer = false)"
+          @navigate="dismissDrawer"
         />
       </v-list>
     </v-navigation-drawer>

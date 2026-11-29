@@ -1,5 +1,8 @@
 import type { AuthorHighlightMode } from '@/editor/authorship'
 
+import { local, readJson } from '@/services/storage'
+
+import type { SidebarChoice } from './sidebar'
 import { useStored } from './useStored'
 
 /**
@@ -33,6 +36,22 @@ export const lineNumbers = useStored('mkdocseditor.lineNumbers', true)
 
 /** In split view, scrolling one pane scrolls the other along. Off, both move on their own. */
 export const syncScroll = useStored('mkdocseditor.syncScroll', true)
+
+/** The navigation tree on the left: open on wide windows unless the user closes it. */
+export const treeSidebar = useStored<SidebarChoice>('mkdocseditor.sidebar.tree', 'auto')
+
+/** The files of a page on the right: closed unless the user opens it. */
+export const filesSidebar = useStored<SidebarChoice>(
+  'mkdocseditor.sidebar.files',
+  // until 2026-11 only an open panel on wide windows was remembered, as `true`
+  readJson<boolean>(local(), 'mkdocseditor.filesPanel') === true ? 'open' : 'auto',
+)
+
+/** Lets the sidebars follow the width of the window again. */
+export function resetSidebars(): void {
+  treeSidebar.value = 'auto'
+  filesSidebar.value = 'auto'
+}
 
 /** The width inserted images get, in px (`imageSize`); 0 for their own size. */
 export const imageWidth = useStored('mkdocseditor.imageWidth', 640)

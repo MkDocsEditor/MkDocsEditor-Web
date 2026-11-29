@@ -54,10 +54,12 @@ import { linkDestination } from '@/services/linkPath'
 import {
   authorHighlight,
   fadeIn,
+  filesSidebar,
   imageWidth,
   lineNumbers,
   syncScroll,
 } from '@/composables/preferences'
+import { useSidebar } from '@/composables/sidebar'
 import { useDebounced } from '@/composables/useDebounced'
 import { useStored } from '@/composables/useStored'
 import { instanceColor, instanceId } from '@/sync/instance'
@@ -112,19 +114,10 @@ function showEditor(): void {
   if (mode.value === 'preview') mode.value = mobile.value ? 'edit' : 'split'
 }
 
-/** The files panel; remembered on wide screens, closed by default on phones. */
-const filesStored = useStored('mkdocseditor.filesPanel', false)
-const filesMobile = ref(false)
-const filesOpen = computed<boolean>({
-  get: () => (mobile.value ? filesMobile.value : filesStored.value),
-  set: (open) => {
-    if (mobile.value) filesMobile.value = open
-    else filesStored.value = open
-  },
-})
-function closeFilesOnPhone(): void {
-  if (mobile.value) filesOpen.value = false
-}
+/** The files panel: closed unless the user opens it, then open on any width. */
+const { open: filesOpen, dismiss: closeFilesOnPhone } = useSidebar(filesSidebar, mobile, false)
+// another page in the same view: the overlay of the last one goes, as Vuetify's own drawers do
+watch(() => props.id, closeFilesOnPhone)
 const historyOpen = ref(false)
 
 // QR codes of the page: in its front matter, changed through the editor like typing
@@ -795,6 +788,8 @@ async function share(): Promise<void> {
       v-model="filesOpen"
       location="end"
       :temporary="mobile"
+      disable-resize-watcher
+      disable-route-watcher
       width="320"
       data-testid="files-drawer"
     >
