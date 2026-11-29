@@ -15,8 +15,9 @@ import BacklinksList from '@/components/references/BacklinksList.vue'
 import CopySvgButton from '@/components/resources/CopySvgButton.vue'
 import ItemBreadcrumbs from '@/components/tree/ItemBreadcrumbs.vue'
 import { useApi } from '@/api'
-import { copyText, downloadUrl } from '@/services/clipboard'
+import { copyText } from '@/services/clipboard'
 import { KIND_LABELS, colorFor, formatSize, iconFor, isSvg, resourceKind } from '@/services/icons'
+import { downloadResource } from '@/composables/downloadResource'
 import { openFile } from '@/composables/useOpenFile'
 import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
@@ -148,17 +149,8 @@ async function open(): Promise<void> {
   }
 }
 
-async function download(): Promise<void> {
-  const item = resource.value
-  if (!item) return
-  try {
-    const url = await transfers.track(`Downloading “${item.name}”`, (t) =>
-      resourceObjectUrl(item, t.progress),
-    )
-    downloadUrl(item.name, url)
-  } catch (error) {
-    notify.error(error, 'Download failed', () => void download())
-  }
+function download(): void {
+  if (resource.value) void downloadResource(resource.value)
 }
 
 async function copyPath(): Promise<void> {

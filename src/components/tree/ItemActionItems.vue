@@ -2,6 +2,7 @@
 import {
   mdiAccountGroupOutline,
   mdiDelete,
+  mdiDownload,
   mdiFolderMoveOutline,
   mdiPencil,
   mdiPin,
@@ -9,11 +10,12 @@ import {
 } from '@mdi/js'
 
 import type { TreeItem } from '@/api'
+import { downloadResource } from '@/composables/downloadResource'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useMoveStore } from '@/stores/move'
 import { usePinsStore } from '@/stores/pins'
 
-/** Pin (pages only), rename, move and delete of an item, as entries of a menu. */
+/** Pin (pages only), download (files only), rename, move and delete of an item, as entries of a menu. */
 defineProps<{ item: TreeItem }>()
 
 const move = useMoveStore()
@@ -36,6 +38,15 @@ pins.ensureLoaded()
       :title="pins.isPinned('family', item.id) ? 'Unpin for everyone' : 'Pin for everyone'"
       data-testid="item-pin-family"
       @click="pins.setPinned('family', item.id, !pins.isPinned('family', item.id))"
+    />
+    <v-divider />
+  </template>
+  <template v-if="item.type === 'resource'">
+    <v-list-item
+      :prepend-icon="mdiDownload"
+      title="Download"
+      data-testid="item-download"
+      @click="downloadResource(item)"
     />
     <v-divider />
   </template>
