@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
 import type { FeedEntry } from '@/api'
+import { dashboardFeed } from '@/composables/preferences'
+import { DEFAULT_DASHBOARD_CHOICE } from '@/services/feedFilter'
+import { resetServerFeatures } from '@/services/serverFeatures'
 import { useTreeStore } from '@/stores/tree'
 import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
@@ -27,8 +30,10 @@ function edit(id: string, minute: number, path: string, more: Partial<FeedEntry>
   }
 }
 
-async function setup(entries: FeedEntry[]) {
+async function setup(entries: FeedEntry[], features: string[] = []) {
+  resetServerFeatures()
   const mock = createFetchMock({
+    'GET /server-info/': () => json({ name: 'Wiki', features }),
     'GET /section/': () => json(sampleTree()),
     'GET /pins': () => json({ personal: [], family: [] }),
     'GET /pins/': () => json({ personal: [], family: [] }),
@@ -39,12 +44,16 @@ async function setup(entries: FeedEntry[]) {
   const result = await mountWithPlugins(DashboardView)
   await useTreeStore().load()
   await flushPromises()
-  return result
+  return { ...result, mock }
 }
+
+const feedRequests = (mock: { requests: { url: string }[] }) =>
+  mock.requests.filter((r) => new URL(r.url).pathname.startsWith('/feed')).map((r) => r.url)
 
 describe('DashboardView feed', () => {
   afterEach(() => {
     document.body.innerHTML = ''
+    dashboardFeed.value = { ...DEFAULT_DASHBOARD_CHOICE }
   })
 
   it('folds the edits of a page into one row that opens to them', async () => {
@@ -82,6 +91,46 @@ describe('DashboardView feed', () => {
     await toggle.trigger('click')
     await flushPromises()
     expect(wrapper.findAll('.feed-entry--nested')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('asks for the changes the chips say, and keeps the choice', async () => {
+    const { wrapper, mock } = await setup(
+      [edit('e1', 10, 'Rezepte/Kuchen/Apfelkuchen.md')],
+      ['feed-filters'],
+    )
+    expect(feedRequests(mock).at(-1)).toContain(
+      'kind=created%2Cmoved%2Cedited&itemType=document&exists=true',
+    )
+    expect(feedRequests(mock).at(-1)).not.toContain('author')
+    // external changes are part of everybody's
+    expect(wrapper.get('[data-testid="feed-external"]').classes()).toContain('v-chip--disabled')
+
+    await wrapper.get('[data-testid="feed-who-me"]').trigger('click')
+    await flushPromises()
+    expect(feedRequests(mock).at(-1)).toContain('author=me')
+    await wrapper.get('[data-testid="feed-external"]').trigger('click')
+    await wrapper.get('[data-testid="feed-kind-created"]').trigger('click')
+    await flushPromises()
+    expect(feedRequests(mock).at(-1)).toContain('kind=moved%2Cedited')
+    expect(feedRequests(mock).at(-1)).toContain('author=me%2Cexternal')
+    expect(JSON.parse(localStorage.getItem('mkdocseditor.dashboardFeed')!)).toEqual({
+      who: 'me',
+      external: true,
+      kinds: ['moved', 'edited'],
+    })
+    wrapper.unmount()
+  })
+
+  it('without filters on the server: no chips, and no changes of pages that are gone', async () => {
+    const { wrapper, mock } = await setup([
+      edit('here', 20, 'Rezepte/Kuchen/Apfelkuchen.md'),
+      edit('gone', 10, 'Weg.md', { documentId: undefined }),
+    ])
+    expect(feedRequests(mock).at(-1)).not.toContain('kind=')
+    expect(wrapper.find('[data-testid="feed-filters"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="feed-entry"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="feed-all-activity"]').attributes('href')).toBe('/activity')
     wrapper.unmount()
   })
 })

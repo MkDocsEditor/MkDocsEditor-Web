@@ -409,6 +409,22 @@ export interface FeedRange {
   offset: number
 }
 
+export type FeedKind = FeedEntry['kind']
+export type FeedAuthor = 'me' | 'others' | 'external'
+
+/**
+ * What `GET /feed/` keeps, on servers with `feed-filters` (`docs/dashboard.md` of the backend,
+ * "Filters"). The server filters before it pages, so the client never filters loaded pages.
+ */
+export interface FeedFilter {
+  kinds?: readonly FeedKind[]
+  itemType?: FeedEntry['itemType']
+  /** Only entries whose page or folder is in the tree now; never `deleted` ones. */
+  exists?: boolean
+  /** Entries with at least one author of these: this account, other accounts, disk and server. */
+  authors?: readonly FeedAuthor[]
+}
+
 export interface FeedPage {
   entries: FeedEntry[]
   /** Cursor for the next (older) page, null at the end. */

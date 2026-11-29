@@ -5,7 +5,15 @@ import { expect, test } from '@playwright/test'
 
 import { settingsSection } from './accounts'
 import { MAIN_WIKI } from './backend'
-import { createDocument, documentContent, login, openEditor, testName, userPage } from './helpers'
+import {
+  backendRequest,
+  createDocument,
+  documentContent,
+  login,
+  openEditor,
+  testName,
+  userPage,
+} from './helpers'
 import { BACKEND_URL, USERS } from './ports'
 
 async function features(): Promise<string[]> {
@@ -215,4 +223,48 @@ test('opens an edit at the lines it changed', async ({ browser }, testInfo) => {
     expect(band.y).toBeGreaterThan(before.y + before.height - 1)
     expect(band.y + band.height).toBeGreaterThanOrEqual(added.y + added.height)
   }
+})
+
+test('the dashboard shows the changes that lead to pages, all activity shows everything', async ({
+  browser,
+}, testInfo) => {
+  test.skip(!(await features()).includes('feed-filters'), 'the backend does not filter the feed')
+  const kept = testName('Bleibt', testInfo)
+  const gone = testName('Verschwindet', testInfo)
+  await createDocument(kept)
+  const goneId = await createDocument(gone)
+  expect((await backendRequest('DELETE', `/document/${goneId}/?force=true`)).ok).toBe(true)
+
+  // the pages are by the test user, alice: for bob they are of others
+  const bob = await userPage(browser, USERS.bob)
+  const feed = bob.getByTestId('feed')
+  const keptEntry = feed.getByTestId('feed-entry').filter({ hasText: kept })
+  await expect(async () => {
+    await bob.reload()
+    await expect(keptEntry.first()).toBeVisible({ timeout: 2000 })
+  }).toPass({ timeout: 30_000 })
+  // the page that is gone, created and deleted: neither shows
+  await expect(feed.getByText(gone)).toHaveCount(0)
+
+  // by bob only: none of these; the choice stays after a reload
+  await bob.getByTestId('feed-who-me').click()
+  await expect(keptEntry).toHaveCount(0)
+  await bob.reload()
+  await expect(bob.getByTestId('feed-who-me')).toHaveAttribute('aria-checked', 'true')
+  await expect(keptEntry).toHaveCount(0)
+  await bob.getByTestId('feed-who-others').click()
+  await expect(keptEntry.first()).toBeVisible()
+  await bob.getByTestId('feed-kind-created').click()
+  await expect(keptEntry).toHaveCount(0)
+  await bob.getByTestId('feed-kind-created').click()
+
+  // all activity: the deleted page too, which leads nowhere
+  await bob.getByTestId('feed-all-activity').click()
+  await expect(bob.getByTestId('activity-title')).toBeVisible()
+  const deleted = bob
+    .getByTestId('feed-entry')
+    .filter({ hasText: gone })
+    .filter({ hasText: 'deleted' })
+  await expect(deleted.first()).toBeVisible()
+  await expect(deleted.first()).not.toHaveAttribute('href')
 })
