@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  DIM_ALPHA,
-  LabelMotion,
-  REST_MS,
-  SHORT_AFTER_MS,
-  SIDE_MS,
-  STEADY_MS,
-} from './labelMotion'
+import { DIM_ALPHA, LabelMotion, REST_MS, SHORT_AFTER_MS, SIDE_MS, STEADY_MS } from './labelMotion'
 import type { LabelPlace } from './labelMotion'
 
 const caret = { left: 100, top: 40, right: 102, bottom: 60 }
