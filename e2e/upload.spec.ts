@@ -1,6 +1,14 @@
 import { expect, test } from '@playwright/test'
 
-import { backendRequest, documentContent, editorText, login, openEditor, testName } from './helpers'
+import {
+  backendRequest,
+  createDocument,
+  documentContent,
+  editorText,
+  login,
+  openEditor,
+  testName,
+} from './helpers'
 
 // a 1x1 PNG
 const PNG = Buffer.from(
@@ -26,9 +34,7 @@ test('uploads files into a folder and pasted images into a page', async ({ page 
   const created = await backendRequest('POST', '/section/', { parent: root.id, name })
   expect(created.ok).toBe(true)
   const section = (await created.json()) as Section
-  const doc = (await (
-    await backendRequest('POST', '/document/', { parent: section.id, name: 'Album' })
-  ).json()) as { id: string }
+  const doc = { id: await createDocument('Album', { parent: section.id }) }
 
   await login(page)
   await page.goto(`/section/${section.id}`)
@@ -78,9 +84,7 @@ test('a pasted wide image gets the width last chosen, a small one its own', asyn
       name: testName('Breit', testInfo),
     })
   ).json()) as Section
-  const doc = (await (
-    await backendRequest('POST', '/document/', { parent: section.id, name: 'Panorama' })
-  ).json()) as { id: string }
+  const doc = { id: await createDocument('Panorama', { parent: section.id }) }
   await login(page)
   await openEditor(page, doc.id)
   await page.locator('.cm-content').click()

@@ -1,14 +1,24 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-import { backendRequest, documentContent, editorText, login, openEditor, testName } from './helpers'
+import {
+  backendRequest,
+  documentContent,
+  editorText,
+  login,
+  openEditor,
+  testName,
+  emptyPage,
+} from './helpers'
 
 type Item = { id: string; name: string }
 
 async function create(kind: 'section' | 'document', parent: string, name: string): Promise<Item> {
   const response = await backendRequest('POST', `/${kind}/`, { parent, name })
   expect(response.ok).toBe(true)
-  return (await response.json()) as Item
+  const item = (await response.json()) as Item
+  if (kind === 'document') await emptyPage(item.id)
+  return item
 }
 
 /** `base/Alpha/Seite.md` links to `base/Beta/Ziel.md`. */

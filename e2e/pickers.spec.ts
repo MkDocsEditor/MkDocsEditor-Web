@@ -1,7 +1,15 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-import { backendRequest, editorText, login, openEditor, testName, uploadResource } from './helpers'
+import {
+  backendRequest,
+  editorText,
+  login,
+  openEditor,
+  testName,
+  uploadResource,
+  emptyPage,
+} from './helpers'
 
 // a 1x1 PNG
 const PNG = Buffer.from(
@@ -14,7 +22,9 @@ type Item = { id: string; name: string }
 async function create(kind: 'section' | 'document', parent: string, name: string): Promise<Item> {
   const response = await backendRequest('POST', `/${kind}/`, { parent, name })
   expect(response.ok).toBe(true)
-  return (await response.json()) as Item
+  const item = (await response.json()) as Item
+  if (kind === 'document') await emptyPage(item.id)
+  return item
 }
 
 /** A folder with two subfolders: `Alpha/Seite.md` links to things in `Beta`. */

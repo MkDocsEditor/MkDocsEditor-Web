@@ -1,13 +1,15 @@
 import { expect, test } from '@playwright/test'
 
-import { backendRequest, login, testName } from './helpers'
+import { backendRequest, login, testName, emptyPage } from './helpers'
 
 type Item = { id: string; name: string }
 
 async function create(kind: 'section' | 'document', parent: string, name: string): Promise<Item> {
   const response = await backendRequest('POST', `/${kind}/`, { parent, name })
   expect(response.ok).toBe(true)
-  return (await response.json()) as Item
+  const item = (await response.json()) as Item
+  if (kind === 'document') await emptyPage(item.id)
+  return item
 }
 
 async function folderWithPage(base: string) {

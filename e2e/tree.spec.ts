@@ -1,7 +1,15 @@
 import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
 
-import { createDocument, login, openEditor, openFiles, testName, typeAt } from './helpers'
+import {
+  createDocument,
+  documentContent,
+  login,
+  openEditor,
+  openFiles,
+  testName,
+  typeAt,
+} from './helpers'
 import { E2E_USER } from './ports'
 
 /** How many pages the local copy of the wiki holds. */
@@ -193,4 +201,27 @@ test('renders the preview like the wiki, with images and links', async ({ page }
   // links to other pages stay in the app
   await preview.getByRole('link', { name: 'Kürbissuppe' }).click()
   await expect(page.getByTestId('document-title')).toHaveText('Kürbissuppe')
+})
+
+test('a new page opens with the cursor where its text begins, after the front matter', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Neu', testInfo)
+  await login(page)
+  await openFiles(page)
+  await page.getByTestId('create-fab').click()
+  await page.getByTestId('create-document').click()
+  await page.getByTestId('name-input').locator('input').fill(name)
+  await page.getByTestId('name-confirm').click()
+  await expect(page).toHaveURL(/\/document\/[^/?]+/)
+  const id = new URL(page.url()).pathname.split('/').pop()!
+  const editor = page.locator('.cm-content')
+  await expect(editor).toBeFocused({ timeout: 30_000 })
+  await page.keyboard.type('Hallo')
+  await expect.poll(() => documentContent(id)).toBe(`---\ntitle: ${name}\n---\n\nHallo`)
+
+  // opened again, the page keeps its place: the cursor does not go to the end by itself
+  const other = await createDocument(testName('Alt', testInfo))
+  await openEditor(page, other)
+  await expect(editor).not.toBeFocused()
 })

@@ -51,6 +51,7 @@ import { isImage, resourceKind } from '@/services/icons'
 import { copyText } from '@/services/clipboard'
 import { joinLink } from '@/services/join'
 import { linkDestination } from '@/services/linkPath'
+import { isNewPageText, takeCreated } from '@/services/newDocument'
 import {
   authorHighlight,
   fadeIn,
@@ -239,11 +240,8 @@ const memory = useViewMemory({
   scrollPreview: (anchor) => preview.value?.scrollToAnchor(anchor),
   panes: () => panes.value,
 })
-const { selectedText, replaceSelection, insertSnippets, reveal, revealLine } = useEditorInsertion(
-  editorView,
-  () => text.value,
-  showEditor,
-)
+const { selectedText, replaceSelection, insertSnippets, reveal, revealLine, revealEnd } =
+  useEditorInsertion(editorView, () => text.value, showEditor)
 
 /** Pasted or dropped files go into the folder of the page. */
 const uploading = ref(0)
@@ -339,6 +337,21 @@ watch(
   },
   // after the id watcher below, so a new page's line waits for that page's text
   { flush: 'post' },
+)
+
+/**
+ * A page the user just created: the cursor goes to the end of its front matter, where its text
+ * begins. Only while the text is still the server's front matter; other pages keep their place.
+ */
+watch(
+  () => [ready.value && status.value?.connection !== 'connecting', props.id] as const,
+  ([isReady, id]) => {
+    if (!isReady || !takeCreated(id) || !isNewPageText(text.value)) return
+    memory.cancel()
+    showEditor()
+    revealEnd()
+  },
+  { flush: 'post', immediate: true },
 )
 
 /**

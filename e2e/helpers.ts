@@ -121,13 +121,36 @@ export function testName(base: string, testInfo: TestInfo): string {
   return `${base} ${testInfo.project.name}${repeat}${testInfo.retry > 0 ? ` ${testInfo.retry}` : ''}`
 }
 
-/** Creates a page in the root folder over REST and returns its id. */
-export async function createDocument(name: string): Promise<string> {
-  const tree = (await (await backendRequest('GET', '/section/')).json()) as { id: string }
-  const response = await backendRequest('POST', '/document/', { parent: tree.id, name })
+/**
+ * Creates a page over REST in `parent` (the root folder by default) and returns its id. The
+ * server starts a new page with front matter that has its title; the page is emptied, as tests
+ * expect, unless `frontMatter` keeps it.
+ */
+export async function createDocument(
+  name: string,
+  { parent, frontMatter = false }: { parent?: string; frontMatter?: boolean } = {},
+): Promise<string> {
+  const folder =
+    parent ?? ((await (await backendRequest('GET', '/section/')).json()) as { id: string }).id
+  const response = await backendRequest('POST', '/document/', { parent: folder, name })
   expect(response.ok).toBe(true)
   const doc = (await response.json()) as { id: string }
+  if (!frontMatter) await emptyPage(doc.id)
   return doc.id
+}
+
+/**
+ * Empties a page: the server starts a new page with front matter that has its title, the tests
+ * mostly expect it empty.
+ */
+export async function emptyPage(id: string): Promise<void> {
+  const content = await backendRequest('GET', `/document/${id}/content/`)
+  const revision = content.headers.get('etag')?.replace(/"/g, '')
+  const emptied = await backendRequest('PUT', `/document/${id}/content/`, {
+    content: '',
+    baseRevision: revision,
+  })
+  expect(emptied.ok, await emptied.clone().text()).toBe(true)
 }
 
 export async function documentContent(id: string): Promise<string> {

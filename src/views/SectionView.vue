@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { markCreated } from '@/services/newDocument'
 import {
   mdiOpenInNew,
   mdiFileDocumentPlusOutline,
@@ -95,6 +96,7 @@ async function create(name: string): Promise<void> {
     notify.success(`Created folder “${name}”`)
   } else {
     const doc = await tree.createDocument(parent.id, stripMarkdownExtension(name))
+    markCreated(doc.id)
     await router.push({ name: 'document', params: { id: doc.id } })
   }
 }
