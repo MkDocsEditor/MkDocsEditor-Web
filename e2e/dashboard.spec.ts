@@ -231,7 +231,8 @@ test('the dashboard shows the changes that lead to pages, all activity shows eve
   test.skip(!(await features()).includes('feed-filters'), 'the backend does not filter the feed')
   const kept = testName('Bleibt', testInfo)
   const gone = testName('Verschwindet', testInfo)
-  await createDocument(kept)
+  // with the server's front matter: emptying it would be an edit, which is no creation
+  await createDocument(kept, { frontMatter: true })
   const goneId = await createDocument(gone)
   expect((await backendRequest('DELETE', `/document/${goneId}/?force=true`)).ok).toBe(true)
 
