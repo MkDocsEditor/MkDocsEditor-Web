@@ -8,6 +8,7 @@ import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
+import { asciiStl, binaryStl, cubeTriangles } from '@/test/stlCube'
 import { mountWithPlugins } from '@/test/mount'
 
 import DeleteDialogs from '@/components/tree/DeleteDialogs.vue'
@@ -38,11 +39,33 @@ async function setup(id: string) {
     filesize: 41,
     modtime: '',
   })
+  tree.resources.push(
+    { type: 'resource', id: 'r-cube', name: 'Würfel.stl', filesize: 684, modtime: '' },
+    {
+      type: 'resource',
+      id: 'r-halter',
+      name: 'Halter',
+      mimeType: 'model/stl',
+      filesize: 900,
+      modtime: '',
+    },
+    { type: 'resource', id: 'r-kaputt', name: 'kaputt.stl', filesize: 5, modtime: '' },
+    {
+      type: 'resource',
+      id: 'r-riesig',
+      name: 'riesig.stl',
+      filesize: 60 * 1024 * 1024,
+      modtime: '',
+    },
+  )
   const mock = createFetchMock({
     'GET /section/': () => json(tree),
     'GET /resource/r-text/content/': () => new Response('Hallo Welt'),
     'GET /resource/r-apfel/content/': () => new Response('png'),
     'GET /resource/r-diagram/content/': () => new Response(SVG),
+    'GET /resource/r-cube/content/': () => new Response(binaryStl()),
+    'GET /resource/r-halter/content/': () => new Response(asciiStl(cubeTriangles(40, 12.5))),
+    'GET /resource/r-kaputt/content/': () => new Response('hallo'),
     'DELETE /resource/r-text/': () => new Response(null, { status: 204 }),
   })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
@@ -120,5 +143,47 @@ describe('ResourceView', () => {
     const { wrapper } = await setup('r-gone')
     expect(wrapper.text()).toContain('This file does not exist')
     wrapper.unmount()
+  })
+
+  describe('3D models', () => {
+    it('shows the size of a model, and says so when the browser cannot draw it', async () => {
+      const { wrapper } = await setup('r-cube')
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="stl-dimensions"]')?.textContent).toContain(
+          '20 × 20 × 20 mm · 12 triangles',
+        ),
+      )
+      expect(wrapper.text()).toContain('3D model (STL)')
+      // jsdom has no WebGL
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="stl-no-webgl"]')).not.toBeNull(),
+      )
+      wrapper.unmount()
+    })
+
+    it('knows a model by its type, and reads ASCII', async () => {
+      const { wrapper } = await setup('r-halter')
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="stl-dimensions"]')?.textContent).toContain(
+          '40 × 40 × 12.5 mm',
+        ),
+      )
+      wrapper.unmount()
+    })
+
+    it('says why a model is not shown', async () => {
+      const broken = await setup('r-kaputt')
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="stl-problem"]')).not.toBeNull(),
+      )
+      broken.wrapper.unmount()
+      document.body.innerHTML = ''
+      const large = await setup('r-riesig')
+      expect(document.querySelector('[data-testid="stl-too-large"]')?.textContent).toContain(
+        'larger than 50.0 MB',
+      )
+      expect(large.requests.some((r) => r.url.includes('r-riesig/content'))).toBe(false)
+      large.wrapper.unmount()
+    })
   })
 })

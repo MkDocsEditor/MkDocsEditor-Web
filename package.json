@@ -47,6 +47,7 @@
     "markdown-it-task-lists": "2.1.1",
     "pinia": "4.1.0",
     "qrcode": "1.5.4",
+    "three": "0.187.0",
     "vue": "3.5.44",
     "vue-router": "5.4.0",
     "vuetify": "4.3.1"
@@ -59,6 +60,7 @@
     "@types/jsdom": "30.0.0",
     "@types/node": "22.20.5",
     "@types/qrcode": "1.5.6",
+    "@types/three": "0.187.0",
     "@vitejs/plugin-vue": "6.0.10",
     "@vitest/eslint-plugin": "1.6.28",
     "@vue/eslint-config-typescript": "14.9.0",

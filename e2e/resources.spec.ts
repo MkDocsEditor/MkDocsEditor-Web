@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
 
 import { backendRequest, editorText, login, openEditor, testName, uploadResource } from './helpers'
 
@@ -119,4 +120,84 @@ test('opens a file in a tab of its own, as the server sends it', async ({ page }
   expect(response.headers()['content-security-policy']).toContain("default-src 'none'")
   await expect(tab.locator('rect')).toHaveAttribute('fill', 'red')
   expect(await tab.evaluate(() => window.opener)).toBeNull()
+})
+
+/** A cube of 20 mm, as an ASCII STL. */
+function cubeStl(): string {
+  const c = (x: number, y: number, z: number) => `vertex ${x * 20} ${y * 20} ${z * 20}`
+  const quads = [
+    [c(0, 0, 0), c(0, 1, 0), c(1, 1, 0), c(1, 0, 0)],
+    [c(0, 0, 1), c(1, 0, 1), c(1, 1, 1), c(0, 1, 1)],
+    [c(0, 0, 0), c(1, 0, 0), c(1, 0, 1), c(0, 0, 1)],
+    [c(0, 1, 0), c(0, 1, 1), c(1, 1, 1), c(1, 1, 0)],
+    [c(0, 0, 0), c(0, 0, 1), c(0, 1, 1), c(0, 1, 0)],
+    [c(1, 0, 0), c(1, 1, 0), c(1, 1, 1), c(1, 0, 1)],
+  ]
+  const facet = (corners: string[]) =>
+    `facet normal 0 0 0\nouter loop\n${corners.join('\n')}\nendloop\nendfacet`
+  const facets = quads.flatMap(([p, q, r, s]) => [facet([p!, q!, r!]), facet([p!, r!, s!])])
+  return `solid cube\n${facets.join('\n')}\nendsolid cube\n`
+}
+
+/**
+ * The share of the pixels of the PNG `a` that differ from those of `b`, or, without `b`, from
+ * its top left pixel (the background).
+ */
+async function changed(page: Page, a: Buffer, b?: Buffer): Promise<number> {
+  return page.evaluate(
+    async ([a, b]) => {
+      const read = async (data: string) => {
+        const image = await createImageBitmap(await (await fetch(data)).blob())
+        const canvas = new OffscreenCanvas(image.width, image.height)
+        const context = canvas.getContext('2d')!
+        context.drawImage(image, 0, 0)
+        return context.getImageData(0, 0, image.width, image.height).data
+      }
+      const x = await read(a!)
+      const y = b ? await read(b) : x.map((_, i) => x[i % 4]!)
+      let differ = 0
+      for (let i = 0; i < x.length; i += 4)
+        if ([0, 1, 2].some((c) => Math.abs(x[i + c]! - y[i + c]!) > 16)) differ++
+      return differ / (x.length / 4)
+    },
+    [a, b].map((png) => png && `data:image/png;base64,${png.toString('base64')}`),
+  )
+}
+
+test('shows a 3D model that can be turned, and turned back', async ({ page }, testInfo) => {
+  const folder = await createFolder(testName('Modell', testInfo))
+  const file = await uploadResource(folder.id, 'Würfel.stl', cubeStl())
+  await login(page)
+  await page.goto(`/resource/${file.id}`)
+  await expect(page.getByTestId('stl-dimensions')).toContainText('20 × 20 × 20 mm · 12 triangles')
+  const viewer = page.getByTestId('stl-viewer')
+  const canvas = viewer.locator('canvas')
+  await expect(canvas).toBeVisible()
+  // drawn: much of it is not the background; turned with the mouse, it looks different
+  const before = await canvas.screenshot()
+  expect(await changed(page, before)).toBeGreaterThan(0.1)
+  const box = (await canvas.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 + 20, { steps: 8 })
+  await page.mouse.up()
+  await expect
+    .poll(async () => changed(page, before, await canvas.screenshot()))
+    .toBeGreaterThan(0.05)
+  // reset: as before (but for the button, which has the focus now)
+  await viewer.getByTestId('stl-reset').click()
+  await expect.poll(async () => changed(page, before, await canvas.screenshot())).toBeLessThan(0.01)
+
+  // leaving frees its GL context
+  await canvas.evaluate((el: HTMLCanvasElement) => {
+    ;(window as unknown as { glLost: boolean }).glLost = false
+    el.addEventListener('webglcontextlost', () => {
+      ;(window as unknown as { glLost: boolean }).glLost = true
+    })
+  })
+  await page.locator('.v-breadcrumbs').getByText(folder.name, { exact: true }).click()
+  await expect(viewer).toBeHidden()
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { glLost: boolean }).glLost))
+    .toBe(true)
 })
