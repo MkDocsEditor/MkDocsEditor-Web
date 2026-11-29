@@ -5,7 +5,10 @@ import { computed, ref, watch } from 'vue'
 import type { TreeItem } from '@/api'
 import AppDialog from '@/components/common/AppDialog.vue'
 import TreeBrowser from '@/components/tree/TreeBrowser.vue'
+import { imageWidth } from '@/composables/preferences'
 import { resourceKind } from '@/services/icons'
+import { IMAGE_SIZES, naturalWidth, parseWidth, withWidth } from '@/services/imageSize'
+import { resourceUrl } from '@/services/resources'
 import { describeError } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 
@@ -14,7 +17,8 @@ import { cleanUrl, escapeLinkText, markdownLink } from './markdown'
 /**
  * Picks an image or file for the page: an existing one from anywhere in the wiki, a new upload
  * into a folder of choice (the page's folder by default), or a web address. Emits Markdown with
- * the right relative path: `![alt](path)` for images, `[name](path)` for other files.
+ * the right relative path: `![alt](path)` for images, `[name](path)` for other files. Images get
+ * the width chosen here (`imageSize`), remembered for the next time.
  */
 const props = defineProps<{
   documentId: string
@@ -52,9 +56,30 @@ watch(
 const imageFilter = (item: TreeItem) =>
   !imagesOnly.value || (item.type === 'resource' && resourceKind(item) === 'image')
 
-function pick(item: TreeItem): void {
-  emit('insert', [markdownLink(tree, props.documentId, item, { text: altText.value })])
-  open.value = false
+const widthText = computed({
+  get: () => (imageWidth.value > 0 ? String(imageWidth.value) : ''),
+  set: (text: string) => (imageWidth.value = parseWidth(text)),
+})
+
+/** `markdown` of an image at `source` with the chosen width, if it is wider. */
+async function sized(markdown: string, source: () => string | Blob): Promise<string> {
+  const width = imageWidth.value
+  if (!markdown.startsWith('![') || width <= 0) return markdown
+  return withWidth(markdown, width, await naturalWidth(source()))
+}
+
+const inserting = ref(false)
+
+async function pick(item: TreeItem): Promise<void> {
+  if (inserting.value) return
+  inserting.value = true
+  try {
+    const markdown = markdownLink(tree, props.documentId, item, { text: altText.value })
+    emit('insert', [await sized(markdown, () => resourceUrl(item.id))])
+    open.value = false
+  } finally {
+    inserting.value = false
+  }
 }
 
 const uploadPath = computed(() => tree.folderLabel(uploadSection.value))
@@ -72,7 +97,11 @@ async function onFilesChosen(event: Event): Promise<void> {
     const text = files.length === 1 ? altText.value : ''
     emit(
       'insert',
-      created.map((resource) => markdownLink(tree, props.documentId, resource, { text })),
+      await Promise.all(
+        created.map((resource, i) =>
+          sized(markdownLink(tree, props.documentId, resource, { text }), () => files[i]!),
+        ),
+      ),
     )
     open.value = false
   } catch (error) {
@@ -83,14 +112,19 @@ async function onFilesChosen(event: Event): Promise<void> {
 }
 
 const webValid = computed(() => url.value.trim() !== '')
-function insertWeb(): void {
-  if (!webValid.value) return
+async function insertWeb(): Promise<void> {
+  if (!webValid.value || inserting.value) return
   const address = cleanUrl(url.value)
   const alt = escapeLinkText(
     altText.value.trim() || url.value.trim().split(/[/?#]/).filter(Boolean).pop() || 'image',
   )
-  emit('insert', [`![${alt}](${address})`])
-  open.value = false
+  inserting.value = true
+  try {
+    emit('insert', [await sized(`![${alt}](${address})`, () => address)])
+    open.value = false
+  } finally {
+    inserting.value = false
+  }
 }
 </script>
 
@@ -122,6 +156,37 @@ function insertWeb(): void {
           class="mb-2"
           data-testid="resource-alt"
         />
+        <div class="resource-picker__size mb-2" data-testid="resource-size">
+          <span class="text-body-medium">Image size</span>
+          <v-btn-group density="compact" variant="outlined" divided>
+            <v-btn
+              v-for="size in IMAGE_SIZES"
+              :key="size.width"
+              :active="imageWidth === size.width"
+              :aria-pressed="imageWidth === size.width"
+              color="primary"
+              :data-testid="`resource-size-${size.label.toLowerCase()}`"
+              @click="imageWidth = size.width"
+            >
+              {{ size.label }}
+            </v-btn>
+          </v-btn-group>
+          <v-text-field
+            v-model="widthText"
+            label="Width"
+            suffix="px"
+            inputmode="numeric"
+            placeholder="Own size"
+            persistent-placeholder
+            density="compact"
+            hide-details
+            class="resource-picker__width"
+            data-testid="resource-width"
+          />
+        </div>
+        <p class="text-body-small text-medium-emphasis mb-2">
+          Only limits images that are wider; smaller ones keep their size.
+        </p>
         <template v-if="tab === 'wiki'">
           <v-switch
             v-model="imagesOnly"
@@ -189,6 +254,7 @@ function insertWeb(): void {
           color="primary"
           variant="flat"
           :disabled="!webValid"
+          :loading="inserting"
           data-testid="resource-insert-web"
           @click="insertWeb"
         >
@@ -202,5 +268,14 @@ function insertWeb(): void {
 <style scoped>
 .resource-picker__body {
   min-height: 360px;
+}
+.resource-picker__size {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-space-2) var(--app-space-4);
+}
+.resource-picker__width {
+  flex: 0 0 8rem;
 }
 </style>
