@@ -51,11 +51,18 @@ import { isImage, resourceKind } from '@/services/icons'
 import { copyText } from '@/services/clipboard'
 import { joinLink } from '@/services/join'
 import { linkDestination } from '@/services/linkPath'
-import { authorHighlight, fadeIn, lineNumbers, syncScroll } from '@/composables/preferences'
+import {
+  authorHighlight,
+  fadeIn,
+  imageWidth,
+  lineNumbers,
+  syncScroll,
+} from '@/composables/preferences'
 import { useDebounced } from '@/composables/useDebounced'
 import { useStored } from '@/composables/useStored'
 import { instanceColor, instanceId } from '@/sync/instance'
 import { markdownFor } from '@/services/upload'
+import { naturalWidth, withWidth } from '@/services/imageSize'
 import { wikiPageUrl } from '@/services/wiki'
 import { useAuthStore } from '@/stores/auth'
 import { useNotifyStore } from '@/stores/notify'
@@ -253,7 +260,15 @@ async function upload(files: File[]): Promise<string[]> {
   uploading.value++
   try {
     const created = await tree.uploadFiles(folder, files)
-    return created.map((r) => markdownFor(r.name, isImage(r.name)))
+    // images get the width last chosen in the picker, if they are wider
+    const width = imageWidth.value
+    return await Promise.all(
+      created.map(async (r, i) => {
+        const markdown = markdownFor(r.name, isImage(r.name))
+        if (!isImage(r.name) || width <= 0) return markdown
+        return withWidth(markdown, width, await naturalWidth(files[i]!))
+      }),
+    )
   } catch (error) {
     notify.error(error, 'Upload failed')
     throw error

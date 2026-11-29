@@ -67,3 +67,53 @@ test('uploads files into a folder and pasted images into a page', async ({ page 
   await expect(image).toBeVisible()
   await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1)
 })
+
+test('a pasted wide image gets the width last chosen, a small one its own', async ({
+  page,
+}, testInfo) => {
+  const root = (await (await backendRequest('GET', '/section/')).json()) as Section
+  const section = (await (
+    await backendRequest('POST', '/section/', {
+      parent: root.id,
+      name: testName('Breit', testInfo),
+    })
+  ).json()) as Section
+  const doc = (await (
+    await backendRequest('POST', '/document/', { parent: section.id, name: 'Panorama' })
+  ).json()) as { id: string }
+  await login(page)
+  await openEditor(page, doc.id)
+  await page.locator('.cm-content').click()
+  const paste = (name: string, width: number) =>
+    page.locator('.cm-content').evaluate(
+      async (el, { name, width }) => {
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = 20
+        canvas.getContext('2d')!.fillRect(0, 0, width, 20)
+        const blob = await new Promise<Blob>((done) => canvas.toBlob((b) => done(b!), 'image/png'))
+        const data = new DataTransfer()
+        data.items.add(new File([blob], name, { type: 'image/png' }))
+        el.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+        )
+      },
+      { name, width },
+    )
+  await paste('weit.png', 2000)
+  await expect.poll(() => editorText(page)).toContain('![weit](weit.png){ width="640" }')
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.press('Enter')
+  await paste('klein.png', 100)
+  await expect.poll(() => editorText(page)).toContain('\n![klein](klein.png)')
+  expect(await editorText(page)).not.toContain('klein.png){')
+
+  await page.getByRole('button', { name: 'Preview', exact: true }).click()
+  const image = page.getByTestId('markdown-preview').locator('img[alt="weit"]')
+  await expect(image).toBeVisible()
+  await expect(image).toHaveAttribute('width', '640')
+  // at most as wide as the page: on a phone narrower
+  const shown = (await image.boundingBox())!.width
+  expect(shown).toBeLessThanOrEqual(640)
+  expect(shown).toBeGreaterThan(300)
+})

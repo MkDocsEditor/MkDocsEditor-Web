@@ -33,3 +33,6 @@ export const lineNumbers = useStored('mkdocseditor.lineNumbers', true)
 
 /** In split view, scrolling one pane scrolls the other along. Off, both move on their own. */
 export const syncScroll = useStored('mkdocseditor.syncScroll', true)
+
+/** The width inserted images get, in px (`imageSize`); 0 for their own size. */
+export const imageWidth = useStored('mkdocseditor.imageWidth', 640)
