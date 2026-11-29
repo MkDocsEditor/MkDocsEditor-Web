@@ -3,6 +3,9 @@ import type { AuthorHighlightMode } from '@/editor/authorship'
 import { local, readJson } from '@/services/storage'
 
 import type { SidebarChoice } from './sidebar'
+import type { DashboardFeedChoice } from '@/services/feedFilter'
+import { DEFAULT_DASHBOARD_CHOICE } from '@/services/feedFilter'
+
 import { useStored } from './useStored'
 
 /**
@@ -52,6 +55,12 @@ export function resetSidebars(): void {
   treeSidebar.value = 'auto'
   filesSidebar.value = 'auto'
 }
+
+/** The filter chips of the changes on the dashboard (`dashboardFilter`). */
+export const dashboardFeed = useStored<Partial<DashboardFeedChoice>>(
+  'mkdocseditor.dashboardFeed',
+  DEFAULT_DASHBOARD_CHOICE,
+)
 
 /** The width inserted images get, in px (`imageSize`); 0 for their own size. */
 export const imageWidth = useStored('mkdocseditor.imageWidth', 640)

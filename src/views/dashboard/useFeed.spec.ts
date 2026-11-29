@@ -1,11 +1,16 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, ref } from 'vue'
 
 import type { FeedEntry, FeedPage } from '@/api'
 
-const getFeed = vi.fn<(before?: string) => Promise<FeedPage | null>>()
+import type { FeedFilter } from '@/api'
+
+const getFeed =
+  vi.fn<(before?: string, limit?: number, filter?: FeedFilter) => Promise<FeedPage | null>>()
+const features = vi.fn<() => Promise<readonly string[]>>()
 vi.mock('@/api', () => ({ useApi: () => ({ getFeed }) }))
+vi.mock('@/services/serverFeatures', () => ({ serverFeatures: () => features() }))
 
 import { useLiveStore } from '@/stores/live'
 
@@ -24,6 +29,7 @@ describe('useFeed', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     getFeed.mockReset()
+    features.mockReset().mockResolvedValue([])
   })
 
   it('loads older pages, and a changed first page moves an entry back to the top', async () => {
@@ -32,7 +38,7 @@ describe('useFeed', () => {
     await feed.refresh()
     getFeed.mockResolvedValueOnce({ entries: [at('a', 10)], next: null })
     await feed.loadMore()
-    expect(getFeed).toHaveBeenLastCalledWith('p2', 30)
+    expect(getFeed).toHaveBeenLastCalledWith('p2', 30, undefined)
     expect(feed.entries.value.map((e) => e.id)).toEqual(['c', 'b', 'a'])
     expect(feed.next.value).toBeNull()
 
@@ -51,5 +57,42 @@ describe('useFeed', () => {
     useLiveStore().feedVersion++
     await nextTick()
     expect(getFeed).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends the filter to a server with filters, and loads anew when it changes', async () => {
+    features.mockResolvedValue(['feed-filters'])
+    const filter = ref<FeedFilter>({ exists: true, kinds: ['edited'] })
+    const feed = useFeed({ filter: () => filter.value, withoutFilters: () => false })
+    getFeed.mockResolvedValueOnce({ entries: [at('c', 30)], next: 'p2' })
+    await feed.refresh()
+    expect(getFeed).toHaveBeenLastCalledWith(undefined, 30, { exists: true, kinds: ['edited'] })
+    // the server filtered: everything it gives is shown
+    expect(feed.entries.value.map((e) => e.id)).toEqual(['c'])
+    expect(feed.filterable.value).toBe(true)
+
+    getFeed.mockResolvedValueOnce({ entries: [at('b', 20)], next: null })
+    filter.value = { exists: true, kinds: ['moved'] }
+    await nextTick()
+    await vi.waitFor(() => expect(feed.entries.value.map((e) => e.id)).toEqual(['b']))
+    expect(getFeed).toHaveBeenLastCalledWith(undefined, 30, { exists: true, kinds: ['moved'] })
+    expect(feed.next.value).toBeNull()
+  })
+
+  it('shows what it should of the whole feed of a server without filters', async () => {
+    const feed = useFeed({
+      filter: () => ({ exists: true }),
+      withoutFilters: (entry) => entry.documentId != null,
+    })
+    getFeed.mockResolvedValueOnce({
+      entries: [{ ...at('here', 30), documentId: 'd1' }, at('gone', 20)],
+      next: 'p2',
+    })
+    await feed.refresh()
+    expect(getFeed).toHaveBeenLastCalledWith(undefined, 30, undefined)
+    expect(feed.entries.value.map((e) => e.id)).toEqual(['here'])
+    expect(feed.filterable.value).toBe(false)
+    getFeed.mockResolvedValueOnce({ entries: [at('gone too', 10)], next: null })
+    await feed.loadMore()
+    expect(feed.entries.value.map((e) => e.id)).toEqual(['here'])
   })
 })

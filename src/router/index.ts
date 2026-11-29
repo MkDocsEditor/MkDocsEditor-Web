@@ -68,6 +68,7 @@ export function buildRouter(history: RouterHistory): Router {
       },
       // "What's going on", or the files of the top folder (a setting of the device)
       { path: '/', name: 'home', component: HomeView },
+      { path: '/activity', name: 'activity', component: () => import('@/views/ActivityView.vue') },
       { path: '/files', name: 'files', component: SectionView },
       { path: '/section/:id', name: 'section', component: SectionView, props: true },
       {

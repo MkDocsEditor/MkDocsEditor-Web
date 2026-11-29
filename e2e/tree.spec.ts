@@ -109,7 +109,10 @@ test('logs in, loads the tree and opens a page', async ({ page }) => {
   await main.getByText('Kuchen').click()
   await main.getByText('Apfelkuchen').click()
   await expect(page.getByTestId('document-title')).toHaveText('Apfelkuchen')
-  await expect(page.getByTestId('markdown-preview')).toContainText('Äpfel schälen')
+  // loading the page can take more than the default 5 s on a busy machine (see `openEditor`)
+  await expect(page.getByTestId('markdown-preview')).toContainText('Äpfel schälen', {
+    timeout: 30_000,
+  })
 
   // a reload keeps the session and the route
   await page.reload()

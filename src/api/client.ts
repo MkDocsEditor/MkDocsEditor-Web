@@ -1,4 +1,5 @@
 import type {
+  FeedFilter,
   ActorInfo,
   AuthorshipResponse,
   Backlink,
@@ -396,10 +397,13 @@ export class ApiClient {
     return this.json<Pins>('PUT', urlPath`/pins/${scope}/order`, { json: { documentIds } })
   }
 
-  /** The changes of all pages, newest first; null when the server has no feed. */
-  async getFeed(before?: string, limit = 50): Promise<FeedPage | null> {
+  /** The changes of all pages, newest first; null when the server has no feed. With `filter`
+   * (servers with `feed-filters`) only the entries it keeps. */
+  async getFeed(before?: string, limit = 50, filter?: FeedFilter): Promise<FeedPage | null> {
     const query = new URLSearchParams({ limit: String(limit) })
     if (before) query.set('before', before)
+    // `feed-filters`: the server keeps only what the filter asks for, before it pages
+    for (const [key, value] of filter ? feedQuery(filter) : []) query.set(key, value)
     return nullWhen([404, 405], this.json<FeedPage>('GET', `/feed?${query}`))
   }
 
@@ -568,4 +572,14 @@ async function toApiError(response: Response): Promise<ApiError> {
       Number.isFinite(header) && header > 0 ? header : Number.isFinite(detail) ? detail : null
   }
   return new ApiError(message, response.status, code, details, retryAfter)
+}
+
+/** The query parameters of a feed filter. */
+export function feedQuery(filter: FeedFilter): [string, string][] {
+  const query: [string, string][] = []
+  if (filter.kinds?.length) query.push(['kind', filter.kinds.join(',')])
+  if (filter.itemType) query.push(['itemType', filter.itemType])
+  if (filter.exists) query.push(['exists', 'true'])
+  if (filter.authors?.length) query.push(['author', filter.authors.join(',')])
+  return query
 }

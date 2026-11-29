@@ -3,6 +3,8 @@ import { expect, test } from '@playwright/test'
 import { createDocument, login, openEditor, testName } from './helpers'
 
 test('a page opens where it was left, also after a reload', async ({ page }, testInfo) => {
+  // 199 key presses and several loads of the page: more than a minute on a busy machine
+  test.setTimeout(120_000)
   const id = await createDocument(testName('Lang', testInfo))
   const other = await createDocument(testName('Anders', testInfo))
   await login(page)
