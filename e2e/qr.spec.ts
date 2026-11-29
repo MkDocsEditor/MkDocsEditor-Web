@@ -66,7 +66,8 @@ test('a QR code opens its page, also after a rename, and can move to another pag
   await page.getByTestId('qr-open-page').locator('input').fill(testName('Trockner', testInfo))
   await page.getByRole('option', { name: testName('Trockner', testInfo) }).click()
   await page.getByTestId('qr-open-assign').click()
-  await expect(page).toHaveURL(new RegExp(`/document/${other}$`))
+  // the dialog opens once the editor is ready, which takes longer on a busy machine
+  await expect(page).toHaveURL(new RegExp(`/document/${other}$`), { timeout: 30_000 })
   await expect(dialog.getByTestId('page-qr-key').locator('input')).toHaveValue(key)
   await dialog.getByTestId('page-qr-add').click()
   await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')

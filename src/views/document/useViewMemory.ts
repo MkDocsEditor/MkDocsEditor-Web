@@ -9,7 +9,9 @@ import { recallView, rememberView } from '@/sync/viewMemory'
  * A document opens where it was left on this device: the selection, and how far the editor and
  * the preview were scrolled. Once per opening, as soon as the text is in the editor, and only
  * if nothing else has placed the page first: a link to a line or a change, a join link,
- * following someone, or the user. Whatever places it later wins too, as it comes after.
+ * following someone, or the user. Whatever places it later wins too, as it comes after. A pane
+ * that is hidden then (the editor of a page that opens as preview) goes to its place when it
+ * shows, unless the user placed the page meanwhile.
  */
 export function useViewMemory(options: {
   id: () => string
@@ -30,10 +32,15 @@ export function useViewMemory(options: {
   let editorAnchor: ScrollAnchor | undefined
   let previewAnchor: ScrollAnchor | undefined
   let oldView: EditorView | null = null
+  /** Places restored while their pane was hidden: they go there when it shows. */
+  let pendingEditor: ScrollAnchor | undefined
+  let pendingPreview: ScrollAnchor | undefined
 
   function onInput(event: Event): void {
     const panes = options.panes()
-    if (panes && event.target instanceof Node && panes.contains(event.target)) cancel()
+    if (!panes || !(event.target instanceof Node) || !panes.contains(event.target)) return
+    pendingEditor = pendingPreview = undefined
+    cancel()
   }
 
   function listen(on: boolean): void {
@@ -45,7 +52,7 @@ export function useViewMemory(options: {
 
   function settle(id: string): void {
     settledId = id
-    listen(false)
+    listen(!!pendingEditor || !!pendingPreview)
   }
 
   /** Something else places the page: no restore for this opening. */
@@ -76,6 +83,7 @@ export function useViewMemory(options: {
       oldView = before === undefined ? null : options.view()
       settledId = null
       editorAnchor = previewAnchor = undefined
+      pendingEditor = pendingPreview = undefined
       listen(true)
     },
     // before the editor of the old document goes away
@@ -92,9 +100,8 @@ export function useViewMemory(options: {
       ] as const,
     ([id, ready, view, loaded]) => {
       if (settledId === id || !ready || !view || view === oldView || !loaded) return
-      settle(id)
       const remembered = recallView(id, view.state.doc.length)
-      if (!remembered) return
+      if (!remembered) return settle(id)
       editorAnchor = remembered.editor
       previewAnchor = remembered.preview
       view.dispatch({
@@ -103,11 +110,34 @@ export function useViewMemory(options: {
           remembered.main,
         ),
       })
-      if (options.editorShown() && editorAnchor) options.scrollEditor(editorAnchor)
-      if (options.previewShown() && previewAnchor && !options.previewFollows())
-        options.scrollPreview(previewAnchor)
+      if (editorAnchor) {
+        if (options.editorShown()) options.scrollEditor(editorAnchor)
+        else pendingEditor = editorAnchor
+      }
+      if (previewAnchor) {
+        if (!options.previewShown()) pendingPreview = previewAnchor
+        else if (!options.previewFollows()) options.scrollPreview(previewAnchor)
+      }
+      settle(id)
     },
     { flush: 'post', immediate: true },
+  )
+
+  // a pane that was hidden at the restore shows: to its place
+  watch(
+    () => [options.editorShown(), options.previewShown()] as const,
+    ([editorShown, previewShown]) => {
+      if (editorShown && pendingEditor) {
+        options.scrollEditor(pendingEditor)
+        pendingEditor = undefined
+      }
+      if (previewShown && pendingPreview) {
+        if (!options.previewFollows()) options.scrollPreview(pendingPreview)
+        pendingPreview = undefined
+      }
+      if (settledId === options.id() && !pendingEditor && !pendingPreview) listen(false)
+    },
+    { flush: 'post' },
   )
 
   function onPageHidden(): void {

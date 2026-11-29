@@ -87,14 +87,29 @@ export async function backendRequest(
   user: User = E2E_USER,
   baseUrl = BACKEND_URL,
 ): Promise<Response> {
-  return fetch(`${baseUrl}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${await bearerToken(user, baseUrl)}`,
-      'Content-Type': 'application/json',
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+  const send = async () =>
+    fetch(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${await bearerToken(user, baseUrl)}`,
+        'Content-Type': 'application/json',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  const response = await send()
+  // some requests (app tokens) need a login of the last 10 minutes; the cached one may be older
+  // in a long run: a fresh login, once
+  if (response.status === 403) {
+    const answer = (await response
+      .clone()
+      .json()
+      .catch(() => null)) as { code?: string } | null
+    if (answer?.code === 'reauth-required') {
+      forgetBearer(user, baseUrl)
+      return send()
+    }
+  }
+  return response
 }
 
 /**
