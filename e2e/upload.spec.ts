@@ -112,8 +112,12 @@ test('a pasted wide image gets the width last chosen, a small one its own', asyn
   const image = page.getByTestId('markdown-preview').locator('img[alt="weit"]')
   await expect(image).toBeVisible()
   await expect(image).toHaveAttribute('width', '640')
-  // at most as wide as the page: on a phone narrower
-  const shown = (await image.boundingBox())!.width
-  expect(shown).toBeLessThanOrEqual(640)
-  expect(shown).toBeGreaterThan(300)
+  // at most as wide as the page: on a phone narrower. Polled: the preview can render the image
+  // anew between the checks above and here, and a detached one has no box.
+  await expect
+    .poll(async () => {
+      const width = (await image.boundingBox())?.width ?? 0
+      return width > 300 && width <= 640
+    })
+    .toBe(true)
 })
