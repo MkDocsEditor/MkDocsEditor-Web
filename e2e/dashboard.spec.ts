@@ -118,7 +118,8 @@ test('the feed says who changed which page, and opens it at the change', async (
 }, testInfo) => {
   test.skip(!(await features()).includes('feed'), 'the backend has no feed')
   const name = testName('Neuigkeit', testInfo)
-  const id = await createDocument(name)
+  // with the server's front matter: emptying it would be a change of its own in the feed
+  const id = await createDocument(name, { frontMatter: true })
   const alice = await userPage(browser, USERS.alice)
   await openEditor(alice, id)
   await alice.locator('.cm-content').click()
@@ -171,7 +172,8 @@ test('the feed says who changed which page, and opens it at the change', async (
 test('opens an edit at the lines it changed', async ({ browser }, testInfo) => {
   test.skip(!(await features()).includes('feed-ranges'), 'the backend has no changed lines')
   const name = testName('Nachtrag', testInfo)
-  const id = await createDocument(name)
+  // with the server's front matter: emptying it would be a change of its own in the feed
+  const id = await createDocument(name, { frontMatter: true })
   // a page that is there before the edit, so only the new lines are the change
   const filler = Array.from({ length: 60 }, (_, i) => `Zeile ${i + 1}`).join('\n\n')
   writeFileSync(
