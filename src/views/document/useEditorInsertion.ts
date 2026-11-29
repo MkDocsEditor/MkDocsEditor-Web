@@ -85,5 +85,19 @@ export function useEditorInsertion(
     view.focus()
   }
 
-  return { selectedText, replaceSelection, insertSnippets, reveal, revealLine }
+  /** Puts the cursor at the end of the text, once the text is there. */
+  function revealEnd(attempt = 0): void {
+    const view = editorView()
+    if (!view || view.state.doc.length < text().length) {
+      if (attempt < 200) revealTimer = setTimeout(() => revealEnd(attempt + 1), 50)
+      return
+    }
+    view.dispatch({
+      selection: EditorSelection.cursor(view.state.doc.length),
+      scrollIntoView: true,
+    })
+    view.focus()
+  }
+
+  return { selectedText, replaceSelection, insertSnippets, reveal, revealLine, revealEnd }
 }

@@ -3,7 +3,15 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-import { backendRequest, editorText, login, openEditor, testName, uploadResource } from './helpers'
+import {
+  backendRequest,
+  createDocument,
+  editorText,
+  login,
+  openEditor,
+  testName,
+  uploadResource,
+} from './helpers'
 
 // a 1x1 PNG
 const PNG = Buffer.from(
@@ -69,9 +77,7 @@ test('the files panel lists and inserts files of the page', async ({
 }, testInfo) => {
   const name = testName('Panel', testInfo)
   const folder = await createFolder(name)
-  const doc = (await (
-    await backendRequest('POST', '/document/', { parent: folder.id, name: 'Seite' })
-  ).json()) as { id: string }
+  const doc = { id: await createDocument('Seite', { parent: folder.id }) }
 
   await login(page)
   await openEditor(page, doc.id)
@@ -208,9 +214,7 @@ test('a link to a file in a page goes to the page of the file', async ({ page },
   test.skip(testInfo.project.name !== 'desktop', 'the same on every screen')
   const folder = await createFolder(testName('Verlinkt', testInfo))
   const file = await uploadResource(folder.id, 'Liste.txt', 'Mehl\nZucker\n', 'text/plain')
-  const doc = (await (
-    await backendRequest('POST', '/document/', { parent: folder.id, name: 'Einkauf' })
-  ).json()) as { id: string }
+  const doc = { id: await createDocument('Einkauf', { parent: folder.id }) }
   await login(page)
   await openEditor(page, doc.id)
   await page.locator('.cm-content').click()

@@ -8,6 +8,7 @@ import {
   openEditor,
   testName,
   typeAt,
+  emptyPage,
 } from './helpers'
 import { storedCopyText } from './storedCopies'
 
@@ -17,7 +18,9 @@ async function create(kind: 'section' | 'document', name: string, parent?: strin
   const root = (await (await backendRequest('GET', '/section/')).json()) as Item
   const response = await backendRequest('POST', `/${kind}/`, { parent: parent ?? root.id, name })
   expect(response.ok).toBe(true)
-  return (await response.json()) as Item
+  const item = (await response.json()) as Item
+  if (kind === 'document') await emptyPage(item.id)
+  return item
 }
 
 async function rename(kind: 'section' | 'document', id: string, name: string): Promise<Item> {
