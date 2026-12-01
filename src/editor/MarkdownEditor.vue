@@ -24,7 +24,7 @@ import type { AuthorHighlightMode } from './authorship'
 import { isLocalEdit, sessionBinding } from './binding'
 import { keepView } from './keepView'
 import { appearance, forgetRevealEnd, revealEnds, revealHeads } from './appearance'
-import { codeTheme, lineNumberGutter, markdownMarkTags } from './codeTheme'
+import { codeTheme, lineNumberGutter, markdownHighlight, markdownMarkTags } from './codeTheme'
 import { formattingKeymap } from './formatting'
 import type { FormatName } from './formatting'
 import { lineHistory } from './lineHistory'
@@ -123,7 +123,7 @@ onMounted(() => {
       markdown({
         base: markdownLanguage,
         codeLanguages: languages,
-        extensions: [markdownMarkTags],
+        extensions: [markdownMarkTags, markdownHighlight],
       }),
       codeTheme(),
       gutter.of(props.lineNumbers ? lineNumberGutter() : []),

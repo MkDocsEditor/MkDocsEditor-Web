@@ -90,7 +90,7 @@ describe('renderMarkdown', () => {
 
   it('marks blocks with their source line', () => {
     const el = dom('# Titel\n\nAbsatz')
-    expect(el.querySelector('h1')?.dataset.sourceLine).toBe('0')
+    expect(el.querySelector('h2')?.dataset.sourceLine).toBe('0')
     expect(el.querySelector('p')?.dataset.sourceLine).toBe('2')
   })
 })
@@ -132,7 +132,9 @@ describe('extensions of the wiki (mkdocs.yml)', () => {
   })
 
   it('gives headings their anchor and a permalink (toc)', () => {
-    const el = dom('## Erste Hilfe\n\n## Erste Hilfe\n\n## Eigene {#mein-anker}')
+    const el = dom('# Erste Hilfe\n\n# Erste Hilfe\n\n# Eigene {#mein-anker}\n\n###### Tief')
+    // `baselevel: 2`: `#` is an h2, nothing goes deeper than h6
+    expect(el.querySelector('h6')?.textContent).toBe('Tief¶')
     const ids = [...el.querySelectorAll('h2')].map((h) => h.id)
     expect(ids).toEqual(['erste-hilfe', 'erste-hilfe_1', 'mein-anker'])
     expect(el.querySelector('h2 a.headerlink')?.getAttribute('href')).toBe('#erste-hilfe')

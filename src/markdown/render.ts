@@ -269,7 +269,8 @@ function pageHeader(meta: PageMeta, hasHeading: boolean, error: string | undefin
   const status = meta.status
     ? `<span class="md-status md-status--${escapeHtml(meta.status.toLowerCase())}">${escapeHtml(statusLabel(meta.status))}</span>`
     : ''
-  // Material takes the title as the heading of a page without one
+  // Material takes the title as the heading of a page without an h1; with `toc` `baselevel: 2`
+  // the `#` of the text is an h2, so the title always shows
   if (meta.title && !hasHeading) {
     parts.push(
       `<h1 data-source-line="0">${escapeHtml(meta.title)}${status ? ` ${status}` : ''}</h1>`,

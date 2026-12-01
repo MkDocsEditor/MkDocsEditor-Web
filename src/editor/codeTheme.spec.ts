@@ -4,7 +4,13 @@ import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { ADMONITION, codeTheme, lineNumberGutter, markdownMarkTags } from './codeTheme'
+import {
+  ADMONITION,
+  codeTheme,
+  lineNumberGutter,
+  markdownHighlight,
+  markdownMarkTags,
+} from './codeTheme'
 
 let view: EditorView | null = null
 
@@ -12,7 +18,7 @@ function editor(doc: string, extra = false): EditorView {
   const state = EditorState.create({
     doc,
     extensions: [
-      markdown({ base: markdownLanguage, extensions: [markdownMarkTags] }),
+      markdown({ base: markdownLanguage, extensions: [markdownMarkTags, markdownHighlight] }),
       codeTheme(),
       extra ? lineNumberGutter() : [],
     ],
@@ -53,6 +59,14 @@ describe('codeTheme', () => {
     const backtick = classOf('`')
     for (const cls of [heading, bullet, code, backtick]) expect(cls).toBeTruthy()
     expect(new Set([heading, bullet, code, backtick]).size).toBe(4)
+  })
+
+  it('highlights ==marked== text (pymdownx.mark), not a lone ==', () => {
+    const v = editor('a ==marked== b, x == y')
+    const spans = [...v.contentDOM.querySelectorAll('span')]
+    const marked = spans.find((s) => s.textContent === 'marked')
+    expect(marked?.className).toBeTruthy()
+    expect(spans.filter((s) => s.textContent === '==')).toHaveLength(2)
   })
 
   it('shows line numbers when asked', () => {
