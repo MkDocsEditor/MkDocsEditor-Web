@@ -96,10 +96,13 @@ const SYMBOLS: [RegExp, string][] = [
   [/\(r\)/gi, '®'],
   [/(?<!\w)c\/o(?!\w)/g, '℅'],
   [/\+\/-/g, '±'],
-  [/<-->/g, '↔'],
-  [/-->/g, '→'],
-  [/<--/g, '←'],
   [/=\/=/g, '≠'],
+]
+/** Arrows, the double one first; plain strings, they are no HTML to filter. */
+const ARROWS: [string, string][] = [
+  ['<-->', '↔'],
+  ['-->', '→'],
+  ['<--', '←'],
 ]
 
 const FRACTIONS: Record<string, string> = {
@@ -131,6 +134,7 @@ function ordinalSuffix(number: string): string {
 function replaceSymbols(text: string): string {
   let result = text
   for (const [pattern, symbol] of SYMBOLS) result = result.replace(pattern, symbol)
+  for (const [arrow, symbol] of ARROWS) result = result.replaceAll(arrow, symbol)
   return result.replace(FRACTION, (match, fraction: string) => FRACTIONS[fraction] ?? match)
 }
 

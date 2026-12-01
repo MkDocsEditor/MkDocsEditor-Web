@@ -47,13 +47,15 @@ const html = window.MkDocsRenderer.renderMarkdown(
 const page = window.document.createElement('div')
 page.innerHTML = html
 
-assert.equal(page.querySelector('h1')?.textContent, 'Title')
-assert.equal(page.querySelector('h1')?.getAttribute('data-source-line'), '3')
+// toc `baselevel: 2`: the front matter title is the h1, `#` an h2 with its permalink
+assert.equal(page.querySelector('h1')?.textContent, 'front matter')
+assert.equal(page.querySelector('h2')?.textContent, 'Title¶')
+assert.equal(page.querySelector('h2')?.getAttribute('data-source-line'), '3')
 assert.equal(page.querySelector('img')?.getAttribute('src'), './my%20plan.png')
 assert.equal(page.querySelector('.admonition.warning .admonition-title')?.textContent, 'Careful')
 assert.ok(page.querySelector('pre.hljs .hljs-keyword'), 'code is highlighted')
 assert.equal(page.querySelector('script'), null, 'the output is sanitized')
-assert.ok(!html.includes('front matter'), 'front matter is not rendered')
+assert.ok(!html.includes('title:'), 'front matter is not rendered as text')
 
 // the languages the Android app had before it used this bundle, including aliases of them
 for (const language of [
