@@ -27,6 +27,7 @@ import { isShowInTreeKey, showInTree, showInTreeRequest } from '@/composables/sh
 import ReauthDialog from '@/components/auth/ReauthDialog.vue'
 import NotificationHost from '@/components/common/NotificationHost.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
+import KioskBar from '@/components/kiosk/KioskBar.vue'
 import TransferIndicator from '@/components/common/TransferIndicator.vue'
 import MoveDialog from '@/components/move/MoveDialog.vue'
 import DeleteDialogs from '@/components/tree/DeleteDialogs.vue'
@@ -247,7 +248,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       </v-app-bar-title>
       <SearchBar v-if="showShell && showWiki" @open="searchOpen = true" />
       <template v-if="showShell" #append>
-        <v-menu v-if="!auth.anonymous">
+        <KioskBar />
+        <!-- while a family member uses a kiosk screen, their account settings stay closed -->
+        <v-menu v-if="!auth.anonymous && !auth.kioskAccount">
           <template #activator="{ props }">
             <v-badge
               :model-value="pendingRequests > 0"
@@ -330,8 +333,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               :to="{ name: 'references' }"
               data-testid="menu-references"
             />
-            <v-divider />
+            <!-- a kiosk has no keyboard to sign in again -->
+            <v-divider v-if="!auth.isKiosk" />
             <v-list-item
+              v-if="!auth.isKiosk"
               :prepend-icon="mdiLogout"
               title="Sign out"
               data-testid="menu-logout"

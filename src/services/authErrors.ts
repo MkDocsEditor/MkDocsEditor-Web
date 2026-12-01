@@ -47,6 +47,10 @@ export function describeAuthError(error: unknown): string | null {
       return 'Passkeys are not set up on this server.'
     case 'account-disabled':
       return 'This account is disabled. Ask an admin.'
+    case 'kiosk-acting':
+      return 'Not on the shared screen. Do this on your own device.'
+    case 'invalid-pattern':
+      return 'The pattern is not valid: connect 4 to 9 dots.'
     case 'rate-limited':
       return error.retryAfter
         ? `Too many attempts. Please wait ${waitText(error.retryAfter)}.`

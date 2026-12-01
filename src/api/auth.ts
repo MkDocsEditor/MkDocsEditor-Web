@@ -17,6 +17,8 @@ import type {
   DeviceLink,
   GitRemoteStatus,
   InstanceSettings,
+  KioskSwitched,
+  KioskUser,
   LinkInfo,
   LinkInspection,
   LoginResponse,
@@ -287,6 +289,33 @@ export class AuthApi {
 
   denyOAuthRequest(id: string): Promise<{ redirectUrl: string }> {
     return this.send('POST', urlPath`/oauth/requests/${id}/deny`)
+  }
+
+  // kiosk (`docs/auth.md`, kiosk switch)
+
+  setKioskPattern(pattern: readonly number[]): Promise<void> {
+    return this.send('PUT', '/account/kiosk-pattern', { pattern })
+  }
+
+  deleteKioskPattern(): Promise<void> {
+    return this.del('/account/kiosk-pattern')
+  }
+
+  kioskUsers(): Promise<KioskUser[]> {
+    return this.get('/kiosk/users')
+  }
+
+  /** A wrong pattern is a 401 `invalid-pattern`, not the end of the session. */
+  kioskSwitch(userId: string, pattern: readonly number[]): Promise<KioskSwitched> {
+    return this.send('POST', '/kiosk/switch', { userId, pattern }, true)
+  }
+
+  kioskTouch(): Promise<{ actingUntil: string }> {
+    return this.send('POST', '/kiosk/touch')
+  }
+
+  kioskReturn(): Promise<void> {
+    return this.send('POST', '/kiosk/return')
   }
 
   // admin

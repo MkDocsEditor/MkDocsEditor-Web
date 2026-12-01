@@ -6,6 +6,7 @@ import {
   mdiDotsVertical,
   mdiKeyChange,
   mdiLogout,
+  mdiMonitorAccount,
 } from '@mdi/js'
 import { computed, onMounted, ref } from 'vue'
 
@@ -88,6 +89,16 @@ function changeRole(user: AdminUser, role: Role): void {
     user,
     () => api.updateUser(user.id, { role }),
     `${user.displayName} is now ${roleLabel(role)}`,
+  )
+}
+
+/** A kiosk account is a shared screen family members switch to themselves on; readers only. */
+function toggleKiosk(user: AdminUser): void {
+  const kiosk = !user.kiosk
+  void act(
+    user,
+    () => api.updateUser(user.id, { kiosk }),
+    kiosk ? `${user.displayName} is a kiosk account` : `${user.displayName} is no kiosk account`,
   )
 }
 
@@ -210,6 +221,7 @@ onMounted(load)
               disabled
             </v-chip>
             <v-chip v-if="user.status === 'deleted'" size="x-small" class="ml-1">deleted</v-chip>
+            <v-chip v-if="user.kiosk" size="x-small" color="tertiary" class="ml-1">kiosk</v-chip>
             <v-chip v-if="user.id === auth.user?.id" size="x-small" color="primary" class="ml-1">
               you
             </v-chip>
@@ -251,6 +263,17 @@ onMounted(load)
                     :disabled="user.status !== 'active'"
                     data-testid="user-reset"
                     @click="afterMenu(() => startReset(user))"
+                  />
+                  <v-list-item
+                    v-if="user.kiosk !== undefined && (user.kiosk || user.role === 'reader')"
+                    :prepend-icon="mdiMonitorAccount"
+                    :title="user.kiosk ? 'No kiosk account' : 'Make kiosk account'"
+                    :subtitle="
+                      user.kiosk ? undefined : 'A shared screen: others switch to themselves'
+                    "
+                    :disabled="user.status !== 'active'"
+                    data-testid="user-kiosk"
+                    @click="afterMenu(() => toggleKiosk(user))"
                   />
                   <v-list-item
                     :prepend-icon="mdiLogout"
