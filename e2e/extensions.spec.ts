@@ -59,7 +59,7 @@ test('the preview renders the Markdown extensions of the wiki', async ({ page },
 
   // an anchor link scrolls the preview to the heading, the page stays the same
   const url = page.url()
-  const heading = preview.locator('h2#ende')
+  const heading = preview.locator('#ende')
   await expect(heading).not.toBeInViewport()
   await preview.getByRole('link', { name: 'Zum Ende' }).click()
   await expect(heading).toBeInViewport()
