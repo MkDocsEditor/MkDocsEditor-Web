@@ -47,6 +47,8 @@ import mark from 'markdown-it-mark'
 import taskLists from 'markdown-it-task-lists'
 
 import { admonitionPlugin } from './admonition'
+import { permalinksPlugin } from './permalinks'
+import { pymdownxPlugin } from './pymdownx'
 import { blankFrontMatter, parseFrontMatter } from './frontMatter'
 import type { PageMeta } from './frontMatter'
 import { spacedLinksPlugin } from './spacedLinks'
@@ -113,22 +115,97 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 }
 
+/** A fenced code block's info as superfences reads it: `lang attr="…"` or `{.lang attr="…"}`. */
+interface FenceInfo {
+  lang: string
+  title?: string
+  /** First line number. */
+  start: number
+}
+
+function parseFenceInfo(info: string): FenceInfo {
+  const trimmed = info.trim()
+  const braced = /^\{(.*)\}$/.exec(trimmed)
+  const body = braced ? braced[1]! : trimmed
+  const lang = braced
+    ? (/(?:^|\s)\.([\w#+.-]+)/.exec(body)?.[1] ?? '')
+    : (/^[^\s{]*/.exec(body)?.[0] ?? '')
+  const attrs = new Map<string, string>()
+  for (const match of body.matchAll(/([\w-]+)=(?:"([^"]*)"|'([^']*)'|(\S+))/g)) {
+    attrs.set(match[1]!, match[2] ?? match[3] ?? match[4] ?? '')
+  }
+  const start = Number(attrs.get('linenums'))
+  return {
+    lang,
+    ...(attrs.get('title') ? { title: attrs.get('title')! } : {}),
+    start: Number.isInteger(start) && start > 0 ? start : 1,
+  }
+}
+
+/** Highlighted code; plain text without a known language (codehilite with `guess_lang: false`). */
+function highlight(code: string, lang: string): string {
+  return lang && hljs.getLanguage(lang)
+    ? hljs.highlight(code, { language: lang, ignoreIllegals: true }).value
+    : escapeHtml(code)
+}
+
+/** A code block as codehilite with `linenums` shows it: line numbers, and the title on top. */
+function codeBlock(code: string, { lang, title, start }: FenceInfo): string {
+  const known = lang && hljs.getLanguage(lang)
+  const lines = code.replace(/\n$/, '').split('\n').length
+  const numbers = Array.from({ length: lines }, (_, i) => start + i).join('\n')
+  const heading = title ? `<span class="filename">${escapeHtml(title)}</span>` : ''
+  const codeClass = known ? ` class="language-${escapeHtml(lang)}"` : ''
+  return (
+    `<div class="highlight">${heading}<pre class="hljs linenums">` +
+    `<span class="linenos" aria-hidden="true">${numbers}</span>` +
+    `<code${codeClass}>${highlight(code, lang)}</code></pre></div>\n`
+  )
+}
+
+/** `#!python code` or `:::python code`: highlighted inline code (pymdownx.inlinehilite). */
+const INLINE_HILITE = /^(?:#!|:::)([\w#+.-]+) ([\s\S]+)$/
+
+/** Fences with their info read; markdown-it's `meta` of a token is not typed for it. */
+const fenceInfo = new WeakMap<object, FenceInfo>()
+
 function createRenderer(): MarkdownIt {
-  const md = markdownIt({
-    html: true,
-    linkify: true,
-    typographer: false,
-    highlight(code, lang) {
-      const language = lang.split(/\s+/)[0] ?? ''
-      if (language && hljs.getLanguage(language)) {
-        const html = hljs.highlight(code, { language, ignoreIllegals: true }).value
-        return `<pre class="hljs"><code class="language-${escapeHtml(language)}">${html}</code></pre>`
-      }
-      return `<pre class="hljs"><code>${escapeHtml(code)}</code></pre>`
-    },
+  const md = markdownIt({ html: true, linkify: true, typographer: false })
+
+  // magiclink: web addresses with a scheme, and ones starting with www. or ftp.
+  md.linkify.set({ fuzzyLink: true })
+  const match = md.linkify.match.bind(md.linkify)
+  md.linkify.match = (text: string) =>
+    match(text)?.filter((link) => link.schema !== '' || /^(www|ftp)\./i.test(link.raw)) ?? null
+
+  // superfences reads the info of a fence before markdown-it-attrs would take its braces
+  md.core.ruler.after('block', 'fence_info', (state) => {
+    for (const token of state.tokens) {
+      if (token.type !== 'fence') continue
+      fenceInfo.set(token, parseFenceInfo(token.info))
+      token.info = ''
+    }
   })
+  md.renderer.rules.fence = (tokens, idx) => {
+    const token = tokens[idx]!
+    return codeBlock(token.content, fenceInfo.get(token) ?? parseFenceInfo(token.info))
+  }
+  md.renderer.rules.code_block = (tokens, idx) =>
+    codeBlock(tokens[idx]!.content, { lang: '', start: 1 })
+  md.renderer.rules.code_inline = (tokens, idx) => {
+    const content = tokens[idx]!.content
+    const hilite = INLINE_HILITE.exec(content)
+    if (!hilite) return `<code>${escapeHtml(content)}</code>`
+    const [, lang, code] = hilite
+    const known = hljs.getLanguage(lang!)
+    const codeClass = known ? ` language-${escapeHtml(lang!)}` : ''
+    return `<code class="highlight${codeClass}">${highlight(code!, lang!)}</code>`
+  }
+
   md.use(spacedLinksPlugin)
   md.use(admonitionPlugin)
+  md.use(permalinksPlugin)
+  md.use(pymdownxPlugin)
   md.use(footnote)
   md.use(taskLists, { enabled: false, label: true })
   md.use(deflist)

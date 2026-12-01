@@ -113,6 +113,65 @@
   background: var(--md-mark-background);
   color: inherit;
 }
+/* pymdownx.critic */
+.markdown-preview ins.critic {
+  background: rgba(0, 200, 83, 0.15);
+  text-decoration: underline;
+}
+.markdown-preview del.critic {
+  background: rgba(255, 23, 68, 0.15);
+}
+.markdown-preview .critic.comment {
+  color: rgba(var(--md-on-surface-rgb), 0.6);
+  font-style: italic;
+}
+.markdown-preview .critic.comment::before {
+  content: '💬 ';
+  font-style: normal;
+}
+/* toc permalink: shown when the pointer is on the heading */
+.markdown-preview .headerlink {
+  margin-left: 0.4em;
+  color: rgba(var(--md-on-surface-rgb), 0.35);
+  text-decoration: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.markdown-preview :hover > .headerlink,
+.markdown-preview .headerlink:focus {
+  opacity: 1;
+}
+.markdown-preview .headerlink:hover {
+  color: var(--md-primary);
+}
+/* codehilite with linenums, superfences title */
+.markdown-preview pre.linenums {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 14px;
+}
+.markdown-preview .linenos {
+  font-family: ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  white-space: pre;
+  text-align: right;
+  color: rgba(var(--md-on-surface-rgb), 0.4);
+  user-select: none;
+}
+.markdown-preview .highlight .filename {
+  display: block;
+  font-size: 0.85em;
+  font-weight: 600;
+  padding: 6px 14px;
+  background: var(--md-code-background);
+  border: 1px solid rgba(var(--md-border-color-rgb), 0.08);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+}
+.markdown-preview .highlight .filename + pre {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
 .markdown-preview .footnotes {
   font-size: 0.9em;
   color: rgba(var(--md-on-surface-rgb), 0.75);
