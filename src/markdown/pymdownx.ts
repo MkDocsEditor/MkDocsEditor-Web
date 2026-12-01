@@ -134,7 +134,7 @@ function ordinalSuffix(number: string): string {
 function replaceSymbols(text: string): string {
   let result = text
   for (const [pattern, symbol] of SYMBOLS) result = result.replace(pattern, symbol)
-  for (const [arrow, symbol] of ARROWS) result = result.replaceAll(arrow, symbol)
+  for (const [arrow, symbol] of ARROWS) result = result.split(arrow).join(symbol)
   return result.replace(FRACTION, (match, fraction: string) => FRACTIONS[fraction] ?? match)
 }
 
