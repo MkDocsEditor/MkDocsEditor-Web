@@ -118,7 +118,7 @@ describe('DocumentView', () => {
     expect(wrapper.find('[data-testid="document-title"]').text()).toBe('Apfelkuchen')
     expect(wrapper.find('.cm-content').text()).toContain('Lecker.')
     await vi.waitFor(() =>
-      expect(wrapper.find('[data-testid="markdown-preview"] h1').text()).toBe('Apfelkuchen'),
+      expect(wrapper.find('[data-testid="markdown-preview"] h2').text()).toBe('Apfelkuchen¶'),
     )
 
     fakes[0]!.remote([{ from: 22, to: 22, insert: ' Sehr!' }])

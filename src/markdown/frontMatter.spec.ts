@@ -78,12 +78,13 @@ describe('renderPage', () => {
     expect(meta.title).toBe('Kuchen')
   })
 
-  it('shows the title as the heading of a page without one, as Material does', () => {
+  it('shows the title as the heading of the page, as Material does', () => {
     const without = renderPage(page('title: Kuchen', 'Nur Text.\n')).html
     expect(without).toContain('<h1 data-source-line="0">Kuchen</h1>')
+    // `toc` `baselevel: 2`: the `#` of the text is an h2 below the title
     const own = renderPage(page('title: Kuchen', '# Eigene Überschrift\n')).html
-    expect(own).not.toContain('>Kuchen<')
-    expect(own).toContain('Eigene Überschrift')
+    expect(own).toContain('<h1 data-source-line="0">Kuchen</h1>')
+    expect(own).toMatch(/<h2 [^>]*>Eigene Überschrift/)
   })
 
   it('shows tags unless hidden, and the status next to the title', () => {

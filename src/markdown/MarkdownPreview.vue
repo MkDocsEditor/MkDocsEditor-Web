@@ -158,7 +158,18 @@ async function onClick(event: MouseEvent): Promise<void> {
   const anchor = (event.target as HTMLElement).closest('a')
   const href = anchor?.dataset.wikiHref ?? anchor?.getAttribute('href')
   if (!anchor || !href || event.defaultPrevented || event.button !== 0) return
-  if (href.startsWith('#')) return
+  if (href.startsWith('#')) {
+    // a heading's permalink or a footnote: scroll the preview, the address stays the page's
+    event.preventDefault()
+    let id = href.slice(1)
+    try {
+      id = decodeURIComponent(id)
+    } catch {
+      // not encoded
+    }
+    container.value?.querySelector(`[id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'start' })
+    return
+  }
   if (isExternalUrl(href)) {
     anchor.target = '_blank'
     anchor.rel = 'noopener'

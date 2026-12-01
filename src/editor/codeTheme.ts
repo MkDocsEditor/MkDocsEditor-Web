@@ -11,6 +11,7 @@ import {
 } from '@codemirror/view'
 import type { DecorationSet, ViewUpdate } from '@codemirror/view'
 import { Tag, styleTags, tags as t } from '@lezer/highlight'
+import type { MarkdownConfig } from '@lezer/markdown'
 
 import { codeColor as c } from '@/plugins/codeColors'
 
@@ -22,8 +23,43 @@ const quoteMark = Tag.define(t.processingInstruction)
 const image = Tag.define(t.link)
 
 /** Own highlighting tags for list and quote markers and images (the parser lumps them). */
-export const markdownMarkTags = {
+export const markdownMarkTags: MarkdownConfig = {
   props: [styleTags({ ListMark: listMark, QuoteMark: quoteMark, 'Image/...': image })],
+}
+
+/** `==text==` of pymdownx.mark. */
+const highlighted = Tag.define()
+const HighlightDelim = { resolve: 'Highlight', mark: 'HighlightMark' }
+const PUNCTUATION = /[\p{P}\p{S}]/u
+
+/** Parses `==text==` (pymdownx.mark), with the delimiter rules of `~~` (strike through). */
+export const markdownHighlight: MarkdownConfig = {
+  defineNodes: [
+    { name: 'Highlight', style: highlighted },
+    { name: 'HighlightMark', style: t.processingInstruction },
+  ],
+  parseInline: [
+    {
+      name: 'Highlight',
+      parse(cx, next, pos) {
+        if (next !== 61 /* = */ || cx.char(pos + 1) !== 61 || cx.char(pos + 2) === 61) return -1
+        const before = cx.slice(pos - 1, pos)
+        const after = cx.slice(pos + 2, pos + 3)
+        const spaceBefore = /\s|^$/.test(before)
+        const spaceAfter = /\s|^$/.test(after)
+        const punctBefore = PUNCTUATION.test(before)
+        const punctAfter = PUNCTUATION.test(after)
+        return cx.addDelimiter(
+          HighlightDelim,
+          pos,
+          pos + 2,
+          !spaceAfter && (!punctAfter || spaceBefore || punctBefore),
+          !spaceBefore && (!punctBefore || spaceAfter || punctAfter),
+        )
+      },
+      after: 'Emphasis',
+    },
+  ],
 }
 
 const MONO = 'ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace'
@@ -46,6 +82,7 @@ const codeHighlightStyle = HighlightStyle.define([
   { tag: t.emphasis, fontStyle: 'italic' },
   { tag: t.strong, fontWeight: '700' },
   { tag: t.strikethrough, textDecoration: 'line-through' },
+  { tag: highlighted, backgroundColor: 'rgba(255, 213, 0, 0.3)', borderRadius: '2px' },
   { tag: [t.link, image], color: c('link') },
   { tag: t.url, color: c('url'), textDecoration: 'underline' },
   {

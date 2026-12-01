@@ -289,11 +289,11 @@ async function movePin(scope: PinScope, pin: Pin, to: number): Promise<void> {
   overflow: visible;
   padding: 0;
 }
-.dashboard-view__index :deep(.markdown-preview > h1:first-child) {
+.dashboard-view__index :deep(.markdown-preview > :is(h1, h2):first-child) {
   display: none;
 }
 .dashboard-view__index :deep(.markdown-preview > :first-child),
-.dashboard-view__index :deep(.markdown-preview > h1:first-child + *) {
+.dashboard-view__index :deep(.markdown-preview > :is(h1, h2):first-child + *) {
   margin-top: 0;
 }
 .dashboard-view__index :deep(.markdown-preview > :last-child) {
