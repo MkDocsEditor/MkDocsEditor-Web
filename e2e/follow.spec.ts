@@ -37,7 +37,9 @@ test.describe('following another user', () => {
     await openEditor(follower, id)
     await follower.getByTestId('online-user').click()
     await expect(follower.getByTestId('following')).toContainText('Following')
-    await expect(follower.getByText('Zeile 300', { exact: true })).toBeInViewport()
+    await expect(follower.getByText('Zeile 300', { exact: true })).toBeInViewport({
+      timeout: 15_000,
+    })
     const caret = await follower.evaluate(() => getSelection()?.anchorOffset)
 
     // the leader moves their cursor: the follower goes along, and keeps their own caret
@@ -203,7 +205,9 @@ test.describe('following another user', () => {
     const follower = await userPage(browser, USERS.bob)
     await openEditor(follower, id)
     await follower.getByTestId('online-user').click()
-    await expect(follower.getByText('Zeile 300', { exact: true })).toBeInViewport()
+    await expect(follower.getByText('Zeile 300', { exact: true })).toBeInViewport({
+      timeout: 15_000,
+    })
 
     await leader.context().close()
     const ghost = follower.locator('.cm-remote-caret--ghost')

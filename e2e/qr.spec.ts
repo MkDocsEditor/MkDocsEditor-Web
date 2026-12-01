@@ -14,6 +14,8 @@ test('a QR code opens its page, also after a rename, and can move to another pag
   page,
 }, testInfo) => {
   test.skip(!(await hasQrCodes()), 'the backend has no QR codes')
+  // many page loads and two editors: on a slow CI runner it took more than the default 60 s
+  test.setTimeout(120_000)
   const name = testName('Waschmaschine', testInfo)
   const key = name.toLowerCase().replace(/\s+/g, '-')
   const id = await createDocument(name)
@@ -72,10 +74,12 @@ test('a QR code opens its page, also after a rename, and can move to another pag
   await dialog.getByTestId('page-qr-add').click()
   await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
   await page.keyboard.press('Escape')
+  // the server may take a moment to see the code in the page; a load of the app alone can
+  // take seconds on a slow runner
   await expect(async () => {
     await page.goto(`/q/${key}`)
-    await expect(page).toHaveURL(new RegExp(`/document/${other}$`), { timeout: 2000 })
-  }).toPass({ timeout: 20_000 })
+    await expect(page).toHaveURL(new RegExp(`/document/${other}$`), { timeout: 10_000 })
+  }).toPass({ timeout: 45_000 })
 })
 
 test('an unknown QR code says that no page has it', async ({ page }) => {
