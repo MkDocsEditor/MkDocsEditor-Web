@@ -23,6 +23,8 @@ export interface UserInfo {
   secondFactorSetupRequired?: boolean
   /** Number of passkeys, for the passkey step after a sign-in. Missing on older backends. */
   passkeyCount?: number
+  /** A kiosk account (shared screen, role reader): family members switch to themselves on it. */
+  kiosk?: boolean
 }
 
 export interface SessionInfo {
@@ -84,6 +86,8 @@ export interface AccountInfo extends UserInfo {
   secondFactorSetupRequired: boolean
   require2FA: boolean
   reauthenticatedUntil?: string | null
+  /** The account has a pattern to switch to it on a kiosk screen. */
+  kioskPattern?: boolean
 }
 
 export interface AccountPatch {
@@ -129,6 +133,25 @@ export interface AdminUserPatch {
   displayName?: string
   color?: string
   email?: string
+  /** Only for readers. */
+  kiosk?: boolean
+}
+
+/** `GET /kiosk/users/`: who can be switched to on a kiosk screen. */
+export interface KioskUser {
+  id: string
+  displayName: string
+  color: string
+  avatar?: string | null
+  /** Too many wrong patterns: switching is blocked until then. */
+  lockedUntil: string | null
+}
+
+/** `POST /kiosk/switch/` */
+export interface KioskSwitched {
+  user: UserInfo
+  /** The switch ends then unless the screen is used; each use moves it on. */
+  actingUntil: string
 }
 
 export type LinkStatus = 'pending' | 'used' | 'expired' | 'revoked'

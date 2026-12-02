@@ -217,6 +217,12 @@ export interface WhoAmI {
   authMethod?: 'session' | 'app-token' | 'basic' | 'anonymous'
   secondFactorSetupRequired?: boolean
   sessionId?: string
+  /** The session belongs to a kiosk account (also while it acts as a family member). */
+  kiosk?: boolean
+  /** While a kiosk acts as a family member: the kiosk account itself. */
+  kioskAccount?: Omit<WhoAmI, 'kioskAccount' | 'actingUntil'>
+  /** While a kiosk acts as a family member: when it goes back to the kiosk account. */
+  actingUntil?: string
 }
 
 /** A websocket ticket: single use, valid for 60 seconds. */

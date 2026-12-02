@@ -45,6 +45,43 @@ describe('auth store', () => {
     expect(stored).not.toMatch(/mds_|password|token/)
   })
 
+  it('a kiosk starts as itself, unless it reloads right after a switch', async () => {
+    const kiosk = user({ id: 'u-door', username: 'kiosk', role: 'reader', kiosk: true })
+    let acting = true
+    const { store, requests } = withClient({
+      'GET /auth/status/': () => json(authStatus()),
+      'GET /auth/whoami/': () =>
+        json(
+          acting
+            ? { ...user({ role: 'editor' }), kiosk: true, kioskAccount: kiosk, actingUntil: 'x' }
+            : kiosk,
+        ),
+      'POST /kiosk/return/': () => {
+        acting = false
+        return new Response(null, { status: 204 })
+      },
+    })
+    await store.ensureChecked()
+    expect(requests.some((r) => r.url.endsWith('/kiosk/return/'))).toBe(true)
+    expect(store.username).toBe('kiosk')
+    expect(store.isKiosk).toBe(true)
+    expect(store.kioskAccount).toBeNull()
+  })
+
+  it('keeps the family member on the reload right after a switch', async () => {
+    const kiosk = user({ id: 'u-door', username: 'kiosk', role: 'reader', kiosk: true })
+    sessionStorage.setItem('mkdocseditor.kioskSwitch', String(Date.now()))
+    const { store, requests } = withClient({
+      'GET /auth/status/': () => json(authStatus()),
+      'GET /auth/whoami/': () =>
+        json({ ...user({ role: 'editor' }), kiosk: true, kioskAccount: kiosk, actingUntil: 'x' }),
+    })
+    await store.ensureChecked()
+    expect(requests.some((r) => r.url.includes('/kiosk/'))).toBe(false)
+    expect(store.username).toBe('anna')
+    expect(store.kioskAccount?.username).toBe('kiosk')
+  })
+
   it('stays logged out without a session and forgets a stale profile', async () => {
     localStorage.setItem('mkdocseditor.user', JSON.stringify({ username: 'old', role: 'editor' }))
     let ended = 0

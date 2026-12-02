@@ -10,6 +10,7 @@ import AppTokensCard from '@/components/account/AppTokensCard.vue'
 import ConnectAgentCard from '@/components/account/ConnectAgentCard.vue'
 import AvatarCard from '@/components/account/AvatarCard.vue'
 import ConnectAppCard from '@/components/account/ConnectAppCard.vue'
+import KioskPatternCard from '@/components/account/KioskPatternCard.vue'
 import PasskeysCard from '@/components/account/PasskeysCard.vue'
 import PasswordCard from '@/components/account/PasswordCard.vue'
 import ProfileCard from '@/components/account/ProfileCard.vue'
@@ -141,6 +142,12 @@ watch(
             <PasswordCard :account="account" @changed="load" />
             <PasskeysCard :account="account" @changed="load" />
             <TotpCard :account="account" @changed="load" />
+            <!-- servers with the kiosk switch send the field; kiosk accounts have no pattern -->
+            <KioskPatternCard
+              v-if="account.kioskPattern !== undefined && !account.kiosk"
+              :account="account"
+              @changed="load"
+            />
           </div>
         </template>
 

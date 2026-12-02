@@ -5,6 +5,7 @@ import { ApiError, setSessionEndedHandler, useApi, useAuthApi } from '@/api'
 import type { AuthStatus, UserInfo, WhoAmI } from '@/api'
 import { clearAvatarUrls } from '@/services/avatars'
 import { clearJoinTarget } from '@/services/join'
+import { takeKioskSwitch } from '@/services/kiosk'
 import { clearResourceUrls } from '@/services/resourceUrls'
 import { local, readJson, remove, session, writeJson } from '@/services/storage'
 
@@ -19,10 +20,15 @@ export type SignedInUser = Pick<
 > & {
   id?: string
   secondFactorSetupRequired?: boolean
+  /** The session belongs to a kiosk account, also while it acts as a family member. */
+  kiosk?: boolean
+  /** While a kiosk acts as this user: the kiosk account, and until when (without use). */
+  kioskAccount?: SignedInUser
+  actingUntil?: string
 }
 
 function fromWhoAmI(who: WhoAmI | UserInfo): SignedInUser {
-  return {
+  const user: SignedInUser = {
     id: who.id,
     username: who.username,
     displayName: who.displayName || who.username,
@@ -31,6 +37,12 @@ function fromWhoAmI(who: WhoAmI | UserInfo): SignedInUser {
     avatar: who.avatar ?? null,
     secondFactorSetupRequired: who.secondFactorSetupRequired ?? false,
   }
+  if (who.kiosk) user.kiosk = true
+  if ('kioskAccount' in who && who.kioskAccount && who.actingUntil) {
+    user.kioskAccount = fromWhoAmI(who.kioskAccount)
+    user.actingUntil = who.actingUntil
+  }
+  return user
 }
 
 /**
@@ -62,6 +74,10 @@ export const useAuthStore = defineStore('auth', () => {
   const passwordPolicy = computed(
     () => status.value?.passwordPolicy ?? { minLength: 10, maxLength: 256 },
   )
+  /** A kiosk screen: the kiosk account, or a family member it switched to. */
+  const isKiosk = computed(() => user.value?.kiosk === true)
+  /** The kiosk account a family member is using right now, if they are. */
+  const kioskAccount = computed(() => user.value?.kioskAccount ?? null)
   /** The instance requires 2FA and this account has none yet: only the setup is reachable. */
   const secondFactorSetupRequired = computed(() => user.value?.secondFactorSetupRequired === true)
 
@@ -122,6 +138,11 @@ export const useAuthStore = defineStore('auth', () => {
       } else {
         try {
           setUser(await useApi().whoami({ quiet401: true }))
+          // a kiosk starts as itself, unless it reloads right after a switch
+          if (user.value?.kioskAccount && !takeKioskSwitch()) {
+            await useAuthApi().kioskReturn()
+            setUser(await useApi().whoami({ quiet401: true }))
+          }
         } catch (error) {
           if (!(error instanceof ApiError) || error.isNetworkError) throw error
           if (error.isUnauthorized) setUser(null)
@@ -171,6 +192,8 @@ export const useAuthStore = defineStore('auth', () => {
     passkeysEnabled,
     passwordPolicy,
     secondFactorSetupRequired,
+    isKiosk,
+    kioskAccount,
     loadStatus,
     ensureChecked,
     signedIn,
