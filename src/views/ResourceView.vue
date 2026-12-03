@@ -161,7 +161,7 @@ async function copyPath(): Promise<void> {
 <template>
   <v-container class="resource-view pb-16">
     <template v-if="resource">
-      <ItemBreadcrumbs :ancestors="ancestors" />
+      <ItemBreadcrumbs :ancestors="ancestors" :current="resource.name" />
       <PageHeader :title="resource.name" testid="resource-title">
         <template #icon
           ><v-icon :icon="iconFor(resource)" :color="colorFor(resource)" size="32"

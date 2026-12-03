@@ -20,12 +20,15 @@ import {
   showFilesInTree as showFiles,
   startPage,
   themeChoice,
+  TREE_WIDTH,
   treeSidebar,
+  treeWidth,
 } from '@/composables/preferences'
 import { useSidebar } from '@/composables/sidebar'
 import { isShowInTreeKey, showInTree, showInTreeRequest } from '@/composables/showInTree'
 import ReauthDialog from '@/components/auth/ReauthDialog.vue'
 import NotificationHost from '@/components/common/NotificationHost.vue'
+import PanelResizer from '@/components/common/PanelResizer.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import KioskBar from '@/components/kiosk/KioskBar.vue'
 import TransferIndicator from '@/components/common/TransferIndicator.vue'
@@ -353,9 +356,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       :temporary="mobile"
       disable-resize-watcher
       disable-route-watcher
-      width="300"
+      :width="mobile ? TREE_WIDTH.default : treeWidth"
       data-testid="nav-drawer"
     >
+      <PanelResizer
+        v-if="!mobile"
+        v-model="treeWidth"
+        :min="TREE_WIDTH.min"
+        :max="TREE_WIDTH.max"
+        :default="TREE_WIDTH.default"
+        label="Width of the tree"
+      />
       <v-list nav class="py-1">
         <v-list-item
           :to="{ name: 'files' }"

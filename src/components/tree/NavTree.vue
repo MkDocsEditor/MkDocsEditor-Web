@@ -36,7 +36,24 @@ const documents = computed(() =>
   ),
 )
 const resources = computed(() => (props.showFiles ? sortByName(props.section.resources) : []))
-const indent = computed(() => ({ paddingInlineStart: `${8 + props.depth * 16}px` }))
+// the indent of the rows comes from the depth, in the styles: smaller with a mouse
+const indent = computed(() => ({ '--tree-depth': props.depth }))
+
+/** The full name and the folders of a row as its tooltip, when the row cuts the name off. */
+function onPointerEnter(event: PointerEvent, item: TreeItem, name: string): void {
+  const row = event.currentTarget as HTMLElement
+  const title = row.querySelector<HTMLElement>('.v-list-item-title')
+  if (!title) return
+  if (title.scrollWidth <= title.clientWidth) {
+    row.removeAttribute('title')
+    return
+  }
+  const path = tree
+    .ancestors(item.id)
+    .slice(1)
+    .map((section) => section.name)
+  row.title = path.length > 0 ? `${name}\n${path.join(' › ')}` : name
+}
 
 // Drag and drop: drag any item onto a folder to move it there (the move dialog opens with a
 // preview of the link changes).
@@ -94,6 +111,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
       :style="indent"
       density="compact"
       :title="sub.name"
+      class="nav-tree__row"
       :class="{ 'nav-tree__drop': dropTarget === sub.id }"
       draggable="true"
       :data-item-id="sub.id"
@@ -105,6 +123,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
       @dragleave="onDragLeave(sub)"
       @drop="onDrop($event, sub)"
       @contextmenu="onContextMenu"
+      @pointerenter="onPointerEnter($event, sub, sub.name)"
     >
       <template #append>
         <ItemActionsMenu :item="sub" size="x-small" class="nav-tree__actions" />
@@ -138,6 +157,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
     :style="indent"
     density="compact"
     :title="name"
+    class="nav-tree__row"
     draggable="true"
     :data-item-id="doc.id"
     data-testid="tree-document"
@@ -145,6 +165,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
     @dragstart="onDragStart($event, doc)"
     @dragend="onDragEnd"
     @contextmenu="onContextMenu"
+    @pointerenter="onPointerEnter($event, doc, name)"
   >
     <template #append>
       <v-icon
@@ -170,7 +191,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
     :active="resource.id === activeId"
     :style="indent"
     density="compact"
-    class="nav-tree__file"
+    class="nav-tree__row nav-tree__file"
     :title="resource.name"
     draggable="true"
     :data-item-id="resource.id"
@@ -179,6 +200,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
     @dragstart="onDragStart($event, resource)"
     @dragend="onDragEnd"
     @contextmenu="onContextMenu"
+    @pointerenter="onPointerEnter($event, resource, resource.name)"
   >
     <template #append>
       <ItemActionsMenu :item="resource" size="x-small" class="nav-tree__actions" />
@@ -217,6 +239,48 @@ function onDrop(event: DragEvent, section: SectionModel): void {
 @media (hover: none) {
   :deep(.nav-tree__actions) {
     opacity: 1;
+  }
+}
+/* 16px per level, rows large enough for a finger. */
+.nav-tree__row {
+  --tree-start: var(--app-space-2);
+  --tree-level: var(--app-space-4);
+  padding-inline-start: calc(var(--tree-start) + var(--tree-depth) * var(--tree-level)) !important;
+}
+/*
+ * With a mouse the tree is compact, so that names have room: 12px per level with a guide line
+ * under each open folder, lower rows, a smaller expand button, and the ⋮ lies over the end of
+ * the row instead of keeping its width free; it shows as before (pointed at, focused, open).
+ */
+@media (pointer: fine) {
+  .nav-tree__row {
+    --tree-start: var(--app-space-1);
+    --tree-level: calc(var(--app-space-1) * 3);
+    min-height: var(--app-space-8) !important;
+    padding-inline-end: var(--app-space-1) !important;
+    /* a line under the middle of the expand button of each folder above */
+    background-image: repeating-linear-gradient(
+      to right,
+      rgba(var(--v-theme-on-surface), 0.14) 0 1px,
+      transparent 1px var(--tree-level)
+    );
+    background-position: 15px 0;
+    background-size: calc(var(--tree-depth) * var(--tree-level)) 100%;
+    background-repeat: no-repeat;
+  }
+  .nav-tree__row :deep(.v-list-item__prepend > .v-btn) {
+    width: 22px;
+    height: 22px;
+  }
+  .nav-tree__spacer {
+    width: 22px;
+  }
+  .nav-tree__row :deep(.nav-tree__actions) {
+    position: absolute;
+    inset-inline-end: var(--app-space-1);
+    top: 50%;
+    translate: 0 -50%;
+    background: rgb(var(--v-theme-surface));
   }
 }
 /* The page status of the front matter, quiet like in Material's navigation. */
