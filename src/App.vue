@@ -20,15 +20,13 @@ import {
   showFilesInTree as showFiles,
   startPage,
   themeChoice,
-  TREE_WIDTH,
   treeSidebar,
-  treeWidth,
 } from '@/composables/preferences'
 import { useSidebar } from '@/composables/sidebar'
+import { TREE_WIDTH, useFitWidth, usePointerFine } from '@/composables/treeWidth'
 import { isShowInTreeKey, showInTree, showInTreeRequest } from '@/composables/showInTree'
 import ReauthDialog from '@/components/auth/ReauthDialog.vue'
 import NotificationHost from '@/components/common/NotificationHost.vue'
-import PanelResizer from '@/components/common/PanelResizer.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import KioskBar from '@/components/kiosk/KioskBar.vue'
 import TransferIndicator from '@/components/common/TransferIndicator.vue'
@@ -73,6 +71,14 @@ const { open: drawer, dismiss: dismissDrawer } = useSidebar(treeSidebar, mobile,
 // on a narrow window the tree covers the page: it goes when the page changes
 watch(() => route.fullPath, dismissDrawer)
 const searchOpen = ref(false)
+// with a mouse the tree is as wide as its open rows need (up to a share of the window)
+const pointerFine = usePointerFine()
+const treeContent = ref<HTMLElement | null>(null)
+const { width: treeWidth, capped: treeCapped } = useFitWidth(
+  treeContent,
+  () => treeContent.value?.closest<HTMLElement>('.v-navigation-drawer__content'),
+  pointerFine,
+)
 const opened = reactive(new Set<string>())
 
 // light, dark or like the system: a setting of this browser
@@ -356,53 +362,52 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       :temporary="mobile"
       disable-resize-watcher
       disable-route-watcher
-      :width="mobile ? TREE_WIDTH.default : treeWidth"
+      :width="treeWidth"
+      :class="{ 'app-tree--fit': pointerFine, 'app-tree--scroll': treeCapped }"
       data-testid="nav-drawer"
     >
-      <PanelResizer
-        v-if="!mobile"
-        v-model="treeWidth"
-        :min="TREE_WIDTH.min"
-        :max="TREE_WIDTH.max"
-        :default="TREE_WIDTH.default"
-        label="Width of the tree"
-      />
-      <v-list nav class="py-1">
-        <v-list-item
-          :to="{ name: 'files' }"
-          :active="rootActive"
-          title="Wiki"
-          class="font-weight-bold"
-          :class="{ 'app-tree__drop': tree.root && dropTarget === tree.root.id }"
-          data-testid="tree-root"
-          @click="dismissDrawer"
-          @dragover="onRootDragOver"
-          @dragleave="dropTarget = null"
-          @drop="onRootDrop"
-        >
-          <template #append>
-            <v-btn
-              :icon="showFiles ? mdiPaperclip : mdiPaperclipOff"
-              size="x-small"
-              :aria-label="showFiles ? 'Hide files' : 'Show files'"
-              :title="showFiles ? 'Hide files' : 'Show files'"
-              :aria-pressed="showFiles"
-              data-testid="tree-toggle-files"
-              @click.stop.prevent="showFiles = !showFiles"
-            />
-          </template>
-        </v-list-item>
-        <NavTree
-          v-if="tree.root"
-          :section="tree.root"
-          :depth="0"
-          :active-id="activeId"
-          :opened="opened"
-          :show-files="showFiles"
-          @toggle="toggle"
-          @navigate="dismissDrawer"
-        />
-      </v-list>
+      <div
+        ref="treeContent"
+        class="app-tree__content"
+        :style="pointerFine ? { minWidth: `${TREE_WIDTH.min}px` } : undefined"
+      >
+        <v-list nav class="py-1">
+          <v-list-item
+            :to="{ name: 'files' }"
+            :active="rootActive"
+            title="Wiki"
+            class="font-weight-bold"
+            :class="{ 'app-tree__drop': tree.root && dropTarget === tree.root.id }"
+            data-testid="tree-root"
+            @click="dismissDrawer"
+            @dragover="onRootDragOver"
+            @dragleave="dropTarget = null"
+            @drop="onRootDrop"
+          >
+            <template #append>
+              <v-btn
+                :icon="showFiles ? mdiPaperclip : mdiPaperclipOff"
+                size="x-small"
+                :aria-label="showFiles ? 'Hide files' : 'Show files'"
+                :title="showFiles ? 'Hide files' : 'Show files'"
+                :aria-pressed="showFiles"
+                data-testid="tree-toggle-files"
+                @click.stop.prevent="showFiles = !showFiles"
+              />
+            </template>
+          </v-list-item>
+          <NavTree
+            v-if="tree.root"
+            :section="tree.root"
+            :depth="0"
+            :active-id="activeId"
+            :opened="opened"
+            :show-files="showFiles"
+            @toggle="toggle"
+            @navigate="dismissDrawer"
+          />
+        </v-list>
+      </div>
     </v-navigation-drawer>
 
     <v-main>
@@ -430,6 +435,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </template>
 
 <style scoped>
+/* Sized to its rows: the drawer takes this width (see useFitWidth); wider rows scroll sideways. */
+.app-tree--fit .app-tree__content {
+  width: max-content;
+}
+/* the drawer scrolls, not the list, and the end of each row (its ⋮, the files toggle) stays at
+   the drawer's visible edge when the tree scrolls sideways */
+.app-tree--fit .app-tree__content > .v-list {
+  overflow: visible;
+}
+.app-tree--fit :deep(.v-list-item__append) {
+  position: sticky;
+  inset-inline-end: 0;
+}
+.app-tree--scroll :deep(.v-navigation-drawer__content) {
+  overflow-x: auto;
+}
 .app-tree__drop {
   outline: 2px dashed rgb(var(--v-theme-primary));
   outline-offset: -2px;

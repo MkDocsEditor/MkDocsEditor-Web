@@ -43,10 +43,6 @@ export const syncScroll = useStored('mkdocseditor.syncScroll', true)
 /** The navigation tree on the left: open on wide windows unless the user closes it. */
 export const treeSidebar = useStored<SidebarChoice>('mkdocseditor.sidebar.tree', 'auto')
 
-/** The width of the navigation tree on wide windows, in px; the user drags its edge. */
-export const TREE_WIDTH = { min: 220, default: 300, max: 600 }
-export const treeWidth = useStored('mkdocseditor.treeWidth', TREE_WIDTH.default)
-
 /** The files of a page on the right: closed unless the user opens it. */
 export const filesSidebar = useStored<SidebarChoice>(
   'mkdocseditor.sidebar.files',
