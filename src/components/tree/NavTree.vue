@@ -39,12 +39,16 @@ const resources = computed(() => (props.showFiles ? sortByName(props.section.res
 // the indent of the rows comes from the depth, in the styles: smaller with a mouse
 const indent = computed(() => ({ '--tree-depth': props.depth }))
 
-/** The full name and the folders of a row as its tooltip, when the row cuts the name off. */
+/** The full name and the folders of a row as its tooltip, when the name is cut off. */
 function onPointerEnter(event: PointerEvent, item: TreeItem, name: string): void {
   const row = event.currentTarget as HTMLElement
   const title = row.querySelector<HTMLElement>('.v-list-item-title')
   if (!title) return
-  if (title.scrollWidth <= title.clientWidth) {
+  const box = row.closest('.v-navigation-drawer__content')?.getBoundingClientRect()
+  const cut =
+    title.scrollWidth > title.clientWidth ||
+    (box !== undefined && title.getBoundingClientRect().right > box.right)
+  if (!cut) {
     row.removeAttribute('title')
     return
   }
@@ -275,11 +279,17 @@ function onDrop(event: DragEvent, section: SectionModel): void {
   .nav-tree__spacer {
     width: 22px;
   }
+  /* the tree is as wide as its names (see useFitWidth): no ellipsis, it scrolls sideways */
+  .nav-tree__row :deep(.v-list-item-title) {
+    overflow: visible;
+    text-overflow: clip;
+  }
   .nav-tree__row :deep(.nav-tree__actions) {
     position: absolute;
     inset-inline-end: var(--app-space-1);
     top: 50%;
     translate: 0 -50%;
+    max-width: none;
     background: rgb(var(--v-theme-surface));
   }
 }
