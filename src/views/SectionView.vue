@@ -163,7 +163,7 @@ function onDrop(event: DragEvent): void {
     @drop.prevent="onDrop"
   >
     <template v-if="section">
-      <ItemBreadcrumbs v-if="!isRoot" :ancestors="ancestors" />
+      <ItemBreadcrumbs v-if="!isRoot" :ancestors="ancestors" :current="title" />
       <PageHeader :title="title" testid="section-title">
         <template v-if="!isRoot" #actions>
           <ItemActionsMenu :item="section" size="default">
