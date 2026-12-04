@@ -7,11 +7,12 @@ import { useDisplay } from 'vuetify'
 import AppDialog from '@/components/common/AppDialog.vue'
 import HighlightedText from '@/components/tree/HighlightedText.vue'
 import { useDebounced } from '@/composables/useDebounced'
+import { spansIn, useSyntaxHighlights } from '@/composables/syntaxHighlights'
 import { colorFor, formatSize } from '@/services/icons'
 import { plural } from '@/services/names'
 import { loadRecentSearches, rememberSearch } from '@/sync/recentSearches'
 import { MIN_SEARCH_LENGTH, findMatches, isSearchable, searchWiki } from '@/services/search'
-import type { SearchResult } from '@/services/search'
+import type { Excerpt, SearchResult } from '@/services/search'
 import { formatWhen } from '@/services/time'
 import { usePageMetaStore } from '@/stores/pageMeta'
 import { usePagesStore } from '@/stores/pages'
@@ -47,6 +48,17 @@ const found = computed(() => search(term.value))
 const results = computed(() => found.value.results)
 const tooShort = computed(() => query.value !== '' && !isSearchable(query.value))
 const settled = computed(() => term.value === query.value)
+// the excerpts in the colours of the editor, page by page after the results are shown
+const pageText = (id: string) => pages.pages.get(id)?.text ?? ''
+const { spansOf } = useSyntaxHighlights(() =>
+  results.value
+    .filter((result) => result.excerpts.length > 0)
+    .map((result) => ({ id: result.item.id, text: pageText(result.item.id) })),
+)
+function syntaxOf(result: SearchResult, excerpt: Excerpt) {
+  const spans = spansOf(result.item.id, pageText(result.item.id))
+  return spans ? spansIn(spans, excerpt.offset, excerpt.offset + excerpt.text.length) : null
+}
 const hasBody = computed(() => query.value !== '' || recent.value.length > 0)
 
 watch(open, (isOpen) => {
@@ -196,7 +208,11 @@ function details(result: SearchResult): string {
               </div>
               <div class="search-result__line">
                 <template v-if="excerpt.truncatedStart">…</template>
-                <HighlightedText :text="excerpt.text" :matches="excerpt.matches" />
+                <HighlightedText
+                  :text="excerpt.text"
+                  :matches="excerpt.matches"
+                  :syntax="syntaxOf(result, excerpt)"
+                />
                 <template v-if="excerpt.truncatedEnd">…</template>
               </div>
             </div>
@@ -277,5 +293,10 @@ function details(result: SearchResult): string {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+/* the colours of the editor, without its larger headings */
+.search-result__line :deep(span),
+.search-result__line :deep(mark) {
+  font-size: 1em !important;
 }
 </style>
