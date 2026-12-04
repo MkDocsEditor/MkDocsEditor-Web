@@ -23,6 +23,8 @@ export type MatchRange = [number, number]
 /** A line of a page around the first match in it. */
 export interface Excerpt {
   text: string
+  /** Where `text` starts in the page, for its syntax highlighting. */
+  offset: number
   /** The matches, as indices of `text`. */
   matches: MatchRange[]
   /** The heading this line is below. */
@@ -115,7 +117,12 @@ function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff
 }
 
-function excerptOf(line: string, matches: MatchRange[], heading: string | null): Excerpt {
+function excerptOf(
+  line: string,
+  lineStart: number,
+  matches: MatchRange[],
+  heading: string | null,
+): Excerpt {
   const contentStart = LINE_MARKER.exec(line)?.[0].length ?? 0
   const contentEnd = line.trimEnd().length
   const [firstStart, firstEnd] = matches[0]!
@@ -128,6 +135,7 @@ function excerptOf(line: string, matches: MatchRange[], heading: string | null):
 
   return {
     text: line.slice(start, end),
+    offset: lineStart + start,
     matches: matches
       .filter(([from, to]) => from >= start && to <= end)
       .map(([from, to]): MatchRange => [from - start, to - start]),
@@ -160,15 +168,18 @@ export function findExcerpts(content: string, term: string, limit = EXCERPT_LIMI
   const excerpts: Excerpt[] = []
   // only when a line matches: finding the headings is the expensive part
   let headings: Heading[] | null = null
+  let lineStart = 0
   for (const [index, line] of content.split('\n').entries()) {
     if (excerpts.length >= limit) break
+    const start = lineStart
+    lineStart += line.length + 1
     const normalized = normalize(line)
     if (!words.some((word) => normalized.includes(word))) continue
     headings ??= headingsOf(content)
     const lineNumber = index + 1
     const onHeading = headings.some((heading) => heading.line === lineNumber)
     const above = onHeading ? undefined : headings.filter((h) => h.line < lineNumber).at(-1)
-    excerpts.push(excerptOf(line, merged(occurrences(line, words)), above?.text ?? null))
+    excerpts.push(excerptOf(line, start, merged(occurrences(line, words)), above?.text ?? null))
   }
   return excerpts
 }

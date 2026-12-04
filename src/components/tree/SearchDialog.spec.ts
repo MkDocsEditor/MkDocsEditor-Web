@@ -105,6 +105,24 @@ describe('SearchDialog', () => {
     wrapper.unmount()
   })
 
+  it('colours excerpts like the editor, page by page, with the term marked on top', async () => {
+    const { wrapper } = await setup()
+    // the link starts before the excerpt, which begins 20 characters before the match
+    const link = `[ein sehr langer Linktext ${'x'.repeat(40)} mit Kürbis](seite.md)`
+    usePagesStore().edited('d-index', `---\ntitle: Kürbis\n---\n\n${link} und **fett**`)
+    await type('kürbis')
+    const excerpts = () => qa('[data-testid="search-excerpt"]')
+    await vi.waitFor(() => expect(excerpts()[1]?.querySelector('span[class]')).toBeTruthy())
+    const [front, body] = excerpts() as [HTMLElement, HTMLElement]
+    // the front matter line is coloured as in the editor (a setext heading there)
+    expect(front.querySelector('mark')?.className).toMatch(/\S/)
+    // in the cut link: the link text has the colour of links, the match keeps its mark
+    const coloured = [...body.querySelectorAll('span[class]')].map((s) => s.textContent)
+    expect(coloured.join('')).toContain('mit ')
+    expect([...body.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['Kürbis'])
+    wrapper.unmount()
+  })
+
   it('shows counts of folders and the size of files', async () => {
     const { wrapper } = await setup()
     await type('rezepte')

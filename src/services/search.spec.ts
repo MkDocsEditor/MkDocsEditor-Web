@@ -61,6 +61,12 @@ describe('findExcerpts', () => {
     ])
   })
 
+  it('says where each excerpt starts in the page', () => {
+    const page = `# Titel\n\n${'v'.repeat(30)} Apfel\n- noch ein Apfel\n`
+    for (const excerpt of findExcerpts(page, 'apfel'))
+      expect(page.slice(excerpt.offset, excerpt.offset + excerpt.text.length)).toBe(excerpt.text)
+  })
+
   it('stops at the limit', () => {
     expect(findExcerpts('Apfel\nApfel\nApfel', 'apfel')).toHaveLength(2)
     expect(findExcerpts('Apfel\nApfel\nApfel', 'apfel', 3)).toHaveLength(3)
