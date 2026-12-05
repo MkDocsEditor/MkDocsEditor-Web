@@ -55,7 +55,8 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     try {
       const next = await useApi().getFeedAudiences()
       if (mine !== generation) return
-      available.value = next !== null
+      // without authentication everyone is the same user, and nothing is hidden
+      available.value = next !== null && !auth.anonymous
       data.value = next
     } catch {
       // the tree shows no markers until the next load
@@ -94,14 +95,22 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
   }
 
   /**
-   * Whom an audience shows the changes to, in words: `everyone`, `only Anna, Ben`, or for readers
-   * (who get no account list) `only 2 accounts`.
+   * Whom an audience shows the changes to, in words: `everyone`, `only Anna, Ben`, for readers
+   * (who get no account list) `only 2 accounts`, with a disabled account `only Anna and 1 other
+   * account`.
    */
   function describe(audience: Audience): string {
     if (audience === 'everyone') return 'everyone'
-    const names = audience.map((id) => accounts.value.find((a) => a.accountId === id)?.displayName)
-    if (names.every((name) => name !== undefined)) return `only ${names.join(', ')}`
-    return audience.length === 1 ? 'only 1 account' : `only ${audience.length} accounts`
+    const names = audience.flatMap((id) => {
+      const name = accounts.value.find((a) => a.accountId === id)?.displayName
+      return name === undefined ? [] : [name]
+    })
+    // readers get no accounts; disabled accounts stay in an audience, but are not offered
+    const others = audience.length - names.length
+    const count = (n: number) => (n === 1 ? '1 account' : `${n} accounts`)
+    if (names.length === 0) return `only ${count(others)}`
+    if (others === 0) return `only ${names.join(', ')}`
+    return `only ${names.join(', ')} and ${others === 1 ? '1 other account' : `${others} other accounts`}`
   }
 
   /** Sets the audience of a folder; null removes its own setting, so it inherits again. */

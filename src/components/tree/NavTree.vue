@@ -150,19 +150,22 @@ function onDrop(event: DragEvent, section: SectionModel): void {
           :aria-label="opened.has(sub.id) ? 'Collapse' : 'Expand'"
           @click.stop.prevent="emit('toggle', sub.id)"
         />
-        <v-badge
+        <span
           v-if="audienceHint(sub)"
-          :icon="mdiEyeOffOutline"
-          color="surface-variant"
-          location="bottom end"
-          offset-x="2"
-          offset-y="2"
-          class="me-2 nav-tree__audience"
           :title="audienceHint(sub)"
+          class="me-2 nav-tree__audience"
           data-testid="tree-feed-audience"
         >
-          <v-icon :icon="iconFor(sub)" :color="colorFor(sub)" size="small" />
-        </v-badge>
+          <v-badge
+            :icon="mdiEyeOffOutline"
+            color="surface-variant"
+            location="bottom end"
+            offset-x="2"
+            offset-y="2"
+          >
+            <v-icon :icon="iconFor(sub)" :color="colorFor(sub)" size="small" />
+          </v-badge>
+        </span>
         <v-icon v-else :icon="iconFor(sub)" :color="colorFor(sub)" size="small" class="me-2" />
       </template>
     </v-list-item>

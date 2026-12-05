@@ -146,4 +146,11 @@ describe('FeedAudienceDialog', () => {
     expect(store.describe(['x', 'y'])).toBe('only 2 accounts')
     expect(store.describe(['x'])).toBe('only 1 account')
   })
+
+  it('names the accounts it knows and counts the others', async () => {
+    const { wrapper, store } = await setup([])
+    expect(store.describe(['anna', 'gone'])).toBe('only Anna and 1 other account')
+    expect(store.describe(['anna', 'ben'])).toBe('only Anna, Ben')
+    wrapper.unmount()
+  })
 })
