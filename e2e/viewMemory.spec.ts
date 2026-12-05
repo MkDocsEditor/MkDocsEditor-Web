@@ -9,7 +9,8 @@ test('a page opens where it was left, also after a reload', async ({ page }, tes
   const other = await createDocument(testName('Anders', testInfo))
   await login(page)
   await openEditor(page, id)
-  const lines = Array.from({ length: 300 }, (_, i) => `Zeile ${i + 1}`)
+  // one paragraph in the preview: long enough to scroll however wide the tree leaves it
+  const lines = Array.from({ length: 600 }, (_, i) => `Zeile ${i + 1}`)
   await page.locator('.cm-content').click()
   await page.keyboard.insertText(lines.join('\n'))
   await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
@@ -32,7 +33,7 @@ test('a page opens where it was left, also after a reload', async ({ page }, tes
   // the preview keeps its own place
   await page.getByRole('button', { name: 'Preview', exact: true }).click()
   const preview = page.getByTestId('markdown-preview')
-  await expect(preview).toContainText('Zeile 300')
+  await expect(preview).toContainText('Zeile 600')
   // the text is one paragraph: halfway down it
   await preview.hover()
   const half = await preview.evaluate((el) => Math.round((el.scrollHeight - el.clientHeight) / 2))
@@ -43,7 +44,7 @@ test('a page opens where it was left, also after a reload', async ({ page }, tes
   await page.goto(`/document/${other}`)
   await expect(page.getByTestId('markdown-preview')).toBeVisible({ timeout: 30_000 })
   await page.goto(`/document/${id}`)
-  await expect(preview).toContainText('Zeile 300', { timeout: 30_000 })
+  await expect(preview).toContainText('Zeile 600', { timeout: 30_000 })
   await expect
     .poll(async () => Math.abs((await preview.evaluate((el) => el.scrollTop)) - previewScrolled))
     .toBeLessThan(50)
