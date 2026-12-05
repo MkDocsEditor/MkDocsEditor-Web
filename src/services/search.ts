@@ -122,10 +122,12 @@ function excerptOf(
   lineStart: number,
   matches: MatchRange[],
   heading: string | null,
+  /** The match the excerpt is around, the first one if not given. */
+  anchor: MatchRange = matches[0]!,
 ): Excerpt {
   const contentStart = LINE_MARKER.exec(line)?.[0].length ?? 0
   const contentEnd = line.trimEnd().length
-  const [firstStart, firstEnd] = matches[0]!
+  const [firstStart, firstEnd] = anchor
 
   let start = Math.max(firstStart - CHARS_BEFORE_MATCH, Math.min(contentStart, firstStart))
   let end = Math.max(Math.min(firstEnd + CHARS_AFTER_MATCH, contentEnd), firstEnd)
@@ -161,27 +163,52 @@ export function countMatches(text: string, term: string): number {
   return wordsOf(term).reduce((sum, word) => sum + countIn(normalized, word), 0)
 }
 
-/** The first lines of a page that match, each with the nearest heading above it. */
+/** How well a line matches: the higher, the better. */
+interface LineRank {
+  /** The words are in it next to each other, in the order of the term, with one space between. */
+  phrase: boolean
+  /** How many different words of the term are in it. */
+  words: number
+}
+
+function isBetter(a: LineRank, b: LineRank): boolean {
+  return a.phrase !== b.phrase ? a.phrase : a.words > b.words
+}
+
+/**
+ * The best lines of a page for the term, each with the nearest heading above it: lines with the
+ * whole term as written, then lines with more of its words, then the earlier lines.
+ */
 export function findExcerpts(content: string, term: string, limit = EXCERPT_LIMIT): Excerpt[] {
   const words = wordsOf(term)
-  if (words.length === 0) return []
-  const excerpts: Excerpt[] = []
-  // only when a line matches: finding the headings is the expensive part
-  let headings: Heading[] | null = null
+  if (words.length === 0 || limit <= 0) return []
+  const distinct = [...new Set(words)]
+  const phrase = words.join(' ')
+  // the best lines so far, best first; an equal line later in the page comes after
+  const best: { rank: LineRank; index: number; start: number; line: string }[] = []
   let lineStart = 0
   for (const [index, line] of content.split('\n').entries()) {
-    if (excerpts.length >= limit) break
     const start = lineStart
     lineStart += line.length + 1
     const normalized = normalize(line)
-    if (!words.some((word) => normalized.includes(word))) continue
-    headings ??= headingsOf(content)
+    const found = distinct.filter((word) => normalized.includes(word)).length
+    if (found === 0) continue
+    const rank = { phrase: normalized.includes(phrase), words: found }
+    if (best.length >= limit && !isBetter(rank, best.at(-1)!.rank)) continue
+    const at = best.findIndex((other) => isBetter(rank, other.rank))
+    best.splice(at === -1 ? best.length : at, 0, { rank, index, start, line })
+    if (best.length > limit) best.pop()
+  }
+  if (best.length === 0) return []
+  // only for the lines shown: finding the headings is the expensive part
+  const headings: Heading[] = headingsOf(content)
+  return best.map(({ rank, index, start, line }) => {
     const lineNumber = index + 1
     const onHeading = headings.some((heading) => heading.line === lineNumber)
     const above = onHeading ? undefined : headings.filter((h) => h.line < lineNumber).at(-1)
-    excerpts.push(excerptOf(line, start, merged(occurrences(line, words)), above?.text ?? null))
-  }
-  return excerpts
+    const anchor = rank.phrase && words.length > 1 ? occurrences(line, [phrase])[0] : undefined
+    return excerptOf(line, start, merged(occurrences(line, words)), above?.text ?? null, anchor)
+  })
 }
 
 /** The best matches first: the name before the content, the whole name before a part of it. */
