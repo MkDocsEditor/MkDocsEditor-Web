@@ -2,8 +2,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
-import { loadRecentSearches, rememberSearch } from '@/sync/recentSearches'
 import { signOut } from '@/stores/signOut'
+import { loadHistory, recordSearch, termsOf } from '@/sync/searchHistory'
 import { wikiCopy } from '@/sync/wikiCopy'
 import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree, user } from '@/test/fixtures'
@@ -201,14 +201,14 @@ describe('signing out', () => {
     await useTreeStore().load()
     const ofAnna = wikiCopy()
     await expect.poll(async () => (await ofAnna.tree())?.root.id).toBe('root')
-    rememberSearch('geheim')
+    recordSearch('a1', 'geheim')
 
     await signOut()
     expect(await ofAnna.tree()).toBeUndefined()
     expect((await ofBen.tree())?.root.id).toBe('root')
     expect(useTreeStore().root).toBeNull()
     auth.signedIn(user({ id: 'a1', username: 'anna' }))
-    expect(loadRecentSearches()).toEqual([])
+    expect(termsOf(loadHistory('a1'))).toEqual([])
   })
 })
 

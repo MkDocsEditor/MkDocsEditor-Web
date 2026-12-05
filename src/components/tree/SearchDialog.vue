@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { mdiArrowLeft, mdiHistory, mdiMagnify } from '@mdi/js'
+import { mdiArrowLeft, mdiClose, mdiHistory, mdiMagnify } from '@mdi/js'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDisplay } from 'vuetify'
@@ -10,12 +10,12 @@ import { useDebounced } from '@/composables/useDebounced'
 import { spansIn, useSyntaxHighlights } from '@/composables/syntaxHighlights'
 import { colorFor, formatSize } from '@/services/icons'
 import { plural } from '@/services/names'
-import { loadRecentSearches, rememberSearch } from '@/sync/recentSearches'
 import { MIN_SEARCH_LENGTH, findMatches, isSearchable, searchWiki } from '@/services/search'
 import type { Excerpt, SearchResult } from '@/services/search'
 import { formatWhen } from '@/services/time'
 import { usePageMetaStore } from '@/stores/pageMeta'
 import { usePagesStore } from '@/stores/pages'
+import { useSearchHistoryStore } from '@/stores/searchHistory'
 import { useTreeStore } from '@/stores/tree'
 
 const open = defineModel<boolean>({ required: true })
@@ -29,7 +29,10 @@ const { smAndDown: fullScreen } = useDisplay()
 
 const input = ref<string | null>('')
 const query = computed(() => (input.value ?? '').trim())
-const recent = ref<string[]>([])
+const history = useSearchHistoryStore()
+/** The dialog shows the last used terms, the history keeps more. */
+const RECENT_SHOWN = 10
+const recent = computed(() => history.terms.slice(0, RECENT_SHOWN))
 const term = useDebounced(() => query.value, 300)
 
 const search = (searchTerm: string) =>
@@ -64,11 +67,12 @@ const hasBody = computed(() => query.value !== '' || recent.value.length > 0)
 watch(open, (isOpen) => {
   if (!isOpen) return
   input.value = ''
-  recent.value = loadRecentSearches()
+  history.refresh()
+  void history.sync()
 })
 
 function remember(): void {
-  if (isSearchable(query.value)) recent.value = rememberSearch(query.value)
+  if (isSearchable(query.value)) history.remember(query.value)
 }
 
 function searchFor(recentTerm: string): void {
@@ -150,7 +154,19 @@ function details(result: SearchResult): string {
 
         <template v-if="query === ''">
           <v-list v-if="recent.length > 0" data-testid="search-recent">
-            <v-list-subheader>Recent searches</v-list-subheader>
+            <v-list-subheader>
+              <div class="d-flex align-center">
+                <span class="flex-grow-1">Recent searches</span>
+                <v-btn
+                  variant="text"
+                  size="small"
+                  data-testid="search-recent-clear"
+                  @click="history.clear()"
+                >
+                  Clear
+                </v-btn>
+              </div>
+            </v-list-subheader>
             <v-list-item
               v-for="recentTerm in recent"
               :key="recentTerm"
@@ -158,7 +174,18 @@ function details(result: SearchResult): string {
               :title="recentTerm"
               data-testid="search-recent-term"
               @click="searchFor(recentTerm)"
-            />
+            >
+              <template #append>
+                <v-btn
+                  :icon="mdiClose"
+                  variant="text"
+                  size="small"
+                  :aria-label="`Remove ${recentTerm} from the history`"
+                  data-testid="search-recent-remove"
+                  @click.stop="history.forget(recentTerm)"
+                />
+              </template>
+            </v-list-item>
           </v-list>
         </template>
         <p v-else-if="tooShort" class="text-medium-emphasis pa-4" data-testid="search-too-short">

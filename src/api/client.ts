@@ -21,6 +21,8 @@ import type {
   QrCodes,
   ResourceModel,
   Revision,
+  SearchHistoryChanges,
+  SearchHistoryEntry,
   SectionModel,
   WhoAmI,
   WsTicket,
@@ -395,6 +397,19 @@ export class ApiClient {
    */
   async setPinOrder(scope: PinScope, documentIds: string[]): Promise<Pins> {
     return this.json<Pins>('PUT', urlPath`/pins/${scope}/order`, { json: { documentIds } })
+  }
+
+  /**
+   * Sends the changes of this device to the search history of the account and answers the whole
+   * history, the last used term first. Needs the `search-history` feature.
+   */
+  async syncSearchHistory(changes: SearchHistoryChanges): Promise<SearchHistoryEntry[]> {
+    const answer = await this.json<{ entries?: SearchHistoryEntry[] }>(
+      'POST',
+      '/search-history/sync',
+      { json: changes },
+    )
+    return answer.entries ?? []
   }
 
   /** The changes of all pages, newest first; null when the server has no feed. With `filter`

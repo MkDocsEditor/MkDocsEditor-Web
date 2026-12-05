@@ -374,6 +374,28 @@ export interface Pin {
 /** Family pins are for everyone (set by editors and admins), personal ones for this account. */
 export type PinScope = 'family' | 'personal'
 
+/** A search term of the account and when it was last used (`GET /search-history/`). */
+export interface SearchHistoryEntry {
+  term: string
+  /** RFC 3339. */
+  usedAt: string
+}
+
+/** A term removed from the history on a device. */
+export interface SearchHistoryDeletion {
+  term: string
+  /** RFC 3339. */
+  deletedAt: string
+}
+
+/** The changes a device made to the history since its last sync (`POST /search-history/sync/`). */
+export interface SearchHistoryChanges {
+  entries?: SearchHistoryEntry[]
+  deleted?: SearchHistoryDeletion[]
+  /** When the whole history was cleared; RFC 3339. */
+  clearedAt?: string
+}
+
 export interface Pins {
   family: Pin[]
   personal: Pin[]

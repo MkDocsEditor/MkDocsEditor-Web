@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 
 import { ApiClient, setApiClient } from '@/api'
-import { rememberSearch } from '@/sync/recentSearches'
 import { usePagesStore } from '@/stores/pages'
 import { useTreeStore } from '@/stores/tree'
+import { recordSearch } from '@/sync/searchHistory'
 import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 import { mountWithPlugins } from '@/test/mount'
@@ -54,8 +54,8 @@ describe('SearchDialog', () => {
 
   it('offers recent searches, searches for a chosen one, and shows them again when cleared', async () => {
     setActivePinia(createPinia())
-    rememberSearch('Kuchen')
-    rememberSearch('Rezepte')
+    recordSearch('', 'Kuchen', Date.parse('2026-12-01T10:00:00Z'))
+    recordSearch('', 'Rezepte', Date.parse('2026-12-01T11:00:00Z'))
     const { wrapper } = await setup()
     expect(qa('[data-testid="search-recent-term"]').map((e) => e.textContent?.trim())).toEqual([
       'Rezepte',

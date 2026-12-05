@@ -44,6 +44,7 @@ import { useLiveStore } from '@/stores/live'
 import { usePagesStore } from '@/stores/pages'
 import { usePinsStore } from '@/stores/pins'
 import { useQrStore } from '@/stores/qr'
+import { useSearchHistoryStore } from '@/stores/searchHistory'
 import { useMoveStore } from '@/stores/move'
 import { describeError, useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
@@ -152,6 +153,8 @@ watch(
   (show) => {
     if (show && !tree.root) void loadTree()
     if (show) live.start({ onUnauthorized: () => auth.endSession() })
+    // syncs the search history at start and whenever another account signs in
+    if (show) useSearchHistoryStore()
     else live.stop()
   },
   { immediate: true },
