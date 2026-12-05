@@ -3,6 +3,7 @@ import {
   mdiAccountGroupOutline,
   mdiDelete,
   mdiDownload,
+  mdiEyeSettingsOutline,
   mdiFolderMoveOutline,
   mdiPencil,
   mdiPin,
@@ -11,6 +12,7 @@ import {
 
 import type { TreeItem } from '@/api'
 import { downloadResource } from '@/composables/downloadResource'
+import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useMoveStore } from '@/stores/move'
 import { usePinsStore } from '@/stores/pins'
@@ -22,6 +24,8 @@ const move = useMoveStore()
 const actions = useItemActionsStore()
 const pins = usePinsStore()
 pins.ensureLoaded()
+const audiences = useFeedAudiencesStore()
+audiences.ensureLoaded()
 </script>
 
 <template>
@@ -47,6 +51,15 @@ pins.ensureLoaded()
       title="Download"
       data-testid="item-download"
       @click="downloadResource(item)"
+    />
+    <v-divider />
+  </template>
+  <template v-if="item.type === 'section' && audiences.canChange">
+    <v-list-item
+      :prepend-icon="mdiEyeSettingsOutline"
+      title="Who sees changes in What’s going on…"
+      data-testid="item-feed-audience"
+      @click="audiences.open(item)"
     />
     <v-divider />
   </template>

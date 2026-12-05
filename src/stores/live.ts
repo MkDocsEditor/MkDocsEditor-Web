@@ -24,6 +24,8 @@ export const useLiveStore = defineStore('live', () => {
    */
   const pinsVersion = ref(0)
   const feedVersion = ref(0)
+  /** Goes up when the audiences of folders in the feed may have changed. */
+  const feedAudiencesVersion = ref(0)
   /** Goes up when the search history may have changed, like `pinsVersion`. */
   const searchHistoryVersion = ref(0)
   let connection: EventsConnection | null = null
@@ -79,6 +81,10 @@ export const useLiveStore = defineStore('live', () => {
       onTreeChanged: () => void reloadTree(),
       onPinsChanged: () => pinsVersion.value++,
       onFeedChanged: () => feedVersion.value++,
+      onFeedAudiencesChanged: () => {
+        feedAudiencesVersion.value++
+        feedVersion.value++
+      },
       onSearchHistoryChanged: () => searchHistoryVersion.value++,
       onItemsMoved: itemsMoved,
       onOnline: (documents) => (online.value = documents),
@@ -89,6 +95,7 @@ export const useLiveStore = defineStore('live', () => {
         pinsVersion.value++
         feedVersion.value++
         searchHistoryVersion.value++
+        feedAudiencesVersion.value++
       },
       onUnauthorized: options.onUnauthorized,
     })
@@ -113,6 +120,7 @@ export const useLiveStore = defineStore('live', () => {
     pinsVersion,
     feedVersion,
     searchHistoryVersion,
+    feedAudiencesVersion,
     start,
     stop,
     usersOf,
