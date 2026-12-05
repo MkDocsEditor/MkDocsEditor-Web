@@ -92,6 +92,46 @@ describe('findExcerpts', () => {
     expect(excerpt).toMatchObject({ text: 'Apfel', truncatedStart: false, truncatedEnd: false })
   })
 
+  it('shows the lines with the whole term first, then those with more of its words', () => {
+    const page = [
+      '# SmartScreen Entrance',
+      "The bracket is screwed onto the monitor's VESA 100 × 100 holes.",
+      "It ends 38 mm before the monitor's edge.",
+      "Distance from the wall to the monitor's back: about 8.5 (magnet)",
+      "## The monitor's back (from iiyama's product photos)",
+      'Its back is flat.',
+    ].join('\n')
+    const excerpts = findExcerpts(page, "monitor's back")
+    expect(excerpts.map((e) => e.text)).toEqual([
+      "rom the wall to the monitor's back: about 8.5 (magnet)",
+      "The monitor's back (from iiyama's product photos)",
+    ])
+    expect(excerpts.map((e) => e.heading)).toEqual(['SmartScreen Entrance', null])
+  })
+
+  it('prefers all words apart to some of them, and an earlier line to an equal later one', () => {
+    const page = 'Apfel\nBirne\nBirne und Apfel\nApfel und Birne\nApfel Birne'
+    expect(findExcerpts(page, 'apfel birne', 4).map((e) => e.text)).toEqual([
+      'Apfel Birne',
+      'Birne und Apfel',
+      'Apfel und Birne',
+      'Apfel',
+    ])
+  })
+
+  it('keeps the page order for a single word', () => {
+    expect(findExcerpts('Eins Apfel\nZwei Apfel\nDrei Apfel', 'apfel').map((e) => e.text)).toEqual([
+      'Eins Apfel',
+      'Zwei Apfel',
+    ])
+  })
+
+  it('shows a long line around the whole term rather than its first word', () => {
+    const line = `Apfel ${'v'.repeat(100)} Apfel Birne`
+    const [excerpt] = findExcerpts(line, 'apfel birne')
+    expect(excerpt!.text.startsWith('v'.repeat(19) + ' Apfel Birne')).toBe(true)
+  })
+
   it('never cuts an emoji in half', () => {
     const [excerpt] = findExcerpts(`😀${'v'.repeat(19)}Apfel`, 'apfel')
     expect(excerpt!.text.startsWith('😀')).toBe(true)
