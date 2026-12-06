@@ -29,6 +29,7 @@ import BacklinksList from '@/components/references/BacklinksList.vue'
 import ResourcesPanel from '@/components/resources/ResourcesPanel.vue'
 import ItemActionItems from '@/components/tree/ItemActionItems.vue'
 import ItemBreadcrumbs from '@/components/tree/ItemBreadcrumbs.vue'
+import FeedAudienceIndicator from '@/components/tree/FeedAudienceIndicator.vue'
 import ShowInTreeItem from '@/components/tree/ShowInTreeItem.vue'
 import PageQrDialog from '@/components/qr/PageQrDialog.vue'
 import ViewPanel from '@/editor/ViewPanel.vue'
@@ -91,7 +92,8 @@ const { mobile } = useDisplay()
 
 const page = computed(() => tree.document(props.id))
 const ancestors = computed(() => tree.ancestors(props.id))
-const parentId = computed(() => tree.parentOf(props.id)?.id)
+const parent = computed(() => tree.parentOf(props.id))
+const parentId = computed(() => parent.value?.id)
 const wikiUrl = computed(() => (page.value ? wikiPageUrl(page.value.url) : null))
 
 type Mode = 'edit' | 'split' | 'preview'
@@ -553,6 +555,8 @@ async function share(): Promise<void> {
         <h1 class="text-title-large text-truncate flex-grow-1" data-testid="document-title">
           {{ title }}
         </h1>
+        <!-- quiet: only an icon, its hint on a tap -->
+        <FeedAudienceIndicator v-if="parent" :section="parent" quiet />
 
         <v-avatar-group v-if="onlineUsers.length > 0" data-testid="online-users">
           <v-tooltip

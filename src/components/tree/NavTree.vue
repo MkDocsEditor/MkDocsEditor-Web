@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { mdiChevronDown, mdiChevronRight, mdiEyeOffOutline } from '@mdi/js'
+import { mdiChevronDown, mdiChevronRight } from '@mdi/js'
 import { computed } from 'vue'
 
 import type { SectionModel, TreeItem } from '@/api'
@@ -12,6 +12,7 @@ import { useTreeStore } from '@/stores/tree'
 import { sortByName } from '@/services/treeIndex'
 
 import { canDropInto, dragged, dropTarget } from './dragState'
+import FeedAudienceBadge from './FeedAudienceBadge.vue'
 import ItemActionsMenu from './ItemActionsMenu.vue'
 
 const props = defineProps<{
@@ -68,12 +69,6 @@ const move = useMoveStore()
 // folders whose changes What's going on shows to some accounts only
 const audiences = useFeedAudiencesStore()
 audiences.ensureLoaded()
-function audienceHint(section: SectionModel): string | undefined {
-  if (!audiences.available) return undefined
-  const { audience } = audiences.resolve(section)
-  if (audience === 'everyone') return undefined
-  return `Changes shown in What’s going on: ${audiences.describe(audience)}`
-}
 
 function onDragStart(event: DragEvent, item: TreeItem): void {
   dragged.value = item
@@ -150,23 +145,13 @@ function onDrop(event: DragEvent, section: SectionModel): void {
           :aria-label="opened.has(sub.id) ? 'Collapse' : 'Expand'"
           @click.stop.prevent="emit('toggle', sub.id)"
         />
-        <span
-          v-if="audienceHint(sub)"
-          :title="audienceHint(sub)"
-          class="me-2 nav-tree__audience"
-          data-testid="tree-feed-audience"
-        >
-          <v-badge
-            :icon="mdiEyeOffOutline"
-            color="surface-variant"
-            location="bottom end"
-            offset-x="2"
-            offset-y="2"
-          >
-            <v-icon :icon="iconFor(sub)" :color="colorFor(sub)" size="small" />
-          </v-badge>
-        </span>
-        <v-icon v-else :icon="iconFor(sub)" :color="colorFor(sub)" size="small" class="me-2" />
+        <FeedAudienceBadge
+          :icon="iconFor(sub)"
+          :color="colorFor(sub)"
+          size="small"
+          :hint="audiences.hint(sub)"
+          class="me-2"
+        />
       </template>
     </v-list-item>
     <NavTree
