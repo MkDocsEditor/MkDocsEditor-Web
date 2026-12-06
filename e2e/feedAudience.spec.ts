@@ -21,7 +21,7 @@ test('a folder shows its changes in What’s going on only to the accounts chose
   const created = await backendRequest('POST', '/section/', { parent: root, name })
   const folder = ((await created.json()) as { id: string }).id
   const pageName = testName('Geheimer Plan', testInfo)
-  await createDocument(pageName, { parent: folder, frontMatter: true })
+  const pageId = await createDocument(pageName, { parent: folder, frontMatter: true })
 
   // alice, an admin, shows its changes to bob only
   await login(page)
@@ -38,12 +38,35 @@ test('a folder shows its changes in What’s going on only to the accounts chose
   await dialog.getByTestId('feed-audience-save').click()
   await expect(dialog).toBeHidden()
 
+  // the header of the folder says it, and opens the dialog again
+  const header = page.locator('main').getByTestId('feed-audience-indicator')
+  await expect(header).toContainText(/Changes shown in What’s going on: only .*bob/i)
+  await page.screenshot({ path: test.info().outputPath('folder.png') })
+  await header.click()
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+
+  // its card in the folder above, as text too (no hover on a phone)
+  await page.goto(`/section/${root}`)
+  const card = page.getByTestId('entry-section').filter({ hasText: name })
+  await expect(card.getByTestId('entry-feed-audience')).toContainText(/only .*bob/i)
+  await expect(card.getByTestId('feed-audience-badge')).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('cards.png') })
+
+  // a page in it: quietly, an icon whose tap tells
+  await page.goto(`/document/${pageId}`)
+  await page.getByTestId('feed-audience-indicator').click()
+  await expect(page.getByTestId('feed-audience-hint')).toContainText('stays visible and searchable')
+  await page.screenshot({ path: test.info().outputPath('page.png') })
+  await page.keyboard.press('Escape')
+
   // the tree marks the folder
   if (!isMobile) {
     const marker = page
       .getByTestId('nav-drawer')
       .locator(`[data-item-id="${folder}"]`)
-      .getByTestId('tree-feed-audience')
+      .getByTestId('feed-audience-badge')
     await expect(marker).toBeVisible()
     await expect(marker).toHaveAttribute('title', /only .*bob/i)
   }
