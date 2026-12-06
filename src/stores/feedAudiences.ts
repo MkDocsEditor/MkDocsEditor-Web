@@ -113,6 +113,18 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     return `only ${names.join(', ')} and ${others === 1 ? '1 other account' : `${others} other accounts`}`
   }
 
+  /**
+   * The hint for a folder whose changes What's going on shows to some accounts only, by its own
+   * or an inherited setting; undefined when it shows them to everyone (or the server hides none).
+   */
+  function hint(section: SectionModel): string | undefined {
+    if (!available.value) return undefined
+    const { audience } = resolve(section)
+    return audience === 'everyone'
+      ? undefined
+      : `Changes shown in What’s going on: ${describe(audience)}`
+  }
+
   /** Sets the audience of a folder; null removes its own setting, so it inherits again. */
   async function set(section: SectionModel, audience: Audience | null): Promise<boolean> {
     const mine = ++generation
@@ -148,6 +160,7 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     ownSetting,
     resolve,
     isRestricted,
+    hint,
     describe,
     set,
     open: (section: SectionModel) => void (editing.value = section),
