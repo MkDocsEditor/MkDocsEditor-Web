@@ -426,6 +426,8 @@ export interface FeedEntry {
     /** `feed-ranges`: the changed lines; null for entries recorded before, [] for none. */
     ranges?: FeedRange[] | null
   }
+  /** Only with `includeHidden`: the folder's changes are not shown to this account by default. */
+  hidden?: boolean
 }
 
 /** Lines an edit changed, see `docs/dashboard.md` of the backend, "Changed lines". */
@@ -438,6 +440,23 @@ export interface FeedRange {
 }
 
 export type FeedKind = FeedEntry['kind']
+/** The accounts a folder's changes show to in the feed, set on the folder itself. */
+export interface FeedAudience {
+  sectionId: string
+  path: string
+  /** Everyone, also below a folder with fewer accounts. */
+  everyone: boolean
+  /** Without `everyone`: the accounts, at least one. */
+  accountIds: string[]
+}
+
+/** `GET /feed/audiences/` (`feed-audience`): the folders with a setting, and whom to pick from. */
+export interface FeedAudiences {
+  audiences: FeedAudience[]
+  /** The active accounts; empty for readers, who cannot change the audience. */
+  accounts: ActivityPerson[]
+}
+
 export type FeedAuthor = 'me' | 'others' | 'external'
 
 /**
@@ -451,6 +470,8 @@ export interface FeedFilter {
   exists?: boolean
   /** Entries with at least one author of these: this account, other accounts, disk and server. */
   authors?: readonly FeedAuthor[]
+  /** Also the entries of folders whose changes are not shown to this account (`feed-audience`). */
+  includeHidden?: boolean
 }
 
 export interface FeedPage {

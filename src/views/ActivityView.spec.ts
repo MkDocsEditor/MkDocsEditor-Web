@@ -41,13 +41,44 @@ describe('ActivityView', () => {
     await useTreeStore().load()
     await flushPromises()
 
-    const feed = mock.requests.filter((r) => r.url.includes('/feed'))
+    const feed = mock.requests.filter((r) =>
+      new URL(r.url).pathname.replace(/\/$/, '').endsWith('/feed'),
+    )
     expect(feed.map((r) => new URL(r.url).search)).toEqual(['?limit=30'])
     const rows = wrapper.findAll('[data-testid="feed-entry"]')
     expect(rows).toHaveLength(3)
     expect(rows[0]!.attributes('href')).toMatch(/^\/document\/d-apfel/)
     expect(rows[1]!.attributes('href')).toBeUndefined()
     expect(rows[2]!.attributes('href')).toMatch(/^\/section\//)
+    wrapper.unmount()
+  })
+  it('shows the changes of hidden folders on request, dimmed', async () => {
+    resetServerFeatures()
+    const mock = createFetchMock({
+      'GET /server-info/': () =>
+        json({ name: 'Wiki', features: ['feed-filters', 'feed-audience'] }),
+      'GET /section/': () => json(sampleTree()),
+      'GET /feed/audiences/': () => json({ audiences: [], accounts: [] }),
+      'GET /feed/': (request) =>
+        json({
+          entries: new URL(request.url).searchParams.has('hidden')
+            ? [entry('open', {}), entry('secret', { hidden: true })]
+            : [entry('open', {})],
+          next: null,
+        }),
+    })
+    setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+    const { wrapper } = await mountWithPlugins(ActivityView)
+    await useTreeStore().load()
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="feed-entry"]')).toHaveLength(1)
+
+    await wrapper.find('[data-testid="activity-show-hidden"] input').setValue(true)
+    await flushPromises()
+    const last = mock.requests.filter((r) => r.url.includes('/feed/?')).at(-1)!
+    expect(new URL(last.url).searchParams.get('hidden')).toBe('include')
+    const rows = wrapper.findAll('[data-testid="feed-entry"]')
+    expect(rows.map((row) => row.classes().includes('feed-entry--hidden'))).toEqual([false, true])
     wrapper.unmount()
   })
 })

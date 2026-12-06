@@ -1,4 +1,5 @@
 import type {
+  FeedAudiences,
   FeedFilter,
   ActorInfo,
   AuthorshipResponse,
@@ -412,6 +413,28 @@ export class ApiClient {
     return answer.entries ?? []
   }
 
+  /** Whose feed shows the changes of which folders; null on a server without `feed-audience`. */
+  async getFeedAudiences(): Promise<FeedAudiences | null> {
+    return nullWhen([404, 405], this.json<FeedAudiences>('GET', '/feed/audiences'))
+  }
+
+  /**
+   * Shows the changes of a folder and its subfolders in the feed only to `accountIds` (at least
+   * one), or to everyone, also below a folder with fewer. Editors and admins only.
+   */
+  async setFeedAudience(
+    sectionId: string,
+    audience: 'everyone' | string[],
+  ): Promise<FeedAudiences> {
+    const json = audience === 'everyone' ? { everyone: true } : { accountIds: audience }
+    return this.json<FeedAudiences>('PUT', urlPath`/section/${sectionId}/feed-audience`, { json })
+  }
+
+  /** Removes the setting of a folder: it shows its changes like the folder above it. */
+  async removeFeedAudience(sectionId: string): Promise<FeedAudiences> {
+    return this.json<FeedAudiences>('DELETE', urlPath`/section/${sectionId}/feed-audience`)
+  }
+
   /** The changes of all pages, newest first; null when the server has no feed. With `filter`
    * (servers with `feed-filters`) only the entries it keeps. */
   async getFeed(before?: string, limit = 50, filter?: FeedFilter): Promise<FeedPage | null> {
@@ -596,5 +619,6 @@ export function feedQuery(filter: FeedFilter): [string, string][] {
   if (filter.itemType) query.push(['itemType', filter.itemType])
   if (filter.exists) query.push(['exists', 'true'])
   if (filter.authors?.length) query.push(['author', filter.authors.join(',')])
+  if (filter.includeHidden) query.push(['hidden', 'include'])
   return query
 }

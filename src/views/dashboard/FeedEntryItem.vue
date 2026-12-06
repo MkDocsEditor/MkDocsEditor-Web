@@ -19,7 +19,11 @@ defineProps<{
 </script>
 
 <template>
-  <v-list-item :to="to" :class="{ 'feed-entry--nested': nested }" data-testid="feed-entry">
+  <v-list-item
+    :to="to"
+    :class="{ 'feed-entry--nested': nested, 'feed-entry--hidden': entry.hidden }"
+    data-testid="feed-entry"
+  >
     <template #prepend>
       <v-avatar-group class="me-4 feed-entry__authors">
         <UserAvatar
@@ -66,6 +70,10 @@ defineProps<{
 </template>
 
 <style scoped>
+/* shown only with "Show hidden folders": not in What's going on of this account */
+.feed-entry--hidden {
+  opacity: 0.6;
+}
 /* added and removed lines as the diff views show them (the code palette, as on Android) */
 .feed-entry__added {
   color: rgb(var(--v-theme-code-inserted));

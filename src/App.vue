@@ -32,6 +32,7 @@ import KioskBar from '@/components/kiosk/KioskBar.vue'
 import TransferIndicator from '@/components/common/TransferIndicator.vue'
 import MoveDialog from '@/components/move/MoveDialog.vue'
 import DeleteDialogs from '@/components/tree/DeleteDialogs.vue'
+import FeedAudienceDialog from '@/components/tree/FeedAudienceDialog.vue'
 import { canDropInto, dragged, dropTarget } from '@/components/tree/dragState'
 import NavTree from '@/components/tree/NavTree.vue'
 import SearchBar from '@/components/tree/SearchBar.vue'
@@ -40,6 +41,7 @@ import { signOut } from '@/stores/signOut'
 import { roleLabel } from '@/services/accountRules'
 import { followMovedRoute } from '@/composables/useMovedRedirect'
 import { useAuthStore } from '@/stores/auth'
+import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useLiveStore } from '@/stores/live'
 import { usePagesStore } from '@/stores/pages'
 import { usePinsStore } from '@/stores/pins'
@@ -214,6 +216,7 @@ watch(
     pages.reset()
     usePinsStore().reset()
     useQrStore().reset()
+    useFeedAudiencesStore().reset()
     if (!route.meta.public && !loggingOut) {
       void router.push({ name: 'login', query: { redirect: route.fullPath } })
     }
@@ -431,6 +434,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     <SearchDialog v-if="showWiki" v-model="searchOpen" />
     <MoveDialog v-if="showWiki" />
     <DeleteDialogs v-if="showWiki" />
+    <FeedAudienceDialog v-if="showWiki" />
     <ReauthDialog v-if="showShell" />
     <TransferIndicator />
     <NotificationHost />

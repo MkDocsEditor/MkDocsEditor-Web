@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { mdiArrowLeft } from '@mdi/js'
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
 
 import PageHeader from '@/components/common/PageHeader.vue'
+import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 
 import FeedList from './dashboard/FeedList.vue'
 import { useFeed } from './dashboard/useFeed'
@@ -11,8 +12,14 @@ import { useFeed } from './dashboard/useFeed'
  * All activity: every change the server recorded, of pages and folders, also of those that are
  * gone (shown, but they lead nowhere). The dashboard shows the part that leads back into pages.
  */
-const feed = useFeed()
-onMounted(() => void feed.refresh())
+// folders can show their changes to some accounts only (`feed-audience`); here they can be shown
+const audiences = useFeedAudiencesStore()
+const showHidden = ref(false)
+const feed = useFeed({ filter: () => (showHidden.value ? { includeHidden: true } : {}) })
+onMounted(() => {
+  audiences.ensureLoaded()
+  void feed.refresh()
+})
 </script>
 
 <template>
@@ -24,6 +31,16 @@ onMounted(() => void feed.refresh())
         </v-btn>
       </template>
     </PageHeader>
+    <v-switch
+      v-if="audiences.available && feed.available.value !== false"
+      v-model="showHidden"
+      label="Show hidden folders"
+      color="primary"
+      density="compact"
+      hide-details
+      inset
+      data-testid="activity-show-hidden"
+    />
     <v-alert v-if="feed.available.value === false" type="info" variant="tonal">
       This server records no changes.
     </v-alert>

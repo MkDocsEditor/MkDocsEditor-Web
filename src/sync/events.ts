@@ -23,6 +23,8 @@ interface EventsHandlers {
   onOnline(documents: Map<string, OnlineUser[]>): void
   /** Pins of this account or of everyone changed: fetch them again. */
   onPinsChanged?(): void
+  /** A folder's audience in the feed changed: fetch the audiences and the feed again. */
+  onFeedAudiencesChanged?(): void
   /** The search history of this account changed on the server: sync it. */
   onSearchHistoryChanged?(): void
   /** The feed has new entries: fetch its first page again. At most every 10 seconds. */
@@ -180,6 +182,8 @@ export function connectEvents(options: EventsOptions): EventsConnection {
       options.onTreeChanged()
     } else if (message.type === 'pins-changed') {
       options.onPinsChanged?.()
+    } else if (message.type === 'feed-audiences-changed') {
+      options.onFeedAudiencesChanged?.()
     } else if (message.type === 'search-history-changed') {
       options.onSearchHistoryChanged?.()
     } else if (message.type === 'feed-changed') {
