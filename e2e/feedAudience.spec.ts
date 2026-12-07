@@ -114,3 +114,59 @@ test('a folder shows its changes in What’s going on only to the accounts chose
     await expect(forBob.first()).toBeVisible({ timeout: 2000 })
   }).toPass({ timeout: 30_000 })
 })
+
+test('a page shows its changes to nobody, by its own setting, and inherits again', async ({
+  page,
+  isMobile,
+}, testInfo) => {
+  test.skip(
+    !(await features()).includes('feed-audience-documents'),
+    'the backend has no page audiences',
+  )
+  const pageName = testName('Überraschung', testInfo)
+  const pageId = await createDocument(pageName, { frontMatter: true })
+
+  await login(page)
+  await page.goto(`/document/${pageId}`)
+  const bar = page.getByTestId('feed-audience-indicator')
+  // shown to everyone: nothing to see
+  await expect(page.getByTestId('document-title')).toBeVisible()
+  await expect(bar).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByTestId('item-feed-audience').click()
+  const sheet = page.getByTestId('feed-audience-sheet')
+  await expect(sheet).toContainText(pageName)
+  await sheet.getByTestId('feed-audience-people').click()
+  const alice = sheet.getByTestId('feed-audience-account').filter({ hasText: /alice/i })
+  await expect(alice).toHaveAttribute('aria-pressed', 'true')
+  // the last one off: nobody
+  await alice.click()
+  await expect(sheet.getByTestId('feed-audience-nobody-text')).toHaveText(
+    'Nobody sees the activity.',
+  )
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
+
+  await expect(bar).toHaveAttribute('title', 'Activity shown to nobody')
+  await expect(bar.getByTestId('feed-audience-nobody')).toBeVisible()
+  if (!isMobile) {
+    await expect(
+      page
+        .getByTestId('nav-drawer')
+        .locator(`[data-item-id="${pageId}"]`)
+        .getByTestId('feed-audience-mark'),
+    ).toHaveAttribute('title', 'Activity shown to nobody')
+  }
+
+  // the setting survives a reload: it is the server's
+  await page.reload()
+  await expect(bar).toHaveAttribute('title', 'Activity shown to nobody')
+  await page.screenshot({ path: test.info().outputPath('page-nobody.png') })
+
+  // inherit again: shown to everyone, nothing to see
+  await bar.click()
+  const popover = page.getByTestId('feed-audience-hint')
+  await popover.getByTestId('feed-audience-inherit').click()
+  await expect(bar).toHaveCount(0)
+})
