@@ -10,7 +10,7 @@ import {
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import type { DocumentModel, SectionModel, TreeItem } from '@/api'
+import type { TreeItem } from '@/api'
 import PageHeader from '@/components/common/PageHeader.vue'
 import OnlineAvatars from '@/components/common/OnlineAvatars.vue'
 import NameDialog from '@/components/common/NameDialog.vue'
@@ -42,17 +42,6 @@ const pageMeta = usePageMetaStore()
 const router = useRouter()
 const audiences = useFeedAudiencesStore()
 audiences.ensureLoaded()
-
-/**
- * A card shows the audience where it is set: what only inherits it says so in the header already.
- */
-function ownAudience(item: TreeItem): item is SectionModel | DocumentModel {
-  return (
-    item.type !== 'resource' &&
-    audiences.ownSetting(item.id) !== undefined &&
-    audiences.isRestricted(item)
-  )
-}
 
 const section = computed(() =>
   props.id === undefined ? tree.root : (tree.section(props.id) ?? null),
@@ -221,9 +210,11 @@ function onDrop(event: DragEvent): void {
             </span>
           </template>
           <template #append>
+            <!-- where it is set: what only inherits it says so in the header already -->
             <FeedAudienceIndicator
-              v-if="ownAudience(item)"
+              v-if="item.type !== 'resource'"
               :item="item"
+              own
               class="me-2"
               data-testid="entry-feed-audience"
             />

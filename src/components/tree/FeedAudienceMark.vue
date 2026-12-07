@@ -7,15 +7,15 @@ import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import FeedAudienceAvatars from './FeedAudienceAvatars.vue'
 
 /**
- * The people of a folder's or page's own audience, small, at the end of its row in the tree.
- * Only where it is set: what inherits it stays plain, and so does a collapsed folder with a
- * setting deeper inside.
+ * The people of a folder's or page's own audience, small, at the end of its row in the tree; a
+ * group for its own Everyone. Only where it is set: what inherits it stays plain, and so does a
+ * collapsed folder with a setting deeper inside.
  */
 const props = defineProps<{ item: AudienceItem }>()
 
 const audiences = useFeedAudiencesStore()
 const audience = computed(() =>
-  audiences.isRestricted(props.item) ? audiences.ownSetting(props.item.id) : undefined,
+  audiences.available ? audiences.ownSetting(props.item.id) : undefined,
 )
 </script>
 

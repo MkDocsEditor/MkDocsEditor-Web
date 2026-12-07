@@ -138,6 +138,8 @@ describe('FeedAudienceEditor', () => {
       'From Rezepte: Anna, Ben',
     )
     expect(shown(wrapper)).toEqual([true, true, false])
+    // screen readers hear a toggle button: pressed or not
+    expect(chips(wrapper).every((c) => c.attributes('role') === 'button')).toBe(true)
     // what it inherits is not changed chip by chip
     expect(chips(wrapper).every((c) => c.classes().includes('v-chip--disabled'))).toBe(true)
     wrapper.unmount()

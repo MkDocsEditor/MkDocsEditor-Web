@@ -13,6 +13,17 @@ import { useTreeStore } from './tree'
 /** The setting of a folder or page: everyone, or these accounts; none is nobody. */
 export type Audience = 'everyone' | string[]
 
+/** `Everyone` and `Nobody` inside a sentence; names stay as they are. */
+export function lowerCased(description: string): string {
+  return description === 'Everyone' || description === 'Nobody'
+    ? description.toLowerCase()
+    : description
+}
+
+/** How long a change may take before it counts as failed. */
+const REQUEST_TIMEOUT_MS = 15_000
+const UNKNOWN = Symbol('unknown')
+
 /** Whether two own settings are the same, accounts in any order; undefined is none. */
 function sameSetting(a: Audience | undefined, b: Audience | undefined): boolean {
   if (a === undefined || b === undefined || a === 'everyone' || b === 'everyone') return a === b
@@ -38,6 +49,11 @@ export interface ResolvedAudience {
  */
 export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
   const data = shallowRef<FeedAudiences | null>(null)
+  /**
+   * Items whose loaded setting may not be the server's: a request failed (it may still have been
+   * applied, e.g. after a timeout) or its answer was dropped for a newer one. Until a load.
+   */
+  const uncertain = new Set<string>()
   /** Null until the first load; false on a server without `feed-audience`. */
   const available = ref<boolean | null>(null)
   /** Whether pages can have their own setting (`feed-audience-documents`). */
@@ -84,12 +100,15 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     if (!wanted) void loadFeatures()
     wanted = true
     const mine = ++generation
+    // what was in doubt when it started is known again once its answer is used
+    const doubts = [...uncertain]
     try {
       const next = await useApi().getFeedAudiences()
       if (mine !== generation) return
       // without authentication everyone is the same user, and nothing is hidden
       available.value = next !== null && !auth.anonymous
       data.value = next
+      for (const id of doubts) uncertain.delete(id)
     } catch {
       // the tree shows no markers until the next load
     }
@@ -155,16 +174,20 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     return `${names.join(', ')} and ${others === 1 ? '1 other account' : `${others} other accounts`}`
   }
 
+  /** Whether an item shows a mark: it has a setting of its own (also everyone), or inherits one. */
+  function isMarked(item: AudienceItem): boolean {
+    return available.value === true && (isRestricted(item) || ownSetting(item.id) !== undefined)
+  }
+
   /**
-   * The tooltip of an item whose changes What's going on shows to some accounts only, by its own
-   * or an inherited setting; undefined when it shows them to everyone (or the server hides none).
+   * The tooltip of a marked item (see isMarked): `Activity shown to Anna, Ben (from Rezepte)`;
+   * undefined for one that shows its changes to everyone without a setting of its own.
    */
   function hint(item: AudienceItem): string | undefined {
-    if (!isRestricted(item)) return undefined
+    if (!isMarked(item)) return undefined
     const { audience, from } = resolve(item)
     const where = from && from.id !== item.id ? ` (from ${from.name})` : ''
-    const whom = audience !== 'everyone' && audience.length === 0 ? 'nobody' : describe(audience)
-    return `Activity shown to ${whom}${where}`
+    return `Activity shown to ${lowerCased(describe(audience))}${where}`
   }
 
   /**
@@ -191,45 +214,74 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
 
   async function flush(item: AudienceItem): Promise<void> {
     sending.add(item.id)
+    // what the server has, as far as known: loaded, then what its answers confirmed
+    let known: Audience | undefined | typeof UNKNOWN = uncertain.has(item.id)
+      ? UNKNOWN
+      : ownSetting(item.id)
+    let reload = false
     try {
       while (queued.has(item.id)) {
         const next = queued.get(item.id)!
-        // what the server has already needs no request
-        const done = sameSetting(next ?? undefined, ownSetting(item.id)) || (await set(item, next))
+        const target = next ?? undefined
+        // what the server is known to have needs no request
+        const result =
+          known !== UNKNOWN && sameSetting(target, known) ? 'known' : await set(item, next)
+        if (result === 'failed') {
+          known = UNKNOWN
+          uncertain.add(item.id)
+          reload = true
+        } else if (result !== 'known') {
+          known = target
+        }
+        if (result === 'dropped') {
+          uncertain.add(item.id)
+          reload = true
+        }
         if (queued.get(item.id) !== next) continue // a newer choice waits: send that one
         queued.delete(item.id)
-        if (!done) void load()
       }
     } finally {
       sending.delete(item.id)
     }
+    if (reload) void load()
   }
 
-  /** Sets the audience of an item; null removes its own setting, so it inherits again. */
-  async function set(item: AudienceItem, audience: Audience | null): Promise<boolean> {
+  /**
+   * Sets the audience of an item; null removes its own setting, so it inherits again. `applied`
+   * when its answer is shown, `dropped` when a newer request or load came first (the change is
+   * made, but not shown), `failed` otherwise: then it may or may not have been made.
+   */
+  async function set(
+    item: AudienceItem,
+    audience: Audience | null,
+  ): Promise<'applied' | 'dropped' | 'failed'> {
     const mine = ++generation
     const api = useApi()
+    // a request that never ends would hold back the item's next choices
+    const init = { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }
     try {
       const answer =
         item.type === 'section'
           ? audience === null
-            ? await api.removeFeedAudience(item.id)
-            : await api.setFeedAudience(item.id, audience)
+            ? await api.removeFeedAudience(item.id, init)
+            : await api.setFeedAudience(item.id, audience, init)
           : audience === null
-            ? await api.removeDocumentFeedAudience(item.id)
-            : await api.setDocumentFeedAudience(item.id, audience)
-      if (mine === generation) data.value = answer
+            ? await api.removeDocumentFeedAudience(item.id, init)
+            : await api.setDocumentFeedAudience(item.id, audience, init)
+      if (mine !== generation) return 'dropped'
+      data.value = answer
+      return 'applied'
     } catch (e) {
       useNotifyStore().error(e, 'Could not change whom the activity is shown to')
-      return false
+      return 'failed'
     }
-    return true
   }
 
   /** After a sign-out: the next account loads them anew. */
   function reset(): void {
     generation++
     queued.clear()
+    uncertain.clear()
     wanted = false
     data.value = null
     available.value = null
@@ -250,6 +302,7 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     resolve,
     inherited,
     isRestricted,
+    isMarked,
     peopleOf,
     hint,
     describe,

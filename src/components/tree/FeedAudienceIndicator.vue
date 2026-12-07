@@ -12,24 +12,35 @@ import FeedAudienceEditor from './FeedAudienceEditor.vue'
 
 /**
  * The accounts What's going on shows the changes of a folder or page to, as a small avatar stack;
- * nothing when it shows them to everyone. A tap opens whom, and for editors and admins the choice:
+ * nothing when it shows them to everyone without a setting of its own. A tap opens whom, and for editors and admins the choice:
  * a popover, a bottom sheet on a phone. `labelled` adds the words and names (a folder's header).
  */
-const props = defineProps<{ item: AudienceItem; labelled?: boolean; size?: number }>()
+const props = defineProps<{
+  item: AudienceItem
+  labelled?: boolean
+  /** Only for a setting of its own, not an inherited one (a card in its folder). */
+  own?: boolean
+  size?: number
+}>()
 
 const audiences = useFeedAudiencesStore()
 audiences.ensureLoaded()
 const { smAndDown: phone } = useDisplay()
 const open = ref(false)
 
-const restricted = computed(() => audiences.isRestricted(props.item))
+const marked = computed(() =>
+  props.own
+    ? audiences.available === true && audiences.ownSetting(props.item.id) !== undefined
+    : audiences.isMarked(props.item),
+)
 const audience = computed(() => audiences.resolve(props.item).audience)
 const hint = computed(() => audiences.hint(props.item))
 </script>
 
 <template>
   <!-- a card is a link: a tap here opens the audience, not the card -->
-  <span v-if="restricted" class="feed-audience-indicator" @click.stop.prevent>
+  <!-- stays while open: a tap on Everyone or Inherit may take the mark away -->
+  <span v-if="marked || open" class="feed-audience-indicator" @click.stop.prevent>
     <component
       :is="phone ? VBottomSheet : VMenu"
       v-model="open"
@@ -56,7 +67,9 @@ const hint = computed(() => audiences.hint(props.item))
             size="16"
             class="text-medium-emphasis"
           />
-          <span v-if="labelled" class="text-body-small text-medium-emphasis">Activity shown to</span>
+          <span v-if="labelled" class="text-body-small text-medium-emphasis"
+            >Activity shown to</span
+          >
           <FeedAudienceAvatars :audience="audience" :size="size ?? 22" />
           <span v-if="labelled" class="text-body-medium text-truncate">
             {{ audiences.describe(audience) }}

@@ -170,5 +170,8 @@ test('a page shows its changes to nobody, by its own setting, and inherits again
   await bar.click()
   const popover = page.getByTestId('feed-audience-hint')
   await popover.getByTestId('feed-audience-inherit').click()
+  // the popover stays open for more taps; closed, nothing is left to show
+  await expect(popover.getByTestId('feed-audience-inherit')).toHaveClass(/v-btn--active/)
+  await page.keyboard.press('Escape')
   await expect(bar).toHaveCount(0)
 })

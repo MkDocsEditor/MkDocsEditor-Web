@@ -6,7 +6,7 @@ import UserAvatar from '@/components/common/UserAvatar.vue'
 import { ancestorsOf } from '@/services/treeIndex'
 import { useAuthStore } from '@/stores/auth'
 import type { Audience, AudienceItem } from '@/stores/feedAudiences'
-import { useFeedAudiencesStore } from '@/stores/feedAudiences'
+import { lowerCased, useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useTreeStore } from '@/stores/tree'
 
 /**
@@ -54,10 +54,10 @@ const path = computed(() => pathOf(props.item).split('/').join(' / '))
 /** What Inherit gives, and from where: `From MIC Orga/Markus: Markus, Anna`. */
 const inheritedText = computed(() => {
   const { audience, from } = inherited.value
-  const what = audiences.describe(audience)
+  const what = lowerCased(audiences.describe(audience))
   return from && tree.index.parents.has(from.id)
     ? `From ${pathOf(from)}: ${what}`
-    : `From the wiki: ${what.toLowerCase()}`
+    : `From the wiki: ${what}`
 })
 
 const people = computed(() => audiences.accounts)
@@ -137,6 +137,7 @@ function toggle(accountId: string): void {
           :variant="isShown(person.accountId!) ? 'tonal' : 'outlined'"
           :color="isShown(person.accountId!) ? 'primary' : undefined"
           :disabled="choice !== 'people'"
+          role="button"
           :aria-pressed="isShown(person.accountId!)"
           class="ma-1"
           data-testid="feed-audience-account"

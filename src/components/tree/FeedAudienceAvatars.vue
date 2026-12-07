@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { mdiAccountMultiple, mdiAccountOffOutline } from '@mdi/js'
+import { mdiAccountGroup, mdiAccountMultiple, mdiAccountOffOutline } from '@mdi/js'
 import { computed } from 'vue'
 
 import UserAvatar from '@/components/common/UserAvatar.vue'
@@ -8,7 +8,8 @@ import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 
 /**
  * The accounts an audience shows the changes to, as a small avatar stack: up to `max`, then
- * `+N`. Readers get no account list, so they see a count. Nobody is a crossed-out person.
+ * `+N`. Readers get no account list, so they see a count. Everyone is a group, nobody an empty,
+ * dashed, struck-through person.
  */
 const props = withDefaults(defineProps<{ audience: Audience; size?: number; max?: number }>(), {
   size: 22,
@@ -34,9 +35,19 @@ const more = computed(() => count.value - shown.value.length)
       :size="size"
       class="feed-audience-avatars__avatar"
     />
+    <!-- an own setting of everyone, e.g. below a folder with fewer: a group, as on Android -->
+    <v-avatar
+      v-if="audience === 'everyone'"
+      :size="size"
+      color="secondary-container"
+      class="feed-audience-avatars__avatar"
+      data-testid="feed-audience-everyone"
+    >
+      <v-icon :icon="mdiAccountGroup" :size="size * 0.65" />
+    </v-avatar>
     <!-- nobody: an empty, dashed, struck-through person, as on Android -->
     <v-avatar
-      v-if="count === 0"
+      v-else-if="count === 0"
       :size="size"
       class="feed-audience-avatars__nobody"
       data-testid="feed-audience-nobody"
