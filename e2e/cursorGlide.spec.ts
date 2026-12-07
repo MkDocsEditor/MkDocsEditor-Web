@@ -38,7 +38,7 @@ test('remote cursors glide to a near place and jump to a far one', async ({
   await expect(caret).toBeVisible()
 
   // a few characters back: it glides, and ends where the text is (while somebody types, the
-  // growing text carries it: typingMotion.spec.ts)
+  // growing text carries it)
   // the text typed has grown to its full width: the caret is no longer carried by it
   await bob.waitForTimeout(300)
   const near = await shiftsDuring(bob, async () => {
