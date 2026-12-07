@@ -159,6 +159,10 @@ describe('feed audience marks', () => {
       await flushPromises()
       expect(wrapper.find('[data-testid="feed-audience-indicator"]').exists()).toBe(true)
       expect(q('[data-testid="feed-audience-editor"]')).not.toBeNull()
+      // without a mark of its own it still says whom
+      expect(wrapper.get('[data-testid="feed-audience-indicator"]').attributes('aria-label')).toBe(
+        'Activity shown to everyone',
+      )
       // closed: what has no setting of its own shows nothing on its card
       await wrapper.get('[data-testid="feed-audience-indicator"]').trigger('click')
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))

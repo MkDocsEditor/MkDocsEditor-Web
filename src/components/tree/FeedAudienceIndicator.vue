@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { mdiPulse } from '@mdi/js'
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useDisplay } from 'vuetify'
 import { VBottomSheet, VMenu } from 'vuetify/components'
 
@@ -34,13 +34,25 @@ const marked = computed(() =>
     : audiences.isMarked(props.item),
 )
 const audience = computed(() => audiences.resolve(props.item).audience)
-const hint = computed(() => audiences.hint(props.item))
+// while open after a tap on Everyone or Inherit, it has no mark of its own: still say whom
+const hint = computed(() => audiences.hint(props.item) ?? 'Activity shown to everyone')
+
+/**
+ * Closed without a mark, the button goes away: its focus goes to what holds it, a card, instead
+ * of the page.
+ */
+const root = ref<HTMLElement | null>(null)
+watch(open, (isOpen) => {
+  if (isOpen || marked.value) return
+  const holder = root.value?.parentElement?.closest<HTMLElement>('a[href], button, [tabindex]')
+  if (holder) void nextTick(() => holder.focus())
+})
 </script>
 
 <template>
   <!-- a card is a link: a tap here opens the audience, not the card -->
   <!-- stays while open: a tap on Everyone or Inherit may take the mark away -->
-  <span v-if="marked || open" class="feed-audience-indicator" @click.stop.prevent>
+  <span v-if="marked || open" ref="root" class="feed-audience-indicator" @click.stop.prevent>
     <component
       :is="phone ? VBottomSheet : VMenu"
       v-model="open"

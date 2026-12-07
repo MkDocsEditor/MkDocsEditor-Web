@@ -54,6 +54,8 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
    * applied, e.g. after a timeout) or its answer was dropped for a newer one. Until a load.
    */
   const uncertain = new Set<string>()
+  /** How many loads were shown: a flush trusts its confirmed values only until the next. */
+  let loadsApplied = 0
   /** Null until the first load; false on a server without `feed-audience`. */
   const available = ref<boolean | null>(null)
   /** Whether pages can have their own setting (`feed-audience-documents`). */
@@ -108,6 +110,7 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
       // without authentication everyone is the same user, and nothing is hidden
       available.value = next !== null && !auth.anonymous
       data.value = next
+      loadsApplied++
       for (const id of doubts) uncertain.delete(id)
     } catch {
       // the tree shows no markers until the next load
@@ -219,9 +222,15 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
       ? UNKNOWN
       : ownSetting(item.id)
     let reload = false
+    let loadsSeen = loadsApplied
     try {
       while (queued.has(item.id)) {
         const next = queued.get(item.id)!
+        // a load shown meanwhile may say otherwise than the answers so far: ask the server
+        if (loadsApplied !== loadsSeen) {
+          known = UNKNOWN
+          loadsSeen = loadsApplied
+        }
         const target = next ?? undefined
         // what the server is known to have needs no request
         const result =
