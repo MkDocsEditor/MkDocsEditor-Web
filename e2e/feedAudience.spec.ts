@@ -150,6 +150,8 @@ test('a page shows its changes to nobody, by its own setting, and inherits again
 
   await expect(bar).toHaveAttribute('title', 'Activity shown to nobody')
   await expect(bar.getByTestId('feed-audience-nobody')).toBeVisible()
+  // in the bar only the avatars: the words are in the popover
+  await expect(bar).not.toContainText('Activity shown to')
   if (!isMobile) {
     await expect(
       page

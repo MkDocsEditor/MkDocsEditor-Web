@@ -56,7 +56,7 @@ const hint = computed(() => audiences.hint(props.item))
             size="16"
             class="text-medium-emphasis"
           />
-          <span v-else class="text-body-small text-medium-emphasis">Activity shown to</span>
+          <span v-if="labelled" class="text-body-small text-medium-emphasis">Activity shown to</span>
           <FeedAudienceAvatars :audience="audience" :size="size ?? 22" />
           <span v-if="labelled" class="text-body-medium text-truncate">
             {{ audiences.describe(audience) }}
