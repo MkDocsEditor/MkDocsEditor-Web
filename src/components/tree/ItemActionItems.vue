@@ -3,7 +3,7 @@ import {
   mdiAccountGroupOutline,
   mdiDelete,
   mdiDownload,
-  mdiEyeSettingsOutline,
+  mdiAccountMultipleCheckOutline,
   mdiFolderMoveOutline,
   mdiPencil,
   mdiPin,
@@ -54,10 +54,12 @@ audiences.ensureLoaded()
     />
     <v-divider />
   </template>
-  <template v-if="item.type === 'section' && audiences.canChange">
+  <template
+    v-if="(item.type === 'section' || item.type === 'document') && audiences.canChangeItem(item)"
+  >
     <v-list-item
-      :prepend-icon="mdiEyeSettingsOutline"
-      title="Who sees changes in What’s going on…"
+      :prepend-icon="mdiAccountMultipleCheckOutline"
+      title="Activity shown to…"
       data-testid="item-feed-audience"
       @click="audiences.open(item)"
     />

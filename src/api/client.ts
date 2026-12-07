@@ -435,6 +435,25 @@ export class ApiClient {
     return this.json<FeedAudiences>('DELETE', urlPath`/section/${sectionId}/feed-audience`)
   }
 
+  /**
+   * Shows the changes of one page in the feed only to `accountIds` (at least one), or to
+   * everyone, whatever its folders say (`feed-audience-documents`). Editors and admins only.
+   */
+  async setDocumentFeedAudience(
+    documentId: string,
+    audience: 'everyone' | string[],
+  ): Promise<FeedAudiences> {
+    const json = audience === 'everyone' ? { everyone: true } : { accountIds: audience }
+    return this.json<FeedAudiences>('PUT', urlPath`/document/${documentId}/feed-audience`, {
+      json,
+    })
+  }
+
+  /** Removes the setting of a page: it shows its changes like its folder. */
+  async removeDocumentFeedAudience(documentId: string): Promise<FeedAudiences> {
+    return this.json<FeedAudiences>('DELETE', urlPath`/document/${documentId}/feed-audience`)
+  }
+
   /** The changes of all pages, newest first; null when the server has no feed. With `filter`
    * (servers with `feed-filters`) only the entries it keeps. */
   async getFeed(before?: string, limit = 50, filter?: FeedFilter): Promise<FeedPage | null> {

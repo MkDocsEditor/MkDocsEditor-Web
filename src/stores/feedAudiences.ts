@@ -1,8 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 
-import { useApi } from '@/api'
-import type { ActivityPerson, FeedAudiences, SectionModel } from '@/api'
+import { useApi, useAuthApi } from '@/api'
+import type { ActivityPerson, DocumentModel, FeedAudiences, SectionModel } from '@/api'
 import { ancestorsOf } from '@/services/treeIndex'
 
 import { useAuthStore } from './auth'
@@ -10,27 +10,34 @@ import { useLiveStore } from './live'
 import { useNotifyStore } from './notify'
 import { useTreeStore } from './tree'
 
-/** The setting of a folder: everyone, or these accounts (at least one). */
+/** The setting of a folder or page: everyone, or these accounts; none is nobody. */
 export type Audience = 'everyone' | string[]
 
-/** Whom the changes of a folder show to in the feed, and where that is set. */
+/** What can have an audience: a folder, and a page (`feed-audience-documents`). */
+export type AudienceItem = SectionModel | DocumentModel
+
+/** Whom the changes of a folder or page show to in the feed, and where that is set. */
 export interface ResolvedAudience {
   audience: Audience
-  /** The folder with the setting: this one, one above it, or null when none has one. */
-  from: SectionModel | null
+  /** The item with the setting: this one, a folder above it, or null when none has one. */
+  from: AudienceItem | null
 }
 
 /**
- * The audiences of folders in "What's going on" (`feed-audience`): a folder can show its changes
- * only to some accounts, its subfolders inherit that, the nearest setting wins. This is not access
- * control: the pages stay readable and searchable. Loaded on first use, again when they changed.
+ * The audiences of folders and pages in "What's going on" (`feed-audience`): a folder can show its
+ * changes to some accounts only, or to nobody; what is in it inherits that, and a page can have its
+ * own (`feed-audience-documents`). The item's own setting wins, then the nearest folder. This is
+ * not access control: the pages stay readable and searchable. Loaded on first use, again when they
+ * changed.
  */
 export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
   const data = shallowRef<FeedAudiences | null>(null)
   /** Null until the first load; false on a server without `feed-audience`. */
   const available = ref<boolean | null>(null)
-  /** The folder whose audience is being changed in the dialog. */
-  const editing = ref<SectionModel | null>(null)
+  /** Whether pages can have their own setting (`feed-audience-documents`). */
+  const pagesAvailable = ref(false)
+  /** The folder or page whose audience is open from its menu. */
+  const editing = ref<AudienceItem | null>(null)
   let wanted = false
   let generation = 0
 
@@ -39,17 +46,36 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
   const canChange = computed(
     () => available.value === true && (auth.role === 'admin' || auth.role === 'editor'),
   )
+  /** Whether this account can change the audience of an item. */
+  function canChangeItem(item: AudienceItem): boolean {
+    return canChange.value && (item.type === 'section' || pagesAvailable.value)
+  }
   const accounts = computed<ActivityPerson[]>(() => data.value?.accounts ?? [])
-  /** The settings by folder id. */
-  const settings = computed(
-    () =>
-      new Map<string, Audience>(
-        data.value?.audiences.map((a) => [a.sectionId, a.everyone ? 'everyone' : a.accountIds]) ??
-          [],
-      ),
-  )
+  /** The settings by folder and page id. */
+  const settings = computed(() => {
+    const map = new Map<string, Audience>()
+    for (const a of data.value?.audiences ?? []) {
+      map.set(a.sectionId, a.everyone ? 'everyone' : a.accountIds)
+    }
+    if (pagesAvailable.value) {
+      for (const a of data.value?.documents ?? []) {
+        map.set(a.documentId, a.everyone ? 'everyone' : a.accountIds)
+      }
+    }
+    return map
+  })
+
+  async function loadFeatures(): Promise<void> {
+    try {
+      const info = await useAuthApi().serverInfo()
+      pagesAvailable.value = info.features?.includes('feed-audience-documents') === true
+    } catch {
+      // pages show what their folders say until the next sign-in
+    }
+  }
 
   async function load(): Promise<void> {
+    if (!wanted) void loadFeatures()
     wanted = true
     const mine = ++generation
     try {
@@ -74,68 +100,83 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     if (wanted && available.value !== false) void load()
   })
 
-  /** The setting of the folder itself; undefined when it has none. */
-  function ownSetting(sectionId: string): Audience | undefined {
-    return settings.value.get(sectionId)
+  /** The setting of the folder or page itself; undefined when it has none. */
+  function ownSetting(id: string): Audience | undefined {
+    return settings.value.get(id)
   }
 
-  /** The setting that applies to a folder: its own, or that of the nearest folder above. */
-  function resolve(section: SectionModel): ResolvedAudience {
-    const chain = [...ancestorsOf(tree.index, section.id), section]
-    for (const folder of chain.reverse()) {
-      const audience = settings.value.get(folder.id)
-      if (audience) return { audience, from: folder }
+  /** The setting that applies to an item: its own, or that of the nearest folder above. */
+  function resolve(item: AudienceItem): ResolvedAudience {
+    const chain: AudienceItem[] = [...ancestorsOf(tree.index, item.id), item]
+    for (const it of chain.reverse()) {
+      const audience = settings.value.get(it.id)
+      if (audience) return { audience, from: it }
     }
     return { audience: 'everyone', from: null }
   }
 
-  /** Whether the changes of a folder are shown to some accounts only, by its own or an inherited setting. */
-  function isRestricted(section: SectionModel): boolean {
-    return resolve(section).audience !== 'everyone'
+  /** What an item gets without its own setting: that of its folder. */
+  function inherited(item: AudienceItem): ResolvedAudience {
+    const parent = tree.parentOf(item.id)
+    return parent ? resolve(parent) : { audience: 'everyone', from: null }
+  }
+
+  /** Whether the changes of an item are shown to some accounts only, by its own or an inherited setting. */
+  function isRestricted(item: AudienceItem): boolean {
+    return available.value === true && resolve(item).audience !== 'everyone'
+  }
+
+  /** The accounts of an audience this account knows; readers get none. */
+  function peopleOf(audience: Audience): ActivityPerson[] {
+    if (audience === 'everyone') return []
+    return audience.flatMap((id) => accounts.value.filter((a) => a.accountId === id))
   }
 
   /**
-   * Whom an audience shows the changes to, in words: `everyone`, `only Anna, Ben`, for readers
-   * (who get no account list) `only 2 accounts`, with a disabled account `only Anna and 1 other
+   * Whom an audience shows the changes to, in words: `Everyone`, `Nobody`, `Anna, Ben`, for
+   * readers (who get no account list) `2 accounts`, with a disabled account `Anna and 1 other
    * account`.
    */
   function describe(audience: Audience): string {
-    if (audience === 'everyone') return 'everyone'
-    const names = audience.flatMap((id) => {
-      const name = accounts.value.find((a) => a.accountId === id)?.displayName
-      return name === undefined ? [] : [name]
-    })
+    if (audience === 'everyone') return 'Everyone'
+    if (audience.length === 0) return 'Nobody'
+    const names = peopleOf(audience).map((a) => a.displayName)
     // readers get no accounts; disabled accounts stay in an audience, but are not offered
     const others = audience.length - names.length
     const count = (n: number) => (n === 1 ? '1 account' : `${n} accounts`)
-    if (names.length === 0) return `only ${count(others)}`
-    if (others === 0) return `only ${names.join(', ')}`
-    return `only ${names.join(', ')} and ${others === 1 ? '1 other account' : `${others} other accounts`}`
+    if (names.length === 0) return count(others)
+    if (others === 0) return names.join(', ')
+    return `${names.join(', ')} and ${others === 1 ? '1 other account' : `${others} other accounts`}`
   }
 
   /**
-   * The hint for a folder whose changes What's going on shows to some accounts only, by its own
+   * The tooltip of an item whose changes What's going on shows to some accounts only, by its own
    * or an inherited setting; undefined when it shows them to everyone (or the server hides none).
    */
-  function hint(section: SectionModel): string | undefined {
-    if (!available.value) return undefined
-    const { audience } = resolve(section)
-    return audience === 'everyone'
-      ? undefined
-      : `Changes shown in What’s going on: ${describe(audience)}`
+  function hint(item: AudienceItem): string | undefined {
+    if (!isRestricted(item)) return undefined
+    const { audience, from } = resolve(item)
+    const where = from && from.id !== item.id ? ` (from ${from.name})` : ''
+    const whom = audience !== 'everyone' && audience.length === 0 ? 'nobody' : describe(audience)
+    return `Activity shown to ${whom}${where}`
   }
 
-  /** Sets the audience of a folder; null removes its own setting, so it inherits again. */
-  async function set(section: SectionModel, audience: Audience | null): Promise<boolean> {
+  /** Sets the audience of an item; null removes its own setting, so it inherits again. */
+  async function set(item: AudienceItem, audience: Audience | null): Promise<boolean> {
     const mine = ++generation
+    const api = useApi()
     try {
       const answer =
-        audience === null
-          ? await useApi().removeFeedAudience(section.id)
-          : await useApi().setFeedAudience(section.id, audience)
+        item.type === 'section'
+          ? audience === null
+            ? await api.removeFeedAudience(item.id)
+            : await api.setFeedAudience(item.id, audience)
+          : audience === null
+            ? await api.removeDocumentFeedAudience(item.id)
+            : await api.setDocumentFeedAudience(item.id, audience)
       if (mine === generation) data.value = answer
     } catch (e) {
-      useNotifyStore().error(e, 'Could not change who sees the changes of the folder')
+      useNotifyStore().error(e, 'Could not change whom the activity is shown to')
       return false
     }
     return true
@@ -147,23 +188,28 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     wanted = false
     data.value = null
     available.value = null
+    pagesAvailable.value = false
     editing.value = null
   }
 
   return {
     available,
+    pagesAvailable,
     accounts,
     canChange,
+    canChangeItem,
     editing,
     load,
     ensureLoaded,
     ownSetting,
     resolve,
+    inherited,
     isRestricted,
+    peopleOf,
     hint,
     describe,
     set,
-    open: (section: SectionModel) => void (editing.value = section),
+    open: (item: AudienceItem) => void (editing.value = item),
     reset,
   }
 })
