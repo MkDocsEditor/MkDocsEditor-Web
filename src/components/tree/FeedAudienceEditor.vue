@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { mdiCheck, mdiFileDocumentOutline, mdiFolderOutline } from '@mdi/js'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { ancestorsOf } from '@/services/treeIndex'
@@ -22,20 +22,29 @@ const auth = useAuthStore()
 
 type Choice = 'inherit' | 'everyone' | 'people'
 
-/** What was tapped last while it saves, so the controls don't jump back meanwhile. */
-const pending = ref<Audience | null | undefined>(undefined)
-const busy = ref(false)
+/**
+ * People was tapped, but there is no one to start with (this account is unknown, or it inherits
+ * nobody): nothing is sent until the first chip, so People never saves nobody by accident.
+ */
+const picking = ref(false)
 
 const canChange = computed(() => audiences.canChangeItem(props.item))
-const own = computed(() =>
-  pending.value === undefined ? audiences.ownSetting(props.item.id) : (pending.value ?? undefined),
-)
+/** The own setting as chosen last: still being sent, or what the server has. */
+const own = computed(() => audiences.chosenSetting(props.item.id))
 const inherited = computed(() => audiences.inherited(props.item))
 const choice = computed<Choice>(() =>
-  own.value === undefined ? 'inherit' : own.value === 'everyone' ? 'everyone' : 'people',
+  picking.value || (own.value !== undefined && own.value !== 'everyone')
+    ? 'people'
+    : own.value === 'everyone'
+      ? 'everyone'
+      : 'inherit',
 )
-/** What applies now: the own setting, or what the folder gives. */
-const effective = computed<Audience>(() => own.value ?? inherited.value.audience)
+/** What applies now: the own setting, or what the folder gives; none while picking. */
+const effective = computed<Audience>(() =>
+  picking.value ? [] : (own.value ?? inherited.value.audience),
+)
+// another device or tab changed it meanwhile: show that
+watch(own, () => (picking.value = false))
 
 /** The path of an item without the root, as the tree shows it: `MIC Orga/Markus`. */
 const pathOf = (item: AudienceItem) =>
@@ -55,27 +64,22 @@ const people = computed(() => audiences.accounts)
 const isShown = (accountId: string) =>
   effective.value === 'everyone' || effective.value.includes(accountId)
 
-async function save(next: Audience | null): Promise<void> {
-  if (!canChange.value) return
-  pending.value = next
-  busy.value = true
-  try {
-    await audiences.set(props.item, next)
-  } finally {
-    pending.value = undefined
-    busy.value = false
-  }
+function save(next: Audience | null): void {
+  if (canChange.value) audiences.choose(props.item, next)
 }
 
 function choose(next: Choice | null): void {
   if (next === null || next === choice.value) return
-  if (next === 'inherit') void save(null)
-  else if (next === 'everyone') void save('everyone')
+  picking.value = false
+  if (next === 'inherit') save(null)
+  else if (next === 'everyone') save('everyone')
   else {
     // starts with what it got so far; from everyone, with this account
     const start = inherited.value.audience
-    const me = people.value.find((p) => p.accountId === auth.user?.id) ?? people.value[0]
-    void save(start !== 'everyone' ? [...start] : me?.accountId ? [me.accountId] : [])
+    const me = people.value.find((p) => p.accountId === auth.user?.id)?.accountId
+    const ids = start !== 'everyone' ? [...start] : me ? [me] : []
+    if (ids.length > 0) save(ids)
+    else picking.value = true
   }
 }
 
@@ -83,7 +87,8 @@ function choose(next: Choice | null): void {
 function toggle(accountId: string): void {
   if (choice.value !== 'people' || effective.value === 'everyone') return
   const ids = effective.value
-  void save(ids.includes(accountId) ? ids.filter((id) => id !== accountId) : [...ids, accountId])
+  picking.value = false
+  save(ids.includes(accountId) ? ids.filter((id) => id !== accountId) : [...ids, accountId])
 }
 </script>
 
@@ -109,7 +114,6 @@ function toggle(accountId: string): void {
           divided
           density="comfortable"
           color="primary"
-          :disabled="busy"
           class="feed-audience-editor__choice"
           data-testid="feed-audience-choice"
           @update:model-value="choose"
@@ -132,7 +136,7 @@ function toggle(accountId: string): void {
           :key="person.accountId"
           :variant="isShown(person.accountId!) ? 'tonal' : 'outlined'"
           :color="isShown(person.accountId!) ? 'primary' : undefined"
-          :disabled="choice !== 'people' || busy"
+          :disabled="choice !== 'people'"
           :aria-pressed="isShown(person.accountId!)"
           class="ma-1"
           data-testid="feed-audience-account"
@@ -154,7 +158,14 @@ function toggle(accountId: string): void {
           </template>
         </v-chip>
         <div
-          v-if="effective !== 'everyone' && effective.length === 0"
+          v-if="picking"
+          class="px-1 pt-1 text-body-small text-medium-emphasis"
+          data-testid="feed-audience-pick-text"
+        >
+          Choose the people.
+        </div>
+        <div
+          v-else-if="effective !== 'everyone' && effective.length === 0"
           class="px-1 pt-1 text-body-small text-medium-emphasis"
           data-testid="feed-audience-nobody-text"
         >

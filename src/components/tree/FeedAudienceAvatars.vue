@@ -34,14 +34,22 @@ const more = computed(() => count.value - shown.value.length)
       :size="size"
       class="feed-audience-avatars__avatar"
     />
+    <!-- nobody: an empty, dashed, struck-through person, as on Android -->
     <v-avatar
-      v-if="shown.length === 0"
+      v-if="count === 0"
+      :size="size"
+      class="feed-audience-avatars__nobody"
+      data-testid="feed-audience-nobody"
+    >
+      <v-icon :icon="mdiAccountOffOutline" :size="size * 0.65" />
+    </v-avatar>
+    <v-avatar
+      v-else-if="shown.length === 0"
       :size="size"
       color="surface-variant"
       class="feed-audience-avatars__avatar"
-      :data-testid="count === 0 ? 'feed-audience-nobody' : undefined"
     >
-      <v-icon :icon="count === 0 ? mdiAccountOffOutline : mdiAccountMultiple" :size="size * 0.65" />
+      <v-icon :icon="mdiAccountMultiple" :size="size * 0.65" />
     </v-avatar>
     <v-avatar
       v-if="more > 0"
@@ -65,6 +73,12 @@ const more = computed(() => count.value - shown.value.length)
   border: 2px solid rgb(var(--v-theme-surface));
   font-size: var(--md-sys-typescale-label-small-size);
   font-weight: 600;
+}
+
+.feed-audience-avatars__nobody {
+  border: 1px dashed rgb(var(--v-theme-on-surface-variant));
+  color: rgb(var(--v-theme-on-surface-variant));
+  background: transparent;
 }
 
 .feed-audience-avatars__avatar + .feed-audience-avatars__avatar {

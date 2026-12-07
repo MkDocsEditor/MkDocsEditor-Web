@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 
 import { useApi, useAuthApi } from '@/api'
 import type { ActivityPerson, DocumentModel, FeedAudiences, SectionModel } from '@/api'
@@ -12,6 +12,12 @@ import { useTreeStore } from './tree'
 
 /** The setting of a folder or page: everyone, or these accounts; none is nobody. */
 export type Audience = 'everyone' | string[]
+
+/** Whether two own settings are the same, accounts in any order; undefined is none. */
+function sameSetting(a: Audience | undefined, b: Audience | undefined): boolean {
+  if (a === undefined || b === undefined || a === 'everyone' || b === 'everyone') return a === b
+  return a.length === b.length && a.every((id) => b.includes(id))
+}
 
 /** What can have an audience: a folder, and a page (`feed-audience-documents`). */
 export type AudienceItem = SectionModel | DocumentModel
@@ -161,6 +167,44 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     return `Activity shown to ${whom}${where}`
   }
 
+  /**
+   * The choices tapped but not confirmed yet, by item: the newest only. Kept here and not in the
+   * popover, so that closing it while a request runs still sends what was tapped after it.
+   */
+  const queued = reactive(new Map<string, Audience | null>())
+  const sending = new Set<string>()
+
+  /** The own setting of an item as the person chose it last: queued, or what the server has. */
+  function chosenSetting(id: string): Audience | undefined {
+    return queued.has(id) ? (queued.get(id) ?? undefined) : ownSetting(id)
+  }
+
+  /**
+   * Chooses the audience of an item (null: inherit again) and sends it; one request per item at
+   * a time, then the newest choice tapped meanwhile. A failure shows the server's state again,
+   * unless a newer choice waits, and reloads it: a timed-out request may still have been applied.
+   */
+  function choose(item: AudienceItem, audience: Audience | null): void {
+    queued.set(item.id, audience)
+    if (!sending.has(item.id)) void flush(item)
+  }
+
+  async function flush(item: AudienceItem): Promise<void> {
+    sending.add(item.id)
+    try {
+      while (queued.has(item.id)) {
+        const next = queued.get(item.id)!
+        // what the server has already needs no request
+        const done = sameSetting(next ?? undefined, ownSetting(item.id)) || (await set(item, next))
+        if (queued.get(item.id) !== next) continue // a newer choice waits: send that one
+        queued.delete(item.id)
+        if (!done) void load()
+      }
+    } finally {
+      sending.delete(item.id)
+    }
+  }
+
   /** Sets the audience of an item; null removes its own setting, so it inherits again. */
   async function set(item: AudienceItem, audience: Audience | null): Promise<boolean> {
     const mine = ++generation
@@ -185,6 +229,7 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
   /** After a sign-out: the next account loads them anew. */
   function reset(): void {
     generation++
+    queued.clear()
     wanted = false
     data.value = null
     available.value = null
@@ -209,6 +254,8 @@ export const useFeedAudiencesStore = defineStore('feedAudiences', () => {
     hint,
     describe,
     set,
+    choose,
+    chosenSetting,
     open: (item: AudienceItem) => void (editing.value = item),
     reset,
   }

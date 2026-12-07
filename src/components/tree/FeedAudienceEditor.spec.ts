@@ -11,10 +11,12 @@ import type {
   SectionModel,
 } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { useLiveStore } from '@/stores/live'
 import type { AudienceItem } from '@/stores/feedAudiences'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useTreeStore } from '@/stores/tree'
 import { createFetchMock, json } from '@/test/fetchMock'
+import type { RecordedRequest } from '@/test/fetchMock'
 import { sampleTree, user } from '@/test/fixtures'
 import { mountWithPlugins } from '@/test/mount'
 
@@ -40,6 +42,8 @@ interface Options {
   role?: 'editor' | 'reader'
   pages?: boolean
   item?: string
+  /** Replaces routes, e.g. to hold a request back. */
+  routes?: Record<string, (request: RecordedRequest) => Response | Promise<Response>>
 }
 
 async function setup({
@@ -48,6 +52,7 @@ async function setup({
   role = 'editor',
   pages = true,
   item = 's-kuchen',
+  routes = {},
 }: Options = {}) {
   let state: FeedAudiences = {
     audiences,
@@ -82,6 +87,7 @@ async function setup({
     'DELETE /section/s-kuchen/feed-audience/': () => answer('section', 's-kuchen', null),
     'PUT /document/d-apfel/feed-audience/': (r) => answer('document', 'd-apfel', String(r.body)),
     'DELETE /document/d-apfel/feed-audience/': () => answer('document', 'd-apfel', null),
+    ...routes,
   })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
   useAuthStore().signedIn(user({ role }))
@@ -96,7 +102,16 @@ async function setup({
     props: { item: target },
   })
   await flushPromises()
-  return { ...result, mock, store, tree, target }
+  const server = {
+    get state() {
+      return state
+    },
+    set state(next: FeedAudiences) {
+      state = next
+    },
+    answer,
+  }
+  return { ...result, mock, store, tree, target, server }
 }
 
 const choice = (wrapper: Awaited<ReturnType<typeof setup>>['wrapper'], value: string) =>
@@ -232,5 +247,117 @@ describe('FeedAudienceEditor', () => {
     expect(store.describe(['u-anna', 'ben'])).toBe('Anna, Ben')
     expect(store.hint(useTreeStore().get('s-kuchen') as SectionModel)).toBeUndefined()
     wrapper.unmount()
+  })
+
+  describe('saves each tap', () => {
+    /** A request that waits until the test lets it go, with what it should answer then. */
+    function held() {
+      const waiting: { request: RecordedRequest; go: (r: Response) => void }[] = []
+      const handler = (request: RecordedRequest) =>
+        new Promise<Response>((go) => waiting.push({ request, go }))
+      return { waiting, handler }
+    }
+    const writes = (mock: Awaited<ReturnType<typeof setup>>['mock']) =>
+      mock.requests.filter((r) => r.method !== 'GET').map((r) => `${r.method} ${r.body ?? ''}`)
+    const loads = (mock: Awaited<ReturnType<typeof setup>>['mock']) =>
+      mock.requests.filter((r) => new URL(r.url).pathname === '/feed/audiences/').length
+
+    it('sends the taps after a running request, also when the popover closed meanwhile', async () => {
+      const put = held()
+      const { wrapper, mock, store, server } = await setup({
+        routes: { 'PUT /section/s-kuchen/feed-audience/': put.handler },
+      })
+      await choice(wrapper, 'everyone').trigger('click')
+      await flushPromises()
+      expect(put.waiting).toHaveLength(1)
+      // tapped while it runs: shown at once, and not dropped
+      await choice(wrapper, 'inherit').trigger('click')
+      await choice(wrapper, 'people').trigger('click')
+      expect(choice(wrapper, 'people').classes()).toContain('v-btn--active')
+      wrapper.unmount()
+
+      put.waiting[0]!.go(server.answer('section', 's-kuchen', '{"everyone":true}'))
+      await flushPromises()
+      // only the newest one follows
+      expect(put.waiting).toHaveLength(2)
+      expect(put.waiting[1]!.request.body).toBe('{"accountIds":["u-anna"]}')
+      put.waiting[1]!.go(server.answer('section', 's-kuchen', '{"accountIds":["u-anna"]}'))
+      await flushPromises()
+      expect(writes(mock)).toEqual(['PUT {"everyone":true}', 'PUT {"accountIds":["u-anna"]}'])
+      expect(store.ownSetting('s-kuchen')).toEqual(['u-anna'])
+    })
+
+    it('never saves nobody by a tap on People: without a start, the first chip saves', async () => {
+      const { wrapper, mock } = await setup()
+      useAuthStore().signedIn(user({ id: 'u-unknown', role: 'editor' }))
+      await flushPromises()
+      await choice(wrapper, 'people').trigger('click')
+      await flushPromises()
+      expect(writes(mock)).toEqual([])
+      expect(choice(wrapper, 'people').classes()).toContain('v-btn--active')
+      expect(wrapper.get('[data-testid="feed-audience-pick-text"]').text()).toBe(
+        'Choose the people.',
+      )
+      expect(wrapper.find('[data-testid="feed-audience-nobody-text"]').exists()).toBe(false)
+      await chips(wrapper)[2]!.trigger('click')
+      await flushPromises()
+      expect(writes(mock)).toEqual(['PUT {"accountIds":["cleo"]}'])
+      wrapper.unmount()
+    })
+
+    it('keeps a newer tap over a failed request, and reloads after a failure', async () => {
+      const put = held()
+      const { wrapper, mock, store, server } = await setup({
+        routes: { 'PUT /section/s-kuchen/feed-audience/': put.handler },
+      })
+      await choice(wrapper, 'everyone').trigger('click')
+      await flushPromises()
+      await choice(wrapper, 'people').trigger('click')
+      put.waiting[0]!.go(json({ message: 'timeout' }, 504))
+      await flushPromises()
+      // the newer choice stays and is sent; nothing reverts to the server's state
+      expect(choice(wrapper, 'people').classes()).toContain('v-btn--active')
+      expect(put.waiting).toHaveLength(2)
+      put.waiting[1]!.go(server.answer('section', 's-kuchen', '{"accountIds":["u-anna"]}'))
+      await flushPromises()
+      expect(store.ownSetting('s-kuchen')).toEqual(['u-anna'])
+
+      // a failure with nothing newer: back to what the server has, loaded again
+      const before = loads(mock)
+      await choice(wrapper, 'everyone').trigger('click')
+      await flushPromises()
+      expect(choice(wrapper, 'everyone').classes()).toContain('v-btn--active')
+      put.waiting[2]!.go(json({ message: 'timeout' }, 504))
+      await flushPromises()
+      expect(loads(mock)).toBe(before + 1)
+      expect(choice(wrapper, 'people').classes()).toContain('v-btn--active')
+      wrapper.unmount()
+    })
+
+    it('follows changes from elsewhere while it is open', async () => {
+      const { wrapper, mock, server } = await setup()
+      expect(wrapper.get('[data-testid="feed-audience-inherited"]').text()).toBe(
+        'From the wiki: everyone',
+      )
+      // another device sets the folder above, and this one to everyone
+      server.state = {
+        ...server.state,
+        audiences: [
+          restricted('s-rezepte', 'Rezepte', ['ben']),
+          { sectionId: 's-kuchen', path: 'Rezepte/Kuchen', everyone: true, accountIds: [] },
+        ],
+      }
+      useLiveStore().feedAudiencesVersion++
+      await flushPromises()
+      expect(wrapper.get('[data-testid="feed-audience-inherited"]').text()).toBe(
+        'From Rezepte: Ben',
+      )
+      expect(choice(wrapper, 'everyone').classes()).toContain('v-btn--active')
+      // inherit again is a change; everyone is already saved
+      await choice(wrapper, 'inherit').trigger('click')
+      await flushPromises()
+      expect(writes(mock)).toEqual(['DELETE '])
+      wrapper.unmount()
+    })
   })
 })
