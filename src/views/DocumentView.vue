@@ -555,8 +555,7 @@ async function share(): Promise<void> {
         <h1 class="text-title-large text-truncate flex-grow-1" data-testid="document-title">
           {{ title }}
         </h1>
-        <!-- quiet: only an icon, its hint on a tap -->
-        <FeedAudienceIndicator v-if="parent" :section="parent" quiet />
+        <FeedAudienceIndicator v-if="page" :item="page" />
 
         <v-avatar-group v-if="onlineUsers.length > 0" data-testid="online-users">
           <v-tooltip

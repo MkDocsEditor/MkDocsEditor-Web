@@ -108,6 +108,8 @@ export interface RequestInitOptions {
   cache?: RequestCache
   /** Lets the request finish after the page is gone (`fetch` keepalive). */
   keepalive?: boolean
+  /** Aborts the request, e.g. `AbortSignal.timeout(ms)`. */
+  signal?: AbortSignal
 }
 
 /**
@@ -166,6 +168,7 @@ export class ApiClient {
               credentials: 'include',
               ...(init.cache ? { cache: init.cache } : {}),
               ...(init.keepalive ? { keepalive: true } : {}),
+              ...(init.signal ? { signal: init.signal } : {}),
             })
     } catch (error) {
       throw new ApiError(
@@ -425,14 +428,42 @@ export class ApiClient {
   async setFeedAudience(
     sectionId: string,
     audience: 'everyone' | string[],
+    init?: RequestInitOptions,
   ): Promise<FeedAudiences> {
     const json = audience === 'everyone' ? { everyone: true } : { accountIds: audience }
-    return this.json<FeedAudiences>('PUT', urlPath`/section/${sectionId}/feed-audience`, { json })
+    return this.json<FeedAudiences>('PUT', urlPath`/section/${sectionId}/feed-audience`, {
+      ...init,
+      json,
+    })
   }
 
   /** Removes the setting of a folder: it shows its changes like the folder above it. */
-  async removeFeedAudience(sectionId: string): Promise<FeedAudiences> {
-    return this.json<FeedAudiences>('DELETE', urlPath`/section/${sectionId}/feed-audience`)
+  async removeFeedAudience(sectionId: string, init?: RequestInitOptions): Promise<FeedAudiences> {
+    return this.json<FeedAudiences>('DELETE', urlPath`/section/${sectionId}/feed-audience`, init)
+  }
+
+  /**
+   * Shows the changes of one page in the feed only to `accountIds` (at least one), or to
+   * everyone, whatever its folders say (`feed-audience-documents`). Editors and admins only.
+   */
+  async setDocumentFeedAudience(
+    documentId: string,
+    audience: 'everyone' | string[],
+    init?: RequestInitOptions,
+  ): Promise<FeedAudiences> {
+    const json = audience === 'everyone' ? { everyone: true } : { accountIds: audience }
+    return this.json<FeedAudiences>('PUT', urlPath`/document/${documentId}/feed-audience`, {
+      ...init,
+      json,
+    })
+  }
+
+  /** Removes the setting of a page: it shows its changes like its folder. */
+  async removeDocumentFeedAudience(
+    documentId: string,
+    init?: RequestInitOptions,
+  ): Promise<FeedAudiences> {
+    return this.json<FeedAudiences>('DELETE', urlPath`/document/${documentId}/feed-audience`, init)
   }
 
   /** The changes of all pages, newest first; null when the server has no feed. With `filter`

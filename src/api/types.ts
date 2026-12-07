@@ -450,9 +450,20 @@ export interface FeedAudience {
   accountIds: string[]
 }
 
+/** The accounts a page's changes show to in the feed, set on the page itself. */
+export interface FeedDocumentAudience {
+  documentId: string
+  /** Relative to the docs folder: `a/b.md`. */
+  path: string
+  everyone: boolean
+  accountIds: string[]
+}
+
 /** `GET /feed/audiences/` (`feed-audience`): the folders with a setting, and whom to pick from. */
 export interface FeedAudiences {
   audiences: FeedAudience[]
+  /** The pages with their own setting (`feed-audience-documents`). */
+  documents?: FeedDocumentAudience[]
   /** The active accounts; empty for readers, who cannot change the audience. */
   accounts: ActivityPerson[]
 }

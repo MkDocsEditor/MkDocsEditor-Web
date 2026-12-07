@@ -16,7 +16,6 @@ import OnlineAvatars from '@/components/common/OnlineAvatars.vue'
 import NameDialog from '@/components/common/NameDialog.vue'
 import ItemActionsMenu from '@/components/tree/ItemActionsMenu.vue'
 import ShowInTreeItem from '@/components/tree/ShowInTreeItem.vue'
-import FeedAudienceBadge from '@/components/tree/FeedAudienceBadge.vue'
 import FeedAudienceIndicator from '@/components/tree/FeedAudienceIndicator.vue'
 import ItemBreadcrumbs from '@/components/tree/ItemBreadcrumbs.vue'
 import SyncStatus from '@/components/tree/SyncStatus.vue'
@@ -43,18 +42,6 @@ const pageMeta = usePageMetaStore()
 const router = useRouter()
 const audiences = useFeedAudiencesStore()
 audiences.ensureLoaded()
-
-/** For a folder whose changes What's going on shows to some accounts only: the hint. */
-function audienceHint(item: TreeItem): string | undefined {
-  return item.type === 'section' ? audiences.hint(item) : undefined
-}
-
-/** The same, short enough for the card of a phone: the badge says it is about hiding. */
-function audienceLine(item: TreeItem): string {
-  return item.type === 'section'
-    ? `What’s going on: ${audiences.describe(audiences.resolve(item).audience)}`
-    : ''
-}
 
 const section = computed(() =>
   props.id === undefined ? tree.root : (tree.section(props.id) ?? null),
@@ -189,7 +176,7 @@ function onDrop(event: DragEvent): void {
           </ItemActionsMenu>
         </template>
         <SyncStatus class="mt-1" />
-        <FeedAudienceIndicator v-if="!isRoot" :section="section" class="mt-2" />
+        <FeedAudienceIndicator v-if="!isRoot" :item="section" labelled class="mt-2" />
       </PageHeader>
       <v-progress-linear
         v-if="uploading"
@@ -209,16 +196,8 @@ function onDrop(event: DragEvent): void {
           :to="linkTo(item)"
           :title="pageMeta.title(item)"
           :subtitle="subtitle(item)"
-          :lines="audienceHint(item) ? 'two' : 'one'"
           :data-testid="`entry-${item.type}`"
         >
-          <!-- the hint as text too: a phone has no hover for the badge's tooltip -->
-          <template v-if="audienceHint(item)" #subtitle>
-            <div>{{ subtitle(item) }}</div>
-            <div class="text-truncate" data-testid="entry-feed-audience">
-              {{ audienceLine(item) }}
-            </div>
-          </template>
           <template #prepend>
             <ResourceThumb
               v-if="item.type === 'resource'"
@@ -227,14 +206,18 @@ function onDrop(event: DragEvent): void {
               class="me-4"
             />
             <span v-else class="section-view__icon me-4">
-              <FeedAudienceBadge
-                :icon="pageMeta.icon(item)"
-                :color="colorFor(item)"
-                :hint="audienceHint(item)"
-              />
+              <v-icon :icon="pageMeta.icon(item)" :color="colorFor(item)" />
             </span>
           </template>
           <template #append>
+            <!-- where it is set: what only inherits it says so in the header already -->
+            <FeedAudienceIndicator
+              v-if="item.type !== 'resource'"
+              :item="item"
+              own
+              class="me-2"
+              data-testid="entry-feed-audience"
+            />
             <v-chip
               v-if="item.type === 'document' && pageMeta.meta(item.id).status"
               :prepend-icon="statusIcon(pageMeta.meta(item.id).status)"
