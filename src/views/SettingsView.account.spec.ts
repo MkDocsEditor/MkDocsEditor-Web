@@ -659,7 +659,8 @@ describe('SettingsView: account', () => {
       scope: 'write',
       createdAt: '2026-11-14T10:00:00Z',
       lastUsedAt: null,
-      expiresAt: '2026-12-14T10:00:00Z',
+      // ahead of the clock: a fixed date ran out and made the grant show as expired
+      expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
       oauthClientId: 'c1',
       slidingExpiry: true,
     }
