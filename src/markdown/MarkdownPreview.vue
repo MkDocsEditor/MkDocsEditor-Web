@@ -50,7 +50,7 @@ function resolve(href: string) {
 
 /** A 3D model in place of an image of the text: where it goes, and which file it shows. */
 interface ModelSlot {
-  /** The resource and how many times it came before: the viewer stays while the text changes. */
+  /** Resource, alt text and how many such came before: the viewer stays while the text changes. */
   key: string
   el: HTMLElement
   resourceId: string
@@ -91,13 +91,18 @@ async function loadImages(): Promise<void> {
     const item = resolve(src)
     if (item?.type === 'resource' && isModel(item)) {
       const holder = element instanceof HTMLImageElement ? modelHolder(element, src) : element
-      const count = seen.get(item.id) ?? 0
-      seen.set(item.id, count + 1)
+      // A viewer follows the image of its model with its alt text: the same one again (by
+      // count) when the text changes elsewhere. A new image of the same model with the same
+      // alt text above it takes its viewer; a key by place would lose it on every new line.
+      const alt = holder.dataset.alt ?? ''
+      const identity = `${item.id} ${alt}`
+      const count = seen.get(identity) ?? 0
+      seen.set(identity, count + 1)
       slots.push({
-        key: `${item.id}#${count}`,
+        key: `${identity}#${count}`,
         el: holder,
         resourceId: item.id,
-        alt: holder.dataset.alt ?? '',
+        alt,
       })
       continue
     }

@@ -98,8 +98,15 @@ test.describe('3D models', () => {
     await expect(page.getByTestId('markdown-preview')).toContainText('Neu oben')
     await expect(previews.nth(1).locator('canvas[data-e2e="same"]')).toBeVisible()
 
+    // a second viewer, then a third: the first one goes back to its still, with its canvas
+    await previews.nth(0).getByTestId('model-open').click()
+    await expect(page.locator('[data-testid="stl-viewer"] canvas')).toHaveCount(2, {
+      timeout: 60_000,
+    })
     // OpenSCAD's message for the broken file
     await previews.nth(2).getByTestId('model-open').click()
+    await expect(page.locator('[data-testid="stl-viewer"] canvas')).toHaveCount(1)
+    await expect(previews.nth(1).getByTestId('model-open')).toBeVisible()
     await expect(previews.nth(2).getByTestId('model-render-error')).toBeVisible({
       timeout: 60_000,
     })

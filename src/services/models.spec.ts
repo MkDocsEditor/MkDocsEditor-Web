@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
 import type { ResourceModel } from '@/api'
@@ -6,7 +6,7 @@ import { createFetchMock } from '@/test/fetchMock'
 import { binaryStl } from '@/test/stlCube'
 
 import { MAX_ACTIVE_MODELS, activeModels, closeModel, openModel } from './activeModels'
-import { ModelError, clearModels, fetchModel, isModel, loadModel } from './models'
+import { ModelError, clearModels, isModel, loadModel } from './models'
 
 const resource = (fields: Partial<ResourceModel>): ResourceModel => ({
   type: 'resource',
@@ -38,8 +38,8 @@ describe('models', () => {
       'GET /resource/r1/model/': () => new Response(binaryStl()),
       'GET /resource/r2/content/': () => new Response(binaryStl()),
     })
-    expect((await fetchModel(resource({ model: true }))).triangles).toBe(12)
-    expect((await fetchModel(resource({ id: 'r2' }))).triangles).toBe(12)
+    expect((await loadModel(resource({ model: true }))).triangles).toBe(12)
+    expect((await loadModel(resource({ id: 'r2' }))).triangles).toBe(12)
     expect(mock.requests.map((r) => new URL(r.url).pathname)).toEqual([
       '/resource/r1/model/',
       '/resource/r2/content/',
@@ -51,14 +51,27 @@ describe('models', () => {
       'GET /resource/r1/model/': () => new Response('ERROR: syntax error', { status: 422 }),
       'GET /resource/r2/content/': () => new Response('kein stl'),
     })
-    await expect(fetchModel(resource({ name: 'a.scad', model: true }))).rejects.toMatchObject({
+    await expect(loadModel(resource({ name: 'a.scad', model: true }))).rejects.toMatchObject({
       reason: 'render',
       message: 'ERROR: syntax error',
     })
-    await expect(fetchModel(resource({ id: 'r2' }))).rejects.toBeInstanceOf(ModelError)
-    await expect(fetchModel(resource({ filesize: 60 * 1024 * 1024 }))).rejects.toMatchObject({
+    await expect(loadModel(resource({ id: 'r2' }))).rejects.toBeInstanceOf(ModelError)
+    await expect(loadModel(resource({ filesize: 60 * 1024 * 1024 }))).rejects.toMatchObject({
       reason: 'too-large',
     })
+  })
+
+  it('stops the download when it is not wanted any more, and keeps nothing of it', async () => {
+    const mock = api({ 'GET /resource/r1/model/': () => new Response(binaryStl()) })
+    const item = resource({ model: true })
+    const download = new AbortController()
+    download.abort()
+    await expect(loadModel(item, { signal: download.signal })).rejects.toThrow()
+    expect(mock.requests).toHaveLength(1)
+    expect(vi.mocked(mock.fetchFn).mock.calls[0]![1]?.signal?.aborted).toBe(true)
+    // not kept: the next open downloads it
+    await loadModel(item)
+    expect(mock.requests).toHaveLength(2)
   })
 
   it('downloads a model opened again only once', async () => {
@@ -67,6 +80,18 @@ describe('models', () => {
     await loadModel(item)
     await loadModel(item)
     expect(mock.requests).toHaveLength(1)
+  })
+})
+
+describe('models of OpenSCAD files', () => {
+  afterEach(() => clearModels())
+
+  it('asks for the render each time: it changes with the files it includes', async () => {
+    const mock = api({ 'GET /resource/r1/model/': () => new Response(binaryStl()) })
+    const scad = resource({ name: 'dose.scad', model: true })
+    await loadModel(scad)
+    await loadModel(scad)
+    expect(mock.requests).toHaveLength(2)
   })
 })
 

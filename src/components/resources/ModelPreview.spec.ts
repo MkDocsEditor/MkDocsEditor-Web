@@ -1,0 +1,137 @@
+import { flushPromises } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, onMounted, onUnmounted } from 'vue'
+
+import { ApiClient, setApiClient } from '@/api'
+import type { ResourceModel } from '@/api'
+import { activeModels } from '@/services/activeModels'
+import { clearModels } from '@/services/models'
+import { createFetchMock } from '@/test/fetchMock'
+import { mountWithPlugins } from '@/test/mount'
+import { binaryStl } from '@/test/stlCube'
+
+import ModelPreview from './ModelPreview.vue'
+
+/** The viewer, counted: a viewer that goes frees its WebGL context when it unmounts. */
+const viewers = vi.hoisted(() => ({ mounted: 0, unmounted: 0 }))
+vi.mock('@/components/resources/StlViewer.vue', () => ({
+  __esModule: true,
+  default: defineComponent({
+    setup() {
+      onMounted(() => viewers.mounted++)
+      onUnmounted(() => viewers.unmounted++)
+      return () => h('div', { 'data-testid': 'fake-viewer' })
+    },
+  }),
+}))
+
+/** IntersectionObserver, driven by the test. */
+class FakeObserver {
+  static all: FakeObserver[] = []
+  disconnected = false
+  constructor(readonly callback: (entries: { isIntersecting: boolean }[]) => void) {
+    FakeObserver.all.push(this)
+  }
+  observe() {}
+  disconnect() {
+    this.disconnected = true
+  }
+  leave() {
+    this.callback([{ isIntersecting: false }])
+  }
+}
+
+const model = (id: string): ResourceModel => ({
+  type: 'resource',
+  id,
+  name: `${id}.stl`,
+  filesize: 684,
+  modtime: '',
+  model: true,
+})
+
+async function setup(ids: string[], slow: string[] = []) {
+  clearModels()
+  const routes = Object.fromEntries(
+    ids.map((id) => [
+      `GET /resource/${id}/model/`,
+      () =>
+        slow.includes(id) ? new Promise<Response>(() => undefined) : new Response(binaryStl()),
+    ]),
+  )
+  const mock = createFetchMock(routes)
+  setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+  const Host = defineComponent({
+    setup: () => () =>
+      ids.map((id) => h(ModelPreview, { key: id, resource: model(id), alt: id, modelKey: id })),
+  })
+  const result = await mountWithPlugins(Host)
+  await flushPromises()
+  return { ...result, ...mock }
+}
+
+const openButtons = () => [...document.querySelectorAll<HTMLElement>('[data-testid="model-open"]')]
+async function open(id: string) {
+  document.querySelector<HTMLElement>(`[title="Show ${id} in 3D"]`)!.click()
+  await flushPromises()
+  await vi.dynamicImportSettled()
+  await flushPromises()
+}
+
+describe('ModelPreview', () => {
+  beforeEach(() => {
+    viewers.mounted = 0
+    viewers.unmounted = 0
+    FakeObserver.all = []
+    vi.stubGlobal('IntersectionObserver', FakeObserver)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    document.body.innerHTML = ''
+  })
+
+  it('closes the viewer opened first when a third opens, which frees its context', async () => {
+    const { wrapper } = await setup(['a', 'b', 'c'])
+    await open('a')
+    await open('b')
+    expect(viewers.mounted).toBe(2)
+    await open('c')
+    expect(viewers.mounted).toBe(3)
+    expect(viewers.unmounted).toBe(1)
+    expect(document.querySelectorAll('[data-testid="fake-viewer"]')).toHaveLength(2)
+    expect(openButtons().map((b) => b.title)).toEqual(['Show a in 3D'])
+    wrapper.unmount()
+  })
+
+  it('goes back to its still when it scrolls far out of view', async () => {
+    const { wrapper } = await setup(['a'])
+    await open('a')
+    expect(viewers.mounted).toBe(1)
+    FakeObserver.all[0]!.leave()
+    await flushPromises()
+    expect(viewers.unmounted).toBe(1)
+    expect(openButtons()).toHaveLength(1)
+    expect(activeModels.value).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('stops the download of a viewer that closes before its model is there', async () => {
+    const { wrapper, fetchFn } = await setup(['a', 'b', 'c'], ['a'])
+    await open('a')
+    const download = vi.mocked(fetchFn).mock.calls[0]![1]!.signal!
+    expect(download.aborted).toBe(false)
+    await open('b')
+    await open('c')
+    expect(download.aborted).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('lets go of everything when it goes', async () => {
+    const { wrapper } = await setup(['a', 'b'])
+    await open('a')
+    wrapper.unmount()
+    expect(viewers.unmounted).toBe(1)
+    expect(FakeObserver.all.every((observer) => observer.disconnected)).toBe(true)
+    expect(activeModels.value).toEqual([])
+  })
+})

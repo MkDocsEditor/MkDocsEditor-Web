@@ -497,8 +497,8 @@ export class ApiClient {
     return (await this.request('GET', urlPath`/avatars/${accountId}/${avatar}`)).blob()
   }
 
-  async getResourceContent(id: string, onProgress?: Progress): Promise<Blob> {
-    const response = await this.request('GET', urlPath`/resource/${id}/content`)
+  async getResourceContent(id: string, onProgress?: Progress, signal?: AbortSignal): Promise<Blob> {
+    const response = await this.request('GET', urlPath`/resource/${id}/content`, { signal })
     return onProgress ? readWithProgress(response, onProgress) : response.blob()
   }
 
@@ -506,8 +506,8 @@ export class ApiClient {
    * A resource as a binary STL model (newer backends, `model: true`): an STL file as it is, an
    * OpenSCAD file rendered. Throws `ApiError` 422 with OpenSCAD's message when it cannot render.
    */
-  async getResourceModel(id: string, onProgress?: Progress): Promise<Blob> {
-    const response = await this.request('GET', urlPath`/resource/${id}/model`)
+  async getResourceModel(id: string, onProgress?: Progress, signal?: AbortSignal): Promise<Blob> {
+    const response = await this.request('GET', urlPath`/resource/${id}/model`, { signal })
     return onProgress ? readWithProgress(response, onProgress) : response.blob()
   }
 

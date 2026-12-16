@@ -121,6 +121,27 @@ describe('MarkdownPreview: 3D models', () => {
     expect(document.querySelector('[data-testid="model-no-webgl"]')).not.toBeNull()
   })
 
+  it('gives two images of the same model a viewer each', async () => {
+    await setup('![Halter](../../halter.stl)\n\n![Halter](../../halter.stl)')
+    await vi.waitFor(() => expect(previews()).toHaveLength(2))
+    ;(previews()[1]!.querySelector('[data-testid="model-open"]') as HTMLElement).click()
+    await flushPromises()
+    const stills = previews().map((p) => !!p.querySelector('[data-testid="model-open"]'))
+    expect(stills).toEqual([true, false])
+  })
+
+  it('keeps the viewer at its image when an image of the model with other alt text comes above', async () => {
+    const { source } = await setup('![Halter](../../halter.stl)')
+    await vi.waitFor(() => expect(previews()).toHaveLength(1))
+    ;(document.querySelector('[data-testid="model-open"]') as HTMLElement).click()
+    await flushPromises()
+    source.value = '![Oben](../../halter.stl)\n\n![Halter](../../halter.stl)'
+    await vi.waitFor(() => expect(previews()).toHaveLength(2))
+    await flushPromises()
+    const stills = previews().map((p) => !!p.querySelector('[data-testid="model-open"]'))
+    expect(stills).toEqual([true, false])
+  })
+
   it('keeps only two viewers open', async () => {
     await setup('![a](../../halter.stl)\n\n![b](../../dose.scad)\n\n![c](../../alt.stl)')
     await vi.waitFor(() => expect(previews()).toHaveLength(3))

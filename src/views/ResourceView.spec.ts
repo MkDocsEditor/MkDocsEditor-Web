@@ -1,5 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
 
 import { ApiClient, setApiClient } from '@/api'
@@ -23,7 +24,7 @@ const WithDialogs = defineComponent({
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"/>'
 
-async function setup(id: string) {
+async function setup(id: string, { treeFirst = false } = {}) {
   const tree = sampleTree()
   tree.resources.push({
     type: 'resource',
@@ -93,9 +94,14 @@ async function setup(id: string) {
   })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
   URL.createObjectURL = vi.fn(() => 'blob:apfel')
+  // coming from another page of the app, the tree is there before the page
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  if (treeFirst) await useTreeStore().load()
   const result = await mountWithPlugins(WithDialogs, {
     props: { id },
     initialPath: `/resource/${id}`,
+    pinia,
   })
   await useTreeStore().load()
   await flushPromises()
@@ -204,6 +210,17 @@ describe('ResourceView', () => {
       await vi.waitFor(() => expect(wrapper.text()).toContain('cube([20, 20, 20]);'))
       expect(wrapper.text()).toContain('3D model (OpenSCAD)')
       expect(requests.some((r) => r.url.includes('r-dose/model'))).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('shows the model when the tree was there before the page', async () => {
+      const { wrapper } = await setup('r-dose', { treeFirst: true })
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="stl-dimensions"]')?.textContent).toContain(
+          '20 × 20 × 20 mm',
+        ),
+      )
+      await vi.waitFor(() => expect(wrapper.text()).toContain('cube([20, 20, 20]);'))
       wrapper.unmount()
     })
 

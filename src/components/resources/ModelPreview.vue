@@ -72,16 +72,18 @@ const failed = ref(false)
 const noWebGl = ref(false)
 watch(
   [active, () => props.resource],
-  async ([on, resource]) => {
+  async ([on, resource], _, onCleanup) => {
     mesh.value = null
     problem.value = null
     failed.value = false
     if (!on) return
+    // closed (another one opened, scrolled away, gone) or another file: no more download
+    const download = new AbortController()
+    onCleanup(() => download.abort())
     try {
-      const loaded = await loadModel(resource)
-      if (active.value && resource === props.resource) mesh.value = loaded
+      mesh.value = await loadModel(resource, { signal: download.signal })
     } catch (error) {
-      if (!active.value || resource !== props.resource) return
+      if (download.signal.aborted) return
       if (error instanceof ModelError) problem.value = error
       else failed.value = true
     }

@@ -8,7 +8,7 @@ import {
   mdiOpenInNew,
   mdiPencil,
 } from '@mdi/js'
-import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 
 import PageHeader from '@/components/common/PageHeader.vue'
 import BacklinksList from '@/components/references/BacklinksList.vue'
@@ -24,7 +24,7 @@ import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
 import { resourceObjectUrl, resourceVersion } from '@/services/resourceUrls'
 import { useMovedRedirect } from '@/composables/useMovedRedirect'
-import { ModelError, fetchModel, isModel, isScad } from '@/services/models'
+import { ModelError, isModel, isScad, loadModel } from '@/services/models'
 import { MAX_STL_BYTES, boundsOf, formatDimensions, sizeOf } from '@/services/stl'
 import type { Mesh } from '@/services/stl'
 import { formatDate } from '@/services/time'
@@ -91,6 +91,10 @@ const dimensions = computed(() =>
   model.value ? formatDimensions(sizeOf(boundsOf(model.value))) : '',
 )
 
+/** Stops the download of the model shown, when another file is shown or the page goes. */
+let modelDownload: AbortController | null = null
+onBeforeUnmount(() => modelDownload?.abort())
+
 /** Changes when the preview must load again: another resource, or the file was replaced. */
 const previewKey = () =>
   resource.value ? `${resource.value.id} ${resourceVersion(resource.value)}` : ''
@@ -100,6 +104,9 @@ watch(
   async (key) => {
     // only the latest request may show its result: an older one may finish last
     const current = () => previewKey() === key
+    // another file (or none, when the page goes): its model is not wanted any more
+    modelDownload?.abort()
+    modelDownload = null
     const id = resource.value?.id
     previewUrl.value = null
     previewText.value = null
@@ -112,7 +119,7 @@ watch(
     noWebGl.value = false
     if (!id || !resource.value) return
     const item = resource.value
-    if (showsModel.value) void loadModel(item, current)
+    if (showsModel.value) void showModel(item, current)
     try {
       if (showsModel.value && !scad.value) {
         // the model is all there is to show
@@ -136,16 +143,18 @@ watch(
 )
 
 /** Loads the 3D model of a resource, beside its other preview (the source of OpenSCAD). */
-async function loadModel(item: ResourceModel, current: () => boolean): Promise<void> {
+async function showModel(item: ResourceModel, current: () => boolean): Promise<void> {
+  const download = new AbortController()
+  modelDownload = download
   modelLoading.value = true
   try {
     const mesh = await transfers.track(
       scad.value ? `Rendering “${item.name}”` : `Loading “${item.name}”`,
-      (t) => fetchModel(item, t.progress),
+      (t) => loadModel(item, { onProgress: t.progress, signal: download.signal }),
     )
     if (current()) model.value = mesh
   } catch (error) {
-    if (!current()) return
+    if (!current() || download.signal.aborted) return
     if (!(error instanceof ModelError)) previewFailed.value = true
     else if (error.reason === 'too-large') modelTooLarge.value = true
     else if (error.reason === 'render') renderError.value = error.message
