@@ -51,7 +51,9 @@ test.describe('3D models', () => {
   }, testInfo) => {
     const name = testName('Modelle', testInfo).replace(/\s+/g, '-')
     const root = ((await (await backendRequest('GET', '/section/')).json()) as { id: string }).id
-    await uploadResource(root, `${name}-halter.stl`, STL)
+    const halter = (await uploadResource(root, `${name}-halter.stl`, STL)) as { model?: boolean }
+    // backends before model rendering (MkDocsEditor-Backend#141) have no models
+    test.skip(halter.model !== true, 'the backend renders no models')
     const dose = await uploadResource(root, `${name}-dose.scad`, 'cube([20, 20, 30]);\n')
     await uploadResource(root, `${name}-kaputt.scad`, 'cube(;\n')
     const id = await createDocument(name)
