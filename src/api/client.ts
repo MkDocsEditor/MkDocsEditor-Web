@@ -502,7 +502,19 @@ export class ApiClient {
     return onProgress ? readWithProgress(response, onProgress) : response.blob()
   }
 
-  /** A scaled-down JPEG or PNG of an image resource (newer backends, `thumbnail: true`). */
+  /**
+   * A resource as a binary STL model (newer backends, `model: true`): an STL file as it is, an
+   * OpenSCAD file rendered. Throws `ApiError` 422 with OpenSCAD's message when it cannot render.
+   */
+  async getResourceModel(id: string, onProgress?: Progress): Promise<Blob> {
+    const response = await this.request('GET', urlPath`/resource/${id}/model`)
+    return onProgress ? readWithProgress(response, onProgress) : response.blob()
+  }
+
+  /**
+   * A scaled-down JPEG or PNG of an image resource, or a PNG still of a 3D model (newer
+   * backends, `thumbnail: true`).
+   */
   async getResourceThumbnail(id: string, size = 256): Promise<Blob> {
     const response = await this.request('GET', urlPath`/resource/${id}/thumbnail?size=${size}`)
     return response.blob()

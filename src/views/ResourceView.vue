@@ -15,6 +15,7 @@ import BacklinksList from '@/components/references/BacklinksList.vue'
 import CopySvgButton from '@/components/resources/CopySvgButton.vue'
 import ItemBreadcrumbs from '@/components/tree/ItemBreadcrumbs.vue'
 import { useApi } from '@/api'
+import type { ResourceModel } from '@/api'
 import { copyText } from '@/services/clipboard'
 import { KIND_LABELS, colorFor, formatSize, iconFor, isSvg, resourceKind } from '@/services/icons'
 import { downloadResource } from '@/composables/downloadResource'
@@ -23,15 +24,8 @@ import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
 import { resourceObjectUrl, resourceVersion } from '@/services/resourceUrls'
 import { useMovedRedirect } from '@/composables/useMovedRedirect'
-import {
-  MAX_STL_BYTES,
-  StlError,
-  boundsOf,
-  formatDimensions,
-  isStl,
-  parseStl,
-  sizeOf,
-} from '@/services/stl'
+import { ModelError, fetchModel, isModel, isScad } from '@/services/models'
+import { MAX_STL_BYTES, boundsOf, formatDimensions, sizeOf } from '@/services/stl'
 import type { Mesh } from '@/services/stl'
 import { formatDate } from '@/services/time'
 import { useItemActionsStore } from '@/stores/itemActions'
@@ -63,8 +57,16 @@ const lookingUp = useMovedRedirect(
 )
 const ancestors = computed(() => tree.ancestors(props.id))
 const kind = computed(() => (resource.value ? resourceKind(resource.value) : 'other'))
-const stl = computed(() => !!resource.value && isStl(resource.value))
-const kindLabel = computed(() => (stl.value ? '3D model (STL)' : KIND_LABELS[kind.value]))
+/** An STL file, or an OpenSCAD file the backend renders (shown as 3D model and as text). */
+const showsModel = computed(() => !!resource.value && isModel(resource.value))
+const scad = computed(() => !!resource.value && isScad(resource.value))
+const kindLabel = computed(() =>
+  scad.value
+    ? '3D model (OpenSCAD)'
+    : showsModel.value
+      ? '3D model (STL)'
+      : KIND_LABELS[kind.value],
+)
 const path = computed(() => tree.path(props.id))
 const modified = computed(() => {
   const time = resource.value?.modtime
@@ -80,7 +82,10 @@ const MAX_TEXT = 200_000
 /** A 3D model: what was read, why it is not shown, and whether this browser can draw it. */
 const model = shallowRef<Mesh | null>(null)
 const modelProblem = ref<string | null>(null)
+/** OpenSCAD's message when it could not render the file. */
+const renderError = ref<string | null>(null)
 const modelTooLarge = ref(false)
+const modelLoading = ref(false)
 const noWebGl = ref(false)
 const dimensions = computed(() =>
   model.value ? formatDimensions(sizeOf(boundsOf(model.value))) : '',
@@ -101,26 +106,16 @@ watch(
     previewFailed.value = false
     model.value = null
     modelProblem.value = null
+    renderError.value = null
     modelTooLarge.value = false
+    modelLoading.value = false
     noWebGl.value = false
     if (!id || !resource.value) return
+    const item = resource.value
+    if (showsModel.value) void loadModel(item, current)
     try {
-      if (stl.value) {
-        if (resource.value.filesize > MAX_STL_BYTES) {
-          modelTooLarge.value = true
-          return
-        }
-        const blob = await transfers.track(`Loading “${resource.value.name}”`, (t) =>
-          useApi().getResourceContent(id, t.progress),
-        )
-        const data = await blob.arrayBuffer()
-        if (!current()) return
-        try {
-          model.value = parseStl(data)
-        } catch (error) {
-          if (!(error instanceof StlError)) throw error
-          modelProblem.value = error.message
-        }
+      if (showsModel.value && !scad.value) {
+        // the model is all there is to show
       } else if (kind.value === 'text') {
         const blob = await transfers.track(`Loading “${resource.value.name}”`, (t) =>
           useApi().getResourceContent(id, t.progress),
@@ -128,7 +123,6 @@ watch(
         const text = await blob.slice(0, MAX_TEXT).text()
         if (current()) previewText.value = text
       } else if (['image', 'pdf', 'video', 'audio'].includes(kind.value)) {
-        const item = resource.value
         const url = await transfers.track(`Loading “${item.name}”`, (t) =>
           resourceObjectUrl(item, t.progress),
         )
@@ -140,6 +134,26 @@ watch(
   },
   { immediate: true },
 )
+
+/** Loads the 3D model of a resource, beside its other preview (the source of OpenSCAD). */
+async function loadModel(item: ResourceModel, current: () => boolean): Promise<void> {
+  modelLoading.value = true
+  try {
+    const mesh = await transfers.track(
+      scad.value ? `Rendering “${item.name}”` : `Loading “${item.name}”`,
+      (t) => fetchModel(item, t.progress),
+    )
+    if (current()) model.value = mesh
+  } catch (error) {
+    if (!current()) return
+    if (!(error instanceof ModelError)) previewFailed.value = true
+    else if (error.reason === 'too-large') modelTooLarge.value = true
+    else if (error.reason === 'render') renderError.value = error.message
+    else modelProblem.value = error.message
+  } finally {
+    if (current()) modelLoading.value = false
+  }
+}
 
 async function open(): Promise<void> {
   try {
@@ -226,6 +240,50 @@ async function copyPath(): Promise<void> {
       </v-card>
 
       <div class="resource-view__preview" data-testid="resource-preview">
+        <div v-if="showsModel" class="resource-view__model mb-4" data-testid="resource-model">
+          <template v-if="model">
+            <p class="text-body-medium mb-2" data-testid="stl-dimensions">
+              {{ dimensions }} · {{ model.triangles.toLocaleString('en') }} triangles
+            </p>
+            <v-alert v-if="noWebGl" type="info" variant="tonal" data-testid="stl-no-webgl">
+              This browser cannot draw 3D models (no WebGL). Download the file to look at it.
+            </v-alert>
+            <StlViewer v-else :mesh="model" @failed="noWebGl = true" />
+            <p class="text-body-small text-medium-emphasis mt-1">
+              Drag to turn, scroll or pinch to zoom, right-drag or two fingers to move. Squares are
+              10 mm.
+            </p>
+          </template>
+          <v-alert
+            v-else-if="modelTooLarge"
+            type="info"
+            variant="tonal"
+            data-testid="stl-too-large"
+          >
+            This model is larger than {{ formatSize(MAX_STL_BYTES) }}, too large to show here.
+            <template #append>
+              <v-btn variant="outlined" :prepend-icon="mdiDownload" @click="download">
+                Download
+              </v-btn>
+            </template>
+          </v-alert>
+          <v-alert
+            v-else-if="renderError !== null"
+            type="warning"
+            variant="tonal"
+            title="OpenSCAD could not render the model"
+            data-testid="model-render-error"
+          >
+            <pre class="resource-view__render-error">{{ renderError }}</pre>
+          </v-alert>
+          <v-alert v-else-if="modelProblem" type="warning" data-testid="stl-problem">
+            The model could not be read: {{ modelProblem }}
+          </v-alert>
+          <div v-else-if="modelLoading" class="d-flex align-center ga-2 text-body-medium">
+            <v-progress-circular indeterminate size="20" width="2" />
+            {{ scad ? 'Rendering the model with OpenSCAD …' : 'Loading the model …' }}
+          </div>
+        </div>
         <div v-if="previewUrl && kind === 'image'" class="resource-view__image">
           <img :src="previewUrl" :alt="resource.name" />
           <CopySvgButton
@@ -245,30 +303,6 @@ async function copyPath(): Promise<void> {
         <video v-else-if="previewUrl && kind === 'video'" :src="previewUrl" controls />
         <audio v-else-if="previewUrl && kind === 'audio'" :src="previewUrl" controls />
         <pre v-else-if="previewText !== null" class="resource-view__text">{{ previewText }}</pre>
-        <template v-else-if="model">
-          <p class="text-body-medium mb-2" data-testid="stl-dimensions">
-            {{ dimensions }} · {{ model.triangles.toLocaleString('en') }} triangles
-          </p>
-          <v-alert v-if="noWebGl" type="info" variant="tonal" data-testid="stl-no-webgl">
-            This browser cannot draw 3D models (no WebGL). Download the file to look at it.
-          </v-alert>
-          <StlViewer v-else :mesh="model" @failed="noWebGl = true" />
-          <p class="text-body-small text-medium-emphasis mt-1">
-            Drag to turn, scroll or pinch to zoom, right-drag or two fingers to move. Squares are 10
-            mm.
-          </p>
-        </template>
-        <v-alert v-else-if="modelTooLarge" type="info" variant="tonal" data-testid="stl-too-large">
-          This model is larger than {{ formatSize(MAX_STL_BYTES) }}, too large to show here.
-          <template #append>
-            <v-btn variant="outlined" :prepend-icon="mdiDownload" @click="download">
-              Download
-            </v-btn>
-          </template>
-        </v-alert>
-        <v-alert v-else-if="modelProblem" type="warning" data-testid="stl-problem">
-          The model could not be read: {{ modelProblem }}
-        </v-alert>
         <v-alert v-else-if="previewFailed" type="warning">
           The preview could not be loaded.
         </v-alert>
@@ -288,6 +322,11 @@ async function copyPath(): Promise<void> {
 </template>
 
 <style scoped>
+.resource-view__render-error {
+  white-space: pre-wrap;
+  font-size: 0.8125rem;
+  margin: 0;
+}
 .resource-view__image {
   position: relative;
   width: fit-content;

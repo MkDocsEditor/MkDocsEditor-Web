@@ -25,3 +25,21 @@ export function thumbnailUrl(resource: ResourceModel, size = 256): Promise<strin
   }
   return url
 }
+
+/**
+ * Object URL of a still of a 3D model, or null when the backend has none (`thumbnail`). Cached
+ * like `thumbnailUrl`; a failed one is asked for again next time.
+ */
+export function modelStillUrl(resource: ResourceModel, size = 512): Promise<string> | null {
+  if (!resource.thumbnail) return null
+  const key = `${resource.id} ${size} ${resourceVersion(resource)}`
+  let url = cache.get(key)
+  if (!url) {
+    url = useApi()
+      .getResourceThumbnail(resource.id, size)
+      .then((blob) => URL.createObjectURL(blob))
+    url.catch(() => cache.delete(key))
+    cache.set(key, url)
+  }
+  return url
+}
