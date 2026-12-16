@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { authorHighlight, fadeIn, lineNumbers, syncScroll } from '@/composables/preferences'
+import {
+  authorHighlight,
+  fadeIn,
+  formatTables,
+  lineNumbers,
+  syncScroll,
+} from '@/composables/preferences'
 import type { AuthorHighlightMode } from '@/editor/authorship'
 
 const authorModes: { value: AuthorHighlightMode; title: string }[] = [
@@ -25,6 +31,13 @@ const authorModes: { value: AuthorHighlightMode; title: string }[] = [
         label="Sync scrolling in split view"
         messages="Scrolling the text or the preview scrolls the other one along."
         data-testid="setting-sync-scroll"
+      />
+      <v-switch
+        v-model="formatTables"
+        color="primary"
+        label="Line up tables"
+        messages="When the cursor leaves a table, its cells get spaces so that the pipes line up."
+        data-testid="setting-format-tables"
       />
       <v-switch
         v-model="fadeIn"

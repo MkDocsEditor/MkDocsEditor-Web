@@ -15,6 +15,7 @@ import {
   mdiLinkVariant,
   mdiMinus,
   mdiTable,
+  mdiTableColumnWidth,
 } from '@mdi/js'
 import type { EditorView } from '@codemirror/view'
 
@@ -62,6 +63,7 @@ const groups: Button[][] = [
     { name: 'link', icon: mdiLinkVariant, label: 'Link' },
     { name: 'image', icon: mdiImageOutline, label: 'Image or file' },
     { name: 'table', icon: mdiTable, label: 'Table' },
+    { name: 'formatTables', icon: mdiTableColumnWidth, label: 'Line up tables' },
     { name: 'horizontalRule', icon: mdiMinus, label: 'Horizontal line' },
   ],
 ]

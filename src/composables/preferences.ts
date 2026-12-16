@@ -37,6 +37,9 @@ export const fadeIn = useStored('mkdocseditor.fadeIn', true)
 /** Line numbers next to the text, on wide screens (phones never have room for them). */
 export const lineNumbers = useStored('mkdocseditor.lineNumbers', true)
 
+/** Tables get their pipes lined up when the cursor leaves them, in the editor. */
+export const formatTables = useStored('mkdocseditor.formatTables', true)
+
 /** In split view, scrolling one pane scrolls the other along. Off, both move on their own. */
 export const syncScroll = useStored('mkdocseditor.syncScroll', true)
 
