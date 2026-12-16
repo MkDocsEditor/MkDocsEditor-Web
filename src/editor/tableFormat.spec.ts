@@ -1,5 +1,6 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { EditorSelection, EditorState } from '@codemirror/state'
+import type { Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -10,6 +11,7 @@ import {
   splitRow,
   tableAutoFormat,
 } from './tableFormat'
+import { remoteCursors, setPeers } from './remoteCursors'
 
 const lang = markdown({ base: markdownLanguage })
 
@@ -116,6 +118,11 @@ describe('formatAllTables', () => {
     )
   })
 
+  it('leaves tables in fenced code inside a quote', () => {
+    const doc = '> ```\n> | a | b |\n> |-|-|\n> ```'
+    expect(apply(doc)).toBe(doc)
+  })
+
   it('changes nothing in a formatted table', () => {
     const doc = '| a   |\n|-----|\n| b   |'
     const state = EditorState.create({ doc, extensions: [lang] })
@@ -127,12 +134,12 @@ describe('tableAutoFormat', () => {
   let view: EditorView | null = null
   afterEach(() => view?.destroy())
 
-  function editor(doc: string, cursor: number): EditorView {
+  function editor(doc: string, cursor: number, more: Extension = []): EditorView {
     view = new EditorView({
       state: EditorState.create({
         doc,
         selection: EditorSelection.cursor(cursor),
-        extensions: [lang, tableAutoFormat()],
+        extensions: [lang, tableAutoFormat(), more],
       }),
       parent: document.body,
     })
@@ -161,5 +168,29 @@ describe('tableAutoFormat', () => {
     v.dispatch({ changes: { from: 0, insert: 'x\n\n' } })
     await Promise.resolve()
     expect(v.state.doc.toString()).toBe('x\n\n| a | b |\n|-|-|\n\ntext')
+  })
+
+  it('leaves a table with the cursor of someone else in it', async () => {
+    const doc = '| a | b |\n|-|-|\n\ntext'
+    const v = editor(doc, 2, remoteCursors())
+    const peer = {
+      username: 'p',
+      displayName: 'P',
+      color: '#f00',
+      selections: [{ anchor: 4, head: 4 }],
+    }
+    v.dispatch({ effects: setPeers.of([peer as never]) })
+    v.dispatch({ selection: { anchor: v.state.doc.length }, userEvent: 'select' })
+    await Promise.resolve()
+    expect(v.state.doc.toString()).toBe(doc)
+  })
+
+  it('formats nothing when the lines of the table were deleted', async () => {
+    // without the table, its old start would be the start of the next table
+    const doc = 'x\n| a | b |\n|-|-|\n\n| c | d |\n|-|-|\n\ntext'
+    const v = editor(doc, 4)
+    v.dispatch({ changes: { from: 0, to: 19 }, selection: { anchor: 19 }, userEvent: 'delete' })
+    await Promise.resolve()
+    expect(v.state.doc.toString()).toBe(doc.slice(19))
   })
 })

@@ -1,4 +1,5 @@
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
+import { MapMode } from '@codemirror/state'
 import type {
   ChangeSpec,
   EditorState,
@@ -10,6 +11,7 @@ import { ViewPlugin } from '@codemirror/view'
 import type { EditorView, ViewUpdate } from '@codemirror/view'
 
 import { remoteChange } from './appearance'
+import { remoteSelections } from './remoteCursors'
 
 /**
  * Lines up the pipes of markdown tables, for people who edit them as text. The same rules hold
@@ -25,7 +27,9 @@ import { remoteChange } from './appearance'
  * - a table with a body row of more cells than the header row stays as it is (the extra cells
  *   are not shown, and lining them up would change the table);
  * - a table ends at the first line after its delimiter row without a separating pipe;
- * - tables in fenced code are not tables (the markdown parser knows them).
+ * - tables in fenced code are not tables (the markdown parser knows them), in quotes too;
+ * - a table with someone else's cursor or selection in it stays as it is (checked again right
+ *   before the edit), so that two clients do not both pad it.
  *
  * The editor formats a table when the cursor leaves it, so the cursor never jumps while typing.
  */
@@ -236,10 +240,19 @@ export function tableAt(state: EditorState, pos: number): TableRange | null {
 /** What starts a table line inside a quote or list: spaces and `>`. */
 const LINE_PREFIX = /^[ \t>]*/
 
+/**
+ * Whether the cursor or selection of someone else is in a table. They format it when they leave
+ * it, and two clients formatting it at the same time would both pad it (the edits merge).
+ */
+function othersInside(state: EditorState, table: TableRange): boolean {
+  const others = state.field(remoteSelections, false) ?? []
+  return others.some((other) => other.from <= table.to && other.to >= table.from)
+}
+
 /** The changes that format the table at `pos`; none when there is nothing to change. */
 export function formatTableChanges(state: EditorState, pos: number): ChangeSpec[] {
   const table = tableAt(state, pos)
-  if (!table) return []
+  if (!table || othersInside(state, table)) return []
   const doc = state.doc
   const first = doc.lineAt(table.from).number
   const last = doc.lineAt(table.to).number
@@ -299,7 +312,9 @@ export function tableAutoFormat(): Extension {
         const head = state.selection.main.head
         this.table = tableAt(state, head)
         if (!left || state.readOnly || !update.transactions.some(movedByUser)) return
-        const start = update.changes.mapPos(left.from, 1)
+        // null when the table's first line is gone: no table to format then
+        const start = update.changes.mapPos(left.from, 1, MapMode.TrackDel)
+        if (start === null) return
         const now = tableAt(state, start)
         if (!now || (this.table && this.table.from === now.from)) return
         // CodeMirror refuses dispatches during an update

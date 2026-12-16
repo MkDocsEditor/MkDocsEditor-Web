@@ -59,9 +59,33 @@ describe('pasteReferenceLink', () => {
     )
   })
 
+  it('keeps a definition in its quote or admonition', () => {
+    expect(paste('> Ein «Buch»\n> mehr\n>\n> Weiter', URL)).toBe(
+      `> Ein [Buch][buch]|\n> mehr\n>\n> [buch]: ${URL}\n>\n> Weiter`,
+    )
+    expect(paste('!!! note\n    Ein «Buch»\n\nDanach', URL)).toBe(
+      `!!! note\n    Ein [Buch][buch]|\n\n    [buch]: ${URL}\n\nDanach`,
+    )
+    expect(paste('!!! note\n    Ein «Buch»\n\n    [x]: https://x.org', URL)).toBe(
+      `!!! note\n    Ein [Buch][buch]|\n\n    [x]: https://x.org\n    [buch]: ${URL}`,
+    )
+  })
+
+  it('pastes plain over links, after attribute or link starts, in front matter and definitions', () => {
+    expect(paste('«[Buch][buch]»', URL)).toBeNull()
+    expect(paste('<a href="«x»">', URL)).toBeNull()
+    expect(paste("<a href='«x»'>", URL)).toBeNull()
+    expect(paste('<a href=«x»>', URL)).toBeNull()
+    expect(paste('[a](«x»)', URL)).toBeNull()
+    expect(paste('<«x»>', URL)).toBeNull()
+    expect(paste('---\ntitle: «Buch»\n---\n\nText', URL)).toBeNull()
+    expect(paste('[buch]: «https»://a.org', URL)).toBeNull()
+  })
+
   it('pastes plain in code', () => {
     expect(paste('```\n«Buch»\n```', URL)).toBeNull()
     expect(paste('Ein `«Buch»` hier', URL)).toBeNull()
+    expect(paste('> ```\n> «Buch»\n> ```', URL)).toBeNull()
   })
 
   it('does nothing without a selection, for other text, or over several lines', () => {
