@@ -1,3 +1,4 @@
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
 
@@ -8,7 +9,11 @@ function paste(marked: string, pasted: string): string | null {
   const from = marked.indexOf('«')
   const to = marked.indexOf('»') - 1
   const doc = marked.replace('«', '').replace('»', '')
-  const state = EditorState.create({ doc, selection: EditorSelection.range(from, to) })
+  const state = EditorState.create({
+    doc,
+    selection: EditorSelection.range(from, to),
+    extensions: [markdown({ base: markdownLanguage })],
+  })
   const spec = pasteReferenceLink(state, pasted)
   if (!spec) return null
   const next = state.update(spec).state
@@ -52,6 +57,11 @@ describe('pasteReferenceLink', () => {
     expect(paste('«Buch»\n\n```\n[buch]: https://other.org\n```', URL)).toBe(
       `[Buch][buch]|\n\n[buch]: ${URL}\n\n\`\`\`\n[buch]: https://other.org\n\`\`\``,
     )
+  })
+
+  it('pastes plain in code', () => {
+    expect(paste('```\n«Buch»\n```', URL)).toBeNull()
+    expect(paste('Ein `«Buch»` hier', URL)).toBeNull()
   })
 
   it('does nothing without a selection, for other text, or over several lines', () => {

@@ -1,3 +1,4 @@
+import { syntaxTree } from '@codemirror/language'
 import { EditorSelection } from '@codemirror/state'
 import type { EditorState, Text, TransactionSpec } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
@@ -7,8 +8,8 @@ import { EditorView } from '@codemirror/view'
  * text, and `[buch]: https://…` below its block (a table or paragraph), so tables stay narrow.
  * The same rules hold in the Android client:
  *
- * - only with one selection of one line that is no URL itself, and a pasted text that is one
- *   http(s) URL (trimmed, without spaces);
+ * - only with one selection of one line that is no URL itself and not in code (fenced or
+ *   inline), and a pasted text that is one http(s) URL (trimmed, without spaces);
  * - the name is the selected text, trimmed and lowercased, with runs of white space as `-`, and
  *   without `[`, `]`, `:` and control characters; `link` when nothing is left;
  * - a name defined on the page (no matter the case) with the same URL is used again; one with
@@ -82,6 +83,22 @@ function definitionPlace(
   return { at: doc.line(end).to, insert: '\n\n' + definition }
 }
 
+const CODE = new Set(['InlineCode', 'FencedCode', 'CodeBlock'])
+
+/** Whether a place is in code, as far as the markdown parser of the editor knows. */
+function inCode(state: EditorState, pos: number): boolean {
+  for (
+    let node: ReturnType<ReturnType<typeof syntaxTree>['resolveInner']> | null = syntaxTree(
+      state,
+    ).resolveInner(pos, 1);
+    node;
+    node = node.parent
+  ) {
+    if (CODE.has(node.name)) return true
+  }
+  return false
+}
+
 /** The transaction that pastes `pasted` as a reference link, or null when it does not apply. */
 export function pasteReferenceLink(state: EditorState, pasted: string): TransactionSpec | null {
   const url = pasted.trim()
@@ -92,6 +109,7 @@ export function pasteReferenceLink(state: EditorState, pasted: string): Transact
 
   const doc = state.doc
   const fenced = fencedLines(doc)
+  if (fenced.has(doc.lineAt(range.from).number) || inCode(state, range.from)) return null
   const defined = definitions(doc, fenced)
   const base = referenceName(text)
   let name = base

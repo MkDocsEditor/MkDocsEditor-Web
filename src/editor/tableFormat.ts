@@ -24,6 +24,7 @@ import { remoteChange } from './appearance'
  * - every row starts and ends with a pipe; rows with fewer cells get empty ones;
  * - a table with a body row of more cells than the header row stays as it is (the extra cells
  *   are not shown, and lining them up would change the table);
+ * - a table ends at the first line after its delimiter row without a separating pipe;
  * - tables in fenced code are not tables (the markdown parser knows them).
  *
  * The editor formats a table when the cursor leaves it, so the cursor never jumps while typing.
@@ -100,9 +101,19 @@ export function displayWidth(text: string): number {
  * inline code (a run of backticks up to the next run of the same length) separates nothing.
  */
 export function splitRow(row: string): string[] {
+  return split(row).cells
+}
+
+/** Whether a line has a pipe that separates cells (a table ends before a line without one). */
+export function hasSeparator(row: string): boolean {
+  return split(row).separators > 0
+}
+
+function split(row: string): { cells: string[]; separators: number } {
   const text = row.trim()
   const cells: string[] = []
   let start = 0
+  let separators = 0
   let i = 0
   while (i < text.length) {
     const char = text[i]
@@ -122,6 +133,7 @@ export function splitRow(row: string): string[] {
       i = close >= 0 ? close + run : i + run
     } else if (char === '|') {
       cells.push(text.slice(start, i))
+      separators++
       start = ++i
     } else {
       i++
@@ -131,7 +143,7 @@ export function splitRow(row: string): string[] {
   if (text.startsWith('|')) cells.shift()
   // a closing pipe leaves an empty last part (an escaped one does not split)
   if (cells.length > 1 && text.endsWith('|') && cells[cells.length - 1] === '') cells.pop()
-  return cells.map((cell) => cell.trim())
+  return { cells: cells.map((cell) => cell.trim()), separators }
 }
 
 type Align = 'none' | 'left' | 'center' | 'right'
@@ -207,9 +219,15 @@ export function tableAt(state: EditorState, pos: number): TableRange | null {
       node;
       node = node.parent
     ) {
-      if (node.name === 'Table') {
-        return { from: state.doc.lineAt(node.from).from, to: state.doc.lineAt(node.to).to }
-      }
+      if (node.name !== 'Table') continue
+      // the parser also takes lines without pipes as rows (as GFM does), Android does not
+      const doc = state.doc
+      const first = doc.lineAt(node.from).number
+      const parsedLast = doc.lineAt(node.to).number
+      let last = Math.min(first + 1, parsedLast)
+      while (last < parsedLast && hasSeparator(doc.line(last + 1).text)) last++
+      const range = { from: doc.line(first).from, to: doc.line(last).to }
+      return pos <= range.to ? range : null
     }
   }
   return null

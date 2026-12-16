@@ -109,6 +109,13 @@ describe('formatAllTables', () => {
     )
   })
 
+  it('ends a table at the first line without a separating pipe', () => {
+    expect(apply('| a |\n|-|\nplain text\n| b |')).toBe('| a   |\n|-----|\nplain text\n| b |')
+    expect(apply('| a | b |\n|-|-|\n| x |\n- list')).toBe(
+      '| a   | b   |\n|-----|-----|\n| x   |     |\n- list',
+    )
+  })
+
   it('changes nothing in a formatted table', () => {
     const doc = '| a   |\n|-----|\n| b   |'
     const state = EditorState.create({ doc, extensions: [lang] })
