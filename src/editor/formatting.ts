@@ -3,6 +3,8 @@ import type { EditorState, Extension, SelectionRange, TransactionSpec } from '@c
 import { keymap } from '@codemirror/view'
 import type { EditorView, KeyBinding } from '@codemirror/view'
 
+import { formatAllTables } from './tableFormat'
+
 /**
  * Markdown formatting commands of the editor toolbar and keyboard shortcuts. Every command is a
  * pure function of the editor state (easy to test) that returns the transaction, or null when
@@ -363,6 +365,7 @@ export const FORMATS = {
   table,
   admonition: admonition('note'),
   horizontalRule,
+  formatTables: formatAllTables,
 } satisfies Record<string, Format>
 
 export type FormatName = keyof typeof FORMATS
@@ -380,6 +383,7 @@ export const SHORTCUTS: Partial<Record<FormatName, string>> = {
   quote: 'Mod-Shift-.',
   link: 'Mod-k',
   image: 'Mod-Shift-k',
+  formatTables: 'Mod-Alt-t',
 }
 
 /** `Mod-Shift-k` as shown in a tooltip: `Ctrl+Shift+K`, or `⌘⇧K` on a Mac. */

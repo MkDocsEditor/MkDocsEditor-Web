@@ -28,7 +28,9 @@ import { codeTheme, lineNumberGutter, markdownHighlight, markdownMarkTags } from
 import { formattingKeymap } from './formatting'
 import type { FormatName } from './formatting'
 import { lineHistory } from './lineHistory'
+import { referenceLinkPaste } from './referenceLink'
 import { remoteCursors, setPeers } from './remoteCursors'
+import { tableAutoFormat } from './tableFormat'
 import { fileUpload } from './upload'
 import type { UploadFiles } from './upload'
 import { NO_REVEAL_PLACES, withRevealHeads } from './revealHeads'
@@ -50,6 +52,8 @@ const props = defineProps<{
   loadBlame?: () => Promise<Blame | null>
   /** Text others write fades in (not with the system setting for reduced motion). */
   fadeIn?: boolean
+  /** Lines up the pipes of a table when the cursor leaves it. */
+  formatTables?: boolean
 }>()
 const emit = defineEmits<{
   /** The reading place after a scroll or an edit, for scrolling the preview along. */
@@ -68,6 +72,7 @@ const host = ref<HTMLElement | null>(null)
 const readOnly = new Compartment()
 const gutter = new Compartment()
 const fadeInSetting = new Compartment()
+const tableSetting = new Compartment()
 let view: EditorView | null = null
 let viewportPublisher: ReturnType<typeof createViewportPublisher> | null = null
 
@@ -135,6 +140,8 @@ onMounted(() => {
       remoteCursors(),
       authorship(),
       fadeInSetting.of(appearance({ enabled: !!props.fadeIn })),
+      tableSetting.of(props.formatTables ? tableAutoFormat() : []),
+      referenceLinkPaste,
       sessionBinding(props.session),
       keepView,
       props.loadBlame ? lineHistory(props.loadBlame) : [],
@@ -211,6 +218,11 @@ watch(
   () => props.fadeIn,
   (enabled) =>
     view?.dispatch({ effects: fadeInSetting.reconfigure(appearance({ enabled: !!enabled })) }),
+)
+watch(
+  () => props.formatTables,
+  (enabled) =>
+    view?.dispatch({ effects: tableSetting.reconfigure(enabled ? tableAutoFormat() : []) }),
 )
 watch(
   () => props.session.status.value.readOnly,

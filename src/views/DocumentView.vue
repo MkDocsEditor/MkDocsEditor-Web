@@ -56,6 +56,7 @@ import { isNewPageText, takeCreated } from '@/services/newDocument'
 import {
   authorHighlight,
   fadeIn,
+  formatTables,
   filesSidebar,
   imageWidth,
   lineNumbers,
@@ -765,6 +766,7 @@ async function share(): Promise<void> {
           :session="session"
           :author-highlight="authorHighlight"
           :fade-in="fadeIn"
+          :format-tables="formatTables"
           :upload="upload"
           :line-numbers="!mobile && lineNumbers"
           :format-override="shortcutOverride"
