@@ -3,21 +3,28 @@ import {
   mdiAccountGroupOutline,
   mdiDelete,
   mdiDownload,
+  mdiFileDocumentPlusOutline,
+  mdiFolderPlusOutline,
   mdiAccountMultipleCheckOutline,
   mdiFolderMoveOutline,
   mdiPencil,
   mdiPin,
   mdiPinOff,
+  mdiUpload,
 } from '@mdi/js'
 
 import type { TreeItem } from '@/api'
 import { downloadResource } from '@/composables/downloadResource'
+import { useAuthStore } from '@/stores/auth'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useMoveStore } from '@/stores/move'
 import { usePinsStore } from '@/stores/pins'
 
-/** Pin (pages only), download (files only), rename, move and delete of an item, as entries of a menu. */
+/**
+ * New page, folder and upload (folders only), pin (pages only), download (files only), rename,
+ * move and delete of an item, as entries of a menu.
+ */
 defineProps<{ item: TreeItem }>()
 
 const move = useMoveStore()
@@ -26,9 +33,32 @@ const pins = usePinsStore()
 pins.ensureLoaded()
 const audiences = useFeedAudiencesStore()
 audiences.ensureLoaded()
+// readers cannot add anything; the server refuses it too
+const auth = useAuthStore()
 </script>
 
 <template>
+  <template v-if="item.type === 'section' && auth.role !== 'reader'">
+    <v-list-item
+      :prepend-icon="mdiFileDocumentPlusOutline"
+      title="New page…"
+      data-testid="item-new-document"
+      @click="actions.newPage(item)"
+    />
+    <v-list-item
+      :prepend-icon="mdiFolderPlusOutline"
+      title="New folder…"
+      data-testid="item-new-section"
+      @click="actions.newFolder(item)"
+    />
+    <v-list-item
+      :prepend-icon="mdiUpload"
+      title="Upload files…"
+      data-testid="item-upload"
+      @click="actions.chooseFiles(item)"
+    />
+    <v-divider />
+  </template>
   <template v-if="item.type === 'document' && pins.available">
     <v-list-item
       :prepend-icon="pins.isPinned('personal', item.id) ? mdiPinOff : mdiPin"

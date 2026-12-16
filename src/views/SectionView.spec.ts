@@ -1,5 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
 
 import { ApiClient, setApiClient } from '@/api'
 import { useLiveStore } from '@/stores/live'
@@ -9,12 +10,18 @@ import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 import { mountWithPlugins } from '@/test/mount'
 
+import CreateDialogs from '@/components/tree/CreateDialogs.vue'
+
 import SectionView from './SectionView.vue'
 
 async function setup(id?: string, extraRoutes: Parameters<typeof createFetchMock>[0] = {}) {
   const mock = createFetchMock({ 'GET /section/': () => json(sampleTree()), ...extraRoutes })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
-  const result = await mountWithPlugins(SectionView, { props: id ? { id } : {} })
+  // the name dialog lives in the app shell
+  const WithDialogs = defineComponent({
+    setup: () => () => [h(SectionView, id ? { id } : {}), h(CreateDialogs)],
+  })
+  const result = await mountWithPlugins(WithDialogs)
   await useTreeStore().load()
   await flushPromises()
   return { ...result, ...mock }

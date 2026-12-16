@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { markCreated } from '@/services/newDocument'
 import {
   mdiOpenInNew,
   mdiFileDocumentPlusOutline,
@@ -8,24 +7,22 @@ import {
   mdiUpload,
 } from '@mdi/js'
 import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
 
 import type { TreeItem } from '@/api'
 import PageHeader from '@/components/common/PageHeader.vue'
 import OnlineAvatars from '@/components/common/OnlineAvatars.vue'
-import NameDialog from '@/components/common/NameDialog.vue'
 import ItemActionsMenu from '@/components/tree/ItemActionsMenu.vue'
 import ShowInTreeItem from '@/components/tree/ShowInTreeItem.vue'
 import FeedAudienceIndicator from '@/components/tree/FeedAudienceIndicator.vue'
 import ItemBreadcrumbs from '@/components/tree/ItemBreadcrumbs.vue'
 import SyncStatus from '@/components/tree/SyncStatus.vue'
 import ResourceThumb from '@/components/resources/ResourceThumb.vue'
-import { openWhileSet } from '@/services/dialogTarget'
 import { colorFor, formatSize } from '@/services/icons'
 import { statusIcon, statusLabel } from '@/services/materialIcons'
-import { plural, stripMarkdownExtension } from '@/services/names'
+import { plural } from '@/services/names'
 import { openFile } from '@/composables/useOpenFile'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
+import { useItemActionsStore } from '@/stores/itemActions'
 import { useLiveStore } from '@/stores/live'
 import { useMovedRedirect } from '@/composables/useMovedRedirect'
 import { useNotifyStore } from '@/stores/notify'
@@ -39,7 +36,7 @@ const tree = useTreeStore()
 const live = useLiveStore()
 const notify = useNotifyStore()
 const pageMeta = usePageMetaStore()
-const router = useRouter()
+const actions = useItemActionsStore()
 const audiences = useFeedAudiencesStore()
 audiences.ensureLoaded()
 
@@ -87,24 +84,6 @@ async function open(item: TreeItem): Promise<void> {
   }
 }
 
-// create
-const createKind = ref<'section' | 'document' | null>(null)
-const createOpen = openWhileSet(createKind)
-
-async function create(name: string): Promise<void> {
-  const parent = section.value
-  const kind = createKind.value
-  if (!parent || !kind) return
-  if (kind === 'section') {
-    await tree.createSection(parent.id, name)
-    notify.success(`Created folder “${name}”`)
-  } else {
-    const doc = await tree.createDocument(parent.id, stripMarkdownExtension(name))
-    markCreated(doc.id)
-    await router.push({ name: 'document', params: { id: doc.id } })
-  }
-}
-
 // uploads: from the menu or by dropping files onto the list
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploading = ref(false)
@@ -116,12 +95,7 @@ async function upload(files: File[]): Promise<void> {
   if (!target || files.length === 0) return
   uploading.value = true
   try {
-    const created = await tree.uploadFiles(target.id, files)
-    notify.success(
-      created.length === 1 ? `Uploaded “${created[0]!.name}”` : `Uploaded ${created.length} files`,
-    )
-  } catch (error) {
-    notify.error(error, 'Upload failed', () => void upload(files))
+    await actions.upload(target, files)
   } finally {
     uploading.value = false
   }
@@ -267,13 +241,13 @@ function onDrop(event: DragEvent): void {
             :prepend-icon="mdiFileDocumentPlusOutline"
             title="New page"
             data-testid="create-document"
-            @click="createKind = 'document'"
+            @click="actions.newPage(section)"
           />
           <v-list-item
             :prepend-icon="mdiFolderPlusOutline"
             title="New folder"
             data-testid="create-section"
-            @click="createKind = 'section'"
+            @click="actions.newFolder(section)"
           />
           <v-list-item
             :prepend-icon="mdiUpload"
@@ -302,14 +276,6 @@ function onDrop(event: DragEvent): void {
         <v-btn color="primary" variant="flat" :to="{ name: 'home' }">To the start page</v-btn>
       </template>
     </v-empty-state>
-
-    <NameDialog
-      v-model="createOpen"
-      :title="createKind === 'section' ? 'New folder' : 'New page'"
-      label="Name"
-      confirm-text="Create"
-      :save="create"
-    />
   </v-container>
 </template>
 

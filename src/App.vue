@@ -31,6 +31,7 @@ import UserAvatar from '@/components/common/UserAvatar.vue'
 import KioskBar from '@/components/kiosk/KioskBar.vue'
 import TransferIndicator from '@/components/common/TransferIndicator.vue'
 import MoveDialog from '@/components/move/MoveDialog.vue'
+import CreateDialogs from '@/components/tree/CreateDialogs.vue'
 import DeleteDialogs from '@/components/tree/DeleteDialogs.vue'
 import FeedAudienceSheet from '@/components/tree/FeedAudienceSheet.vue'
 import { canDropInto, dragged, dropTarget } from '@/components/tree/dragState'
@@ -434,6 +435,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     <SearchDialog v-if="showWiki" v-model="searchOpen" />
     <MoveDialog v-if="showWiki" />
     <DeleteDialogs v-if="showWiki" />
+    <CreateDialogs v-if="showWiki" />
     <FeedAudienceSheet v-if="showWiki" />
     <ReauthDialog v-if="showShell" />
     <TransferIndicator />
