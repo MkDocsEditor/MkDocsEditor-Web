@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 
 import type { ResourceModel } from '@/api'
 import CopySvgButton from '@/components/resources/CopySvgButton.vue'
+import ModelPreview from '@/components/resources/ModelPreview.vue'
 import { useDebounced } from '@/composables/useDebounced'
 import { isSvg } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
+import { isModel } from '@/services/models'
 import { resourceObjectUrl } from '@/services/resourceUrls'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
@@ -46,6 +48,31 @@ function resolve(href: string) {
   return props.sectionId ? tree.resolve(props.sectionId, href) : undefined
 }
 
+/** A 3D model in place of an image of the text: where it goes, and which file it shows. */
+interface ModelSlot {
+  /** Resource, alt text and how many such came before: the viewer stays while the text changes. */
+  key: string
+  el: HTMLElement
+  resourceId: string
+  alt: string
+}
+const modelSlots = shallowRef<ModelSlot[]>([])
+/** Keys of viewers are unique in the app: more than one preview may be on screen. */
+const previewId = useId()
+
+/**
+ * Puts a holder for a 3D model in place of an image that shows one (`ModelPreview`, mounted
+ * there by a teleport). An image holds the file's content, which is no picture for a model.
+ */
+function modelHolder(img: HTMLImageElement, src: string): HTMLElement {
+  const holder = document.createElement('span')
+  holder.className = 'markdown-preview__model'
+  holder.dataset.resourceSrc = src
+  holder.dataset.alt = img.alt
+  img.replaceWith(holder)
+  return holder
+}
+
 /**
  * Points the images at their resources. Runs again when the tree changes, so that a replaced
  * image shows its new content: the cached URL changes with the resource's modification time.
@@ -53,12 +80,34 @@ function resolve(href: string) {
 async function loadImages(): Promise<void> {
   await nextTick()
   const images =
-    container.value?.querySelectorAll<HTMLImageElement>('img[src], img[data-resource-src]') ?? []
-  for (const img of images) {
+    container.value?.querySelectorAll<HTMLElement>(
+      'img[src], img[data-resource-src], .markdown-preview__model',
+    ) ?? []
+  const slots: ModelSlot[] = []
+  const seen = new Map<string, number>()
+  for (const element of images) {
     // the src of the text; the element's own src is an object URL once loaded
-    const src = img.dataset.resourceSrc ?? img.getAttribute('src') ?? ''
+    const src = element.dataset.resourceSrc ?? element.getAttribute('src') ?? ''
     const item = resolve(src)
-    if (item?.type !== 'resource') continue
+    if (item?.type === 'resource' && isModel(item)) {
+      const holder = element instanceof HTMLImageElement ? modelHolder(element, src) : element
+      // A viewer follows the image of its model with its alt text: the same one again (by
+      // count) when the text changes elsewhere. A new image of the same model with the same
+      // alt text above it takes its viewer; a key by place would lose it on every new line.
+      const alt = holder.dataset.alt ?? ''
+      const identity = `${item.id} ${alt}`
+      const count = seen.get(identity) ?? 0
+      seen.set(identity, count + 1)
+      slots.push({
+        key: `${identity}#${count}`,
+        el: holder,
+        resourceId: item.id,
+        alt,
+      })
+      continue
+    }
+    if (!(element instanceof HTMLImageElement) || item?.type !== 'resource') continue
+    const img = element
     img.dataset.resourceSrc = src
     const key = `${item.id} ${item.modtime} ${item.filesize}`
     // a failed image is asked for again: the server may be back
@@ -78,6 +127,12 @@ async function loadImages(): Promise<void> {
         if (img.dataset.resourceKey === key) img.classList.add('preview-image-missing')
       })
   }
+  modelSlots.value = slots
+}
+
+function modelResource(id: string): ResourceModel | undefined {
+  const item = tree.get(id)
+  return item?.type === 'resource' ? item : undefined
 }
 watch([html, () => tree.root], loadImages, { immediate: true })
 
@@ -349,6 +404,17 @@ defineExpose({
       @scroll.passive="onScroll"
       v-html="html"
     />
+    <!-- the viewers move along when the text is rendered again: a new holder, the same key -->
+    <template v-for="slot in modelSlots" :key="slot.key">
+      <Teleport v-if="modelResource(slot.resourceId)" :to="slot.el">
+        <ModelPreview
+          :resource="modelResource(slot.resourceId)!"
+          :alt="slot.alt"
+          :model-key="`${previewId} ${slot.key}`"
+          :scroller="container"
+        />
+      </Teleport>
+    </template>
     <CopySvgButton
       v-if="svgImage"
       :resource="svgImage.resource"
@@ -362,6 +428,9 @@ defineExpose({
 .markdown-preview-frame {
   position: relative;
   height: 100%;
+}
+.markdown-preview__model {
+  display: block;
 }
 .markdown-preview__copy-svg {
   position: absolute;

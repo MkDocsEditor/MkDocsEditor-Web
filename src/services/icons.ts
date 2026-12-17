@@ -18,7 +18,21 @@ const EXTENSIONS: Record<Exclude<ResourceKind, 'other'>, string[]> = {
   video: ['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', 'ogv'],
   audio: ['mp3', 'ogg', 'oga', 'wav', 'flac', 'm4a', 'opus', 'aac'],
   pdf: ['pdf'],
-  text: ['txt', 'csv', 'json', 'xml', 'yaml', 'yml', 'toml', 'ini', 'log', 'css', 'js', 'html'],
+  text: [
+    'txt',
+    'csv',
+    'json',
+    'xml',
+    'yaml',
+    'yml',
+    'toml',
+    'ini',
+    'log',
+    'css',
+    'js',
+    'html',
+    'scad',
+  ],
   archive: ['zip', 'gz', 'tgz', 'tar', '7z', 'rar', 'bz2', 'xz'],
 }
 for (const [kind, extensions] of Object.entries(EXTENSIONS)) {

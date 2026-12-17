@@ -83,6 +83,11 @@ export interface ResourceModel {
   mimeType?: string
   kind?: ResourceKind
   thumbnail?: boolean
+  /**
+   * Newer backends: the resource can be shown as a 3D model (`getResourceModel`), an STL file
+   * or an OpenSCAD file the backend renders. With `thumbnail`, it also has a still of the model.
+   */
+  model?: boolean
 }
 
 export interface SectionModel {

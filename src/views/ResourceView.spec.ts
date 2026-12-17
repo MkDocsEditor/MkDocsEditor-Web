@@ -1,5 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
 
 import { ApiClient, setApiClient } from '@/api'
@@ -23,7 +24,7 @@ const WithDialogs = defineComponent({
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"/>'
 
-async function setup(id: string) {
+async function setup(id: string, { treeFirst = false } = {}) {
   const tree = sampleTree()
   tree.resources.push({
     type: 'resource',
@@ -52,6 +53,24 @@ async function setup(id: string) {
     { type: 'resource', id: 'r-kaputt', name: 'kaputt.stl', filesize: 5, modtime: '' },
     {
       type: 'resource',
+      id: 'r-dose',
+      name: 'dose.scad',
+      mimeType: 'application/x-openscad',
+      kind: 'text',
+      model: true,
+      filesize: 30,
+      modtime: '',
+    },
+    {
+      type: 'resource',
+      id: 'r-falsch',
+      name: 'falsch.scad',
+      model: true,
+      filesize: 9,
+      modtime: '',
+    },
+    {
+      type: 'resource',
       id: 'r-riesig',
       name: 'riesig.stl',
       filesize: 60 * 1024 * 1024,
@@ -66,13 +85,23 @@ async function setup(id: string) {
     'GET /resource/r-cube/content/': () => new Response(binaryStl()),
     'GET /resource/r-halter/content/': () => new Response(asciiStl(cubeTriangles(40, 12.5))),
     'GET /resource/r-kaputt/content/': () => new Response('hallo'),
+    'GET /resource/r-dose/content/': () => new Response('cube([20, 20, 20]);'),
+    'GET /resource/r-dose/model/': () => new Response(binaryStl()),
+    'GET /resource/r-falsch/content/': () => new Response('cube(;'),
+    'GET /resource/r-falsch/model/': () =>
+      json({ message: 'ERROR: Parser error in line 1: syntax error' }, 422),
     'DELETE /resource/r-text/': () => new Response(null, { status: 204 }),
   })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
   URL.createObjectURL = vi.fn(() => 'blob:apfel')
+  // coming from another page of the app, the tree is there before the page
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  if (treeFirst) await useTreeStore().load()
   const result = await mountWithPlugins(WithDialogs, {
     props: { id },
     initialPath: `/resource/${id}`,
+    pinia,
   })
   await useTreeStore().load()
   await flushPromises()
@@ -168,6 +197,41 @@ describe('ResourceView', () => {
           '40 × 40 × 12.5 mm',
         ),
       )
+      wrapper.unmount()
+    })
+
+    it('shows an OpenSCAD file as its rendered model and as its source', async () => {
+      const { wrapper, requests } = await setup('r-dose')
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="stl-dimensions"]')?.textContent).toContain(
+          '20 × 20 × 20 mm',
+        ),
+      )
+      await vi.waitFor(() => expect(wrapper.text()).toContain('cube([20, 20, 20]);'))
+      expect(wrapper.text()).toContain('3D model (OpenSCAD)')
+      expect(requests.some((r) => r.url.includes('r-dose/model'))).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('shows the model when the tree was there before the page', async () => {
+      const { wrapper } = await setup('r-dose', { treeFirst: true })
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="stl-dimensions"]')?.textContent).toContain(
+          '20 × 20 × 20 mm',
+        ),
+      )
+      await vi.waitFor(() => expect(wrapper.text()).toContain('cube([20, 20, 20]);'))
+      wrapper.unmount()
+    })
+
+    it("shows OpenSCAD's message when the file does not render", async () => {
+      const { wrapper } = await setup('r-falsch')
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-testid="model-render-error"]')?.textContent).toContain(
+          'Parser error in line 1',
+        ),
+      )
+      await vi.waitFor(() => expect(wrapper.text()).toContain('cube(;'))
       wrapper.unmount()
     })
 

@@ -6,7 +6,9 @@ import type { AuthStatus, UserInfo, WhoAmI } from '@/api'
 import { clearAvatarUrls } from '@/services/avatars'
 import { clearJoinTarget } from '@/services/join'
 import { takeKioskSwitch } from '@/services/kiosk'
+import { clearModels } from '@/services/models'
 import { clearResourceUrls } from '@/services/resourceUrls'
+import { clearThumbnails } from '@/services/thumbnails'
 import { local, readJson, remove, session, writeJson } from '@/services/storage'
 
 /** The last signed-in user, so the app also starts while the server is unreachable. */
@@ -100,6 +102,8 @@ export const useAuthStore = defineStore('auth', () => {
   function clearLocal(): void {
     setUser(null)
     clearResourceUrls()
+    clearModels()
+    clearThumbnails()
     clearAvatarUrls()
   }
 
