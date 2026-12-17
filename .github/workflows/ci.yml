@@ -137,6 +137,8 @@ jobs:
       - run: npm ci
       # headless tests only use the headless shell, so the full browser is not needed
       - run: npx playwright install --with-deps --only-shell chromium
+      # the backend renders .scad files with OpenSCAD (3D model tests)
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openscad
       - run: npm run test:e2e
         env:
           E2E_BACKEND_LOG: ${{ runner.temp }}/backend.log
