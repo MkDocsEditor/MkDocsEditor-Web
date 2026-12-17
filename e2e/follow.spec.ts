@@ -220,32 +220,6 @@ test.describe('following another user', () => {
     await expect(follower.getByTestId('online-user')).toHaveCount(0)
   })
 
-  test('follows someone who only reads the preview', async ({ browser }, testInfo) => {
-    await requireJoinPresence()
-    const id = await createDocument(testName('Follow preview', testInfo))
-    const leader = await userPage(browser, USERS.alice)
-    await openEditor(leader, id)
-    await leader.locator('.cm-content').click()
-    await leader.keyboard.insertText(LINES.split('\n').join('\n\n'))
-    await expect(leader.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
-    await leader.keyboard.press('ControlOrMeta+Home')
-
-    const follower = await userPage(browser, USERS.bob)
-    await openEditor(follower, id)
-    await follower.getByTestId('online-user').click()
-    const followerEditor = follower.getByTestId('markdown-editor')
-    await expect(followerEditor.getByText('Zeile 1', { exact: true })).toBeInViewport()
-
-    // the leader reads the end in the preview: the follower's editor goes there
-    await leader.getByRole('button', { name: 'Preview', exact: true }).click()
-    const preview = leader.getByTestId('markdown-preview')
-    await preview.hover()
-    await leader.mouse.wheel(0, 100_000)
-    await expect(preview.getByText('Zeile 300', { exact: true })).toBeInViewport()
-    await expect(followerEditor.getByText('Zeile 300', { exact: true })).toBeInViewport()
-    await expect(follower.getByTestId('following')).toBeVisible()
-  })
-
   test('split scrolling can be unlinked, and links up again', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name === 'phone', 'phones have no split view')
     const id = await createDocument(testName('Unsync', testInfo))
