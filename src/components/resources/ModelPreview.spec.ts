@@ -1,3 +1,4 @@
+/* eslint-disable vue/one-component-per-file -- a stand-in for the viewer and a host of previews */
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, onMounted, onUnmounted } from 'vue'

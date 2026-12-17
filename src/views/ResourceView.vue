@@ -333,7 +333,8 @@ async function copyPath(): Promise<void> {
 <style scoped>
 .resource-view__render-error {
   white-space: pre-wrap;
-  font-size: 0.8125rem;
+  font-family: var(--app-font-mono);
+  font-size: var(--md-sys-typescale-body-small-size);
   margin: 0;
 }
 .resource-view__image {
