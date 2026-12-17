@@ -74,6 +74,14 @@ describe('models', () => {
     expect(mock.requests).toHaveLength(2)
   })
 
+  it('keeps only the newest revision of a model', async () => {
+    const mock = api({ 'GET /resource/r1/model/': () => new Response(binaryStl()) })
+    await loadModel(resource({ model: true, modelRevision: '1' }))
+    await loadModel(resource({ model: true, modelRevision: '2' }))
+    await loadModel(resource({ model: true, modelRevision: '1' }))
+    expect(mock.requests).toHaveLength(3)
+  })
+
   it('downloads a model opened again only once', async () => {
     const mock = api({ 'GET /resource/r1/model/': () => new Response(binaryStl()) })
     const item = resource({ model: true })

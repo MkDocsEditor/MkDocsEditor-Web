@@ -110,13 +110,14 @@ watch(
     modelDownload = null
     // a new revision of the same file swaps in place: the viewer keeps its view
     const sameFile = !!key && !!previous && key.split(' ')[0] === previous.split(' ')[0]
-    if (!sameFile) {
+    // the message of a failed version stays until a new one works
+    if (!sameFile || !model.value) {
       model.value = null
       noWebGl.value = false
+      modelProblem.value = null
+      renderError.value = null
+      modelTooLarge.value = false
     }
-    modelProblem.value = null
-    renderError.value = null
-    modelTooLarge.value = false
     modelLoading.value = false
     if (key && resource.value) void showModel(resource.value, () => modelKey() === key)
   },
@@ -170,7 +171,12 @@ async function showModel(item: ResourceModel, current: () => boolean): Promise<v
       scad.value ? `Rendering “${item.name}”` : `Loading “${item.name}”`,
       (t) => loadModel(item, { onProgress: t.progress, signal: download.signal }),
     )
-    if (current()) model.value = mesh
+    // a newer revision or another file came meanwhile: this one must not take its place
+    if (!current() || download.signal.aborted) return
+    model.value = mesh
+    modelProblem.value = null
+    renderError.value = null
+    modelTooLarge.value = false
   } catch (error) {
     if (!current() || download.signal.aborted) return
     if (!(error instanceof ModelError)) previewFailed.value = true
@@ -307,7 +313,16 @@ async function copyPath(): Promise<void> {
             <v-alert v-if="noWebGl" type="info" variant="tonal" data-testid="stl-no-webgl">
               This browser cannot draw 3D models (no WebGL). Download the file to look at it.
             </v-alert>
-            <StlViewer v-else :mesh="model" @failed="noWebGl = true" />
+            <div v-else class="resource-view__viewer">
+              <StlViewer :mesh="model" @failed="noWebGl = true" />
+              <v-progress-linear
+                v-if="modelLoading"
+                indeterminate
+                class="resource-view__reloading"
+                aria-label="Loading the new version of the model"
+                data-testid="model-reloading"
+              />
+            </div>
             <p class="text-body-small text-medium-emphasis mt-1">
               Drag to turn, scroll or pinch to zoom, right-drag or two fingers to move. Squares are
               10 mm.
@@ -360,6 +375,13 @@ async function copyPath(): Promise<void> {
 </template>
 
 <style scoped>
+.resource-view__viewer {
+  position: relative;
+}
+.resource-view__reloading {
+  position: absolute;
+  inset: 0 0 auto;
+}
 .resource-view__render-error {
   white-space: pre-wrap;
   font-family: var(--app-font-mono);

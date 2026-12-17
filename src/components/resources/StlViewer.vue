@@ -131,7 +131,10 @@ onMounted(() => {
     view.value = `${round(camera.position)};${round(controls!.target)}`
   }
 
-  /** The near and far planes, so that the whole model shows from this far. */
+  /**
+   * The near and far planes, so that the whole model shows from this far: near may come closer
+   * and far go further, never the other way, so that the view kept still shows all of it.
+   */
   const reach = (distance: number) => {
     camera.near = Math.min(camera.near, distance / 100)
     camera.far = Math.max(camera.far, distance * 100)
@@ -170,7 +173,8 @@ onMounted(() => {
   )
 
   // A new version of the model (changed on the server): in place, the view stays where the
-  // person turned it. "Reset the view" frames the new model.
+  // person turned it, also the point it turns around (`controls.target`, the centre of the old
+  // model). "Reset the view" frames and centres the new model.
   watch(
     () => props.mesh,
     (mesh) => {

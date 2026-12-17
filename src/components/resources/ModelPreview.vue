@@ -55,13 +55,14 @@ watch(
       stillUrl.value = null
       return
     }
-    const resource = props.resource
+    // by revision: the tree gives a new object for the same one while the still loads
+    const asked = revision.value
     url
       .then((u) => {
-        if (resource === props.resource) stillUrl.value = u
+        if (asked === revision.value) stillUrl.value = u
       })
       .catch(() => {
-        if (resource === props.resource) stillFailed.value = true
+        if (asked === revision.value) stillFailed.value = true
       })
   },
   { immediate: true },
@@ -71,28 +72,47 @@ const mesh = shallowRef<Mesh | null>(null)
 const problem = ref<ModelError | null>(null)
 const failed = ref(false)
 const noWebGl = ref(false)
+/** A new revision loads while the one before is shown. */
+const reloading = ref(false)
 watch(
   [active, revision],
   async ([on], previous, onCleanup) => {
-    problem.value = null
-    failed.value = false
+    reloading.value = false
     if (!on) {
       mesh.value = null
+      problem.value = null
+      failed.value = false
       return
     }
     // A new revision of the model: the old one stays until the new one is there, so that the
-    // viewer swaps it in place and keeps its view. On a failure it stays, with the message.
-    const sameModel = previous?.[0] === true && previous[1]?.split(' ')[0] === props.resource.id
-    if (!sameModel) mesh.value = null
+    // viewer swaps it in place and keeps its view; so does the message of a failed one, until
+    // a new one works. A failure keeps the old model, with the message over it.
+    const sameModel =
+      previous?.[0] === true &&
+      previous[1]?.split(' ')[0] === props.resource.id &&
+      mesh.value !== null
+    if (!sameModel) {
+      mesh.value = null
+      problem.value = null
+      failed.value = false
+    }
+    reloading.value = sameModel
     // closed (another one opened, scrolled away, gone) or a newer revision: no more download
     const download = new AbortController()
     onCleanup(() => download.abort())
     try {
-      mesh.value = await loadModel(props.resource, { signal: download.signal })
+      const next = await loadModel(props.resource, { signal: download.signal })
+      // a newer revision came meanwhile: this one must not take its place
+      if (download.signal.aborted) return
+      mesh.value = next
+      problem.value = null
+      failed.value = false
     } catch (error) {
       if (download.signal.aborted) return
       if (error instanceof ModelError) problem.value = error
       else failed.value = true
+    } finally {
+      if (!download.signal.aborted) reloading.value = false
     }
   },
   { immediate: true },
@@ -131,6 +151,13 @@ onBeforeUnmount(() => {
       </v-alert>
       <template v-else>
         <StlViewer v-if="mesh" :mesh="mesh" @failed="noWebGl = true" />
+        <v-progress-linear
+          v-if="mesh && reloading"
+          indeterminate
+          class="model-preview__reloading"
+          :aria-label="`Loading the new version of ${label}`"
+          data-testid="model-reloading"
+        />
         <div v-else-if="!problem && !failed" class="model-preview__loading">
           <v-progress-circular indeterminate :aria-label="`Loading ${label}`" />
           <span v-if="isScad(resource)" class="text-body-small">Rendering with OpenSCAD …</span>
@@ -236,6 +263,10 @@ onBeforeUnmount(() => {
 }
 .model-preview__active {
   position: relative;
+}
+.model-preview__reloading {
+  position: absolute;
+  inset: 0 0 auto;
 }
 .model-preview__banner {
   position: absolute;
