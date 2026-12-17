@@ -2,7 +2,7 @@ import { useApi } from '@/api'
 import type { ResourceModel } from '@/api'
 
 import { resourceKind } from './icons'
-import { rendered } from './models'
+import { modelRevision, rendered } from './models'
 import { resourceObjectUrl, resourceVersion } from './resourceUrls'
 
 /**
@@ -15,7 +15,7 @@ const made = new Map<string, Promise<string>>()
 const failed = new Set<string>()
 
 const keyOf = (resource: ResourceModel, size: number) =>
-  `${resource.id} ${size} ${resourceVersion(resource)}`
+  `${resource.id} ${size} ${resource.model ? modelRevision(resource) : resourceVersion(resource)}`
 
 function revoke(url: Promise<string>): void {
   void url.then((u) => URL.revokeObjectURL(u)).catch(() => undefined)
@@ -79,7 +79,9 @@ export function thumbnailUrl(resource: ResourceModel, size = 256): Promise<strin
  */
 export function modelStillUrl(resource: ResourceModel, size = 512): Promise<string> | null {
   // a still of an OpenSCAD render changes with its included files: asked again when shown
-  return resource.thumbnail ? backendThumbnail(resource, size, rendered(resource)) : null
+  if (!resource.thumbnail) return null
+  // without `modelRevision`, a still of an OpenSCAD render may be older than its included files
+  return backendThumbnail(resource, size, rendered(resource) && !resource.modelRevision)
 }
 
 /** Revokes and forgets all thumbnails (on logout). */

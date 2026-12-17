@@ -88,6 +88,11 @@ export interface ResourceModel {
    * or an OpenSCAD file the backend renders. With `thumbnail`, it also has a still of the model.
    */
   model?: boolean
+  /**
+   * Newer backends: changes when the model changes, also an OpenSCAD file through the files it
+   * includes or imports. Without it, the modification time and size of the file.
+   */
+  modelRevision?: string
 }
 
 export interface SectionModel {

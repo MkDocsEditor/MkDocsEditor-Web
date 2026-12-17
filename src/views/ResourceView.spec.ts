@@ -5,6 +5,7 @@ import { defineComponent, h } from 'vue'
 
 import { ApiClient, setApiClient } from '@/api'
 import { showInTreeRequest } from '@/composables/showInTree'
+import { clearModels } from '@/services/models'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { createFetchMock, json } from '@/test/fetchMock'
@@ -22,9 +23,12 @@ const WithDialogs = defineComponent({
   setup: (props) => () => [h(ResourceView, { id: props.id }), h(DeleteDialogs)],
 })
 
+let cubeSize = 20
+
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"/>'
 
 async function setup(id: string, { treeFirst = false } = {}) {
+  clearModels()
   const tree = sampleTree()
   tree.resources.push({
     type: 'resource',
@@ -82,7 +86,8 @@ async function setup(id: string, { treeFirst = false } = {}) {
     'GET /resource/r-text/content/': () => new Response('Hallo Welt'),
     'GET /resource/r-apfel/content/': () => new Response('png'),
     'GET /resource/r-diagram/content/': () => new Response(SVG),
-    'GET /resource/r-cube/content/': () => new Response(binaryStl()),
+    'GET /resource/r-cube/content/': () =>
+      new Response(cubeSize === 20 ? binaryStl() : binaryStl(cubeTriangles(cubeSize, 10))),
     'GET /resource/r-halter/content/': () => new Response(asciiStl(cubeTriangles(40, 12.5))),
     'GET /resource/r-kaputt/content/': () => new Response('hallo'),
     'GET /resource/r-dose/content/': () => new Response('cube([20, 20, 20]);'),
@@ -105,7 +110,7 @@ async function setup(id: string, { treeFirst = false } = {}) {
   })
   await useTreeStore().load()
   await flushPromises()
-  return { ...result, ...mock }
+  return { ...result, ...mock, tree }
 }
 
 describe('ResourceView', () => {
@@ -210,6 +215,28 @@ describe('ResourceView', () => {
       await vi.waitFor(() => expect(wrapper.text()).toContain('cube([20, 20, 20]);'))
       expect(wrapper.text()).toContain('3D model (OpenSCAD)')
       expect(requests.some((r) => r.url.includes('r-dose/model'))).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('shows a new version of the model when it changes, and only then', async () => {
+      cubeSize = 20
+      const { wrapper, requests, tree } = await setup('r-cube')
+      const dimensions = () => document.querySelector('[data-testid="stl-dimensions"]')?.textContent
+      await vi.waitFor(() => expect(dimensions()).toContain('20 × 20 × 20 mm'))
+      const downloads = () => requests.filter((r) => r.url.includes('r-cube/content')).length
+
+      // the tree loads again for another file: nothing to load
+      await useTreeStore().load()
+      await flushPromises()
+      expect(downloads()).toBe(1)
+
+      // the file was replaced
+      cubeSize = 50
+      tree.resources.find((r) => r.id === 'r-cube')!.modtime = '2026-12-17T10:00:00Z'
+      await useTreeStore().load()
+      await vi.waitFor(() => expect(dimensions()).toContain('50 × 50 × 10 mm'))
+      expect(downloads()).toBe(2)
+      cubeSize = 20
       wrapper.unmount()
     })
 

@@ -19,7 +19,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 
-import type { Mesh as StlMesh } from '@/services/stl'
+import type { Bounds, Mesh as StlMesh } from '@/services/stl'
 import { boundsOf, frameDistance, sizeOf } from '@/services/stl'
 
 /**
@@ -38,11 +38,15 @@ let renderer: WebGLRenderer | null = null
 let controls: OrbitControls | null = null
 let observer: ResizeObserver | null = null
 let draw = () => {}
+/** Back to the view of a model just opened (the model shown now). */
+let frame = () => {}
 const disposables: { dispose(): void }[] = []
 
 /** Grid lines: every 10 mm, at most this many each way. */
 const GRID_STEP = 10
 const MAX_GRID_LINES = 100
+/** Where the camera looks from, at first and after "Reset the view". */
+const DIRECTION = new Vector3(1, -1.4, 1).normalize()
 
 function colors() {
   const { colors: c, dark } = theme.current.value
@@ -51,6 +55,36 @@ function colors() {
   if (!dark) model.lerp(new Color(0xffffff), 0.15)
   return { model, grid: new Color(String(c['on-surface'])) }
 }
+
+/** The model as three.js geometry, centred over the grid and standing on it. */
+function geometryOf(mesh: StlMesh, bounds: Bounds): BufferGeometry {
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3))
+  geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3))
+  geometry.translate(
+    -(bounds.min[0] + bounds.max[0]) / 2,
+    -(bounds.min[1] + bounds.max[1]) / 2,
+    -bounds.min[2],
+  )
+  return geometry
+}
+
+/** A grid of 10 mm squares (more when large) under a model of this size. */
+function gridOf(size: readonly number[]): GridHelper {
+  const span = Math.max(size[0]!, size[1]!) * 1.5
+  const step = Math.max(GRID_STEP, Math.ceil(span / MAX_GRID_LINES / GRID_STEP) * GRID_STEP)
+  const lines = Math.max(2, Math.ceil(span / step))
+  const grid = new GridHelper(lines * step, lines)
+  grid.rotation.x = Math.PI / 2
+  const gridMaterial = grid.material as LineBasicMaterial
+  gridMaterial.transparent = true
+  gridMaterial.opacity = 0.25
+  return grid
+}
+
+/** For tests (unit and end to end): where the camera is and looks, rounded. */
+const view = ref('')
+const triangles = ref(props.mesh.triangles)
 
 onMounted(() => {
   const el = host.value!
@@ -65,30 +99,13 @@ onMounted(() => {
   renderer.domElement.setAttribute('role', 'img')
   el.appendChild(renderer.domElement)
 
-  const bounds = boundsOf(props.mesh)
-  const size = sizeOf(bounds)
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new BufferAttribute(props.mesh.positions, 3))
-  geometry.setAttribute('normal', new BufferAttribute(props.mesh.normals, 3))
-  // centred over the grid, standing on it
-  geometry.translate(
-    -(bounds.min[0] + bounds.max[0]) / 2,
-    -(bounds.min[1] + bounds.max[1]) / 2,
-    -bounds.min[2],
-  )
+  let bounds = boundsOf(props.mesh)
+  let size = sizeOf(bounds)
   const material = new MeshStandardMaterial({ roughness: 0.6, metalness: 0.05 })
+  const model = new Mesh(geometryOf(props.mesh, bounds), material)
+  let grid = gridOf(size)
   const scene = new Scene()
-  scene.add(new Mesh(geometry, material))
-
-  const span = Math.max(size[0], size[1]) * 1.5
-  const step = Math.max(GRID_STEP, Math.ceil(span / MAX_GRID_LINES / GRID_STEP) * GRID_STEP)
-  const lines = Math.max(2, Math.ceil(span / step))
-  const grid = new GridHelper(lines * step, lines)
-  grid.rotation.x = Math.PI / 2
-  const gridMaterial = grid.material as LineBasicMaterial
-  gridMaterial.transparent = true
-  gridMaterial.opacity = 0.25
-  scene.add(grid)
+  scene.add(model, grid)
 
   scene.add(new HemisphereLight(0xffffff, 0x404040, 1.5))
   const camera = new PerspectiveCamera(40, 1, 0.1, 10)
@@ -100,38 +117,52 @@ onMounted(() => {
   camera.add(light, light.target)
   scene.add(camera)
 
-  const center = new Vector3(0, 0, size[2] / 2)
-  const direction = new Vector3(1, -1.4, 1).normalize()
   controls = new OrbitControls(camera, renderer.domElement)
-  controls.target.copy(center)
 
   const paint = () => {
-    const { model, grid: lineColor } = colors()
-    material.color.copy(model)
-    gridMaterial.color.copy(lineColor)
+    const { model: modelColor, grid: lineColor } = colors()
+    material.color.copy(modelColor)
+    ;(grid.material as LineBasicMaterial).color.copy(lineColor)
   }
   paint()
-  draw = () => renderer?.render(scene, camera)
+  const round = (v: Vector3) => [v.x, v.y, v.z].map((n) => n.toFixed(1)).join(',')
+  draw = () => {
+    renderer?.render(scene, camera)
+    view.value = `${round(camera.position)};${round(controls!.target)}`
+  }
 
-  const fit = (first: boolean) => {
+  /**
+   * The near and far planes, so that the whole model shows from this far: near may come closer
+   * and far go further, never the other way, so that the view kept still shows all of it.
+   */
+  const reach = (distance: number) => {
+    camera.near = Math.min(camera.near, distance / 100)
+    camera.far = Math.max(camera.far, distance * 100)
+  }
+  frame = () => {
+    const center = new Vector3(0, 0, size[2]! / 2)
+    const distance = frameDistance(bounds, camera.fov, camera.aspect)
+    controls!.target.copy(center)
+    camera.position.copy(center).addScaledVector(DIRECTION, distance)
+    camera.near = distance / 100
+    camera.far = distance * 100
+    camera.updateProjectionMatrix()
+    controls!.update()
+    draw()
+  }
+
+  const fit = () => {
     const width = el.clientWidth || 1
     const height = el.clientHeight || 1
     renderer!.setSize(width, height, false)
     camera.aspect = width / height
-    if (first) {
-      const distance = frameDistance(bounds, camera.fov, camera.aspect)
-      camera.position.copy(center).addScaledVector(direction, distance)
-      camera.near = distance / 100
-      camera.far = distance * 100
-      controls!.update()
-      controls!.saveState()
-    }
     camera.updateProjectionMatrix()
     draw()
   }
-  fit(true)
+  fit()
+  frame()
   controls.addEventListener('change', draw)
-  observer = new ResizeObserver(() => fit(false))
+  observer = new ResizeObserver(fit)
   observer.observe(el)
   watch(
     () => theme.current.value.dark,
@@ -140,13 +171,40 @@ onMounted(() => {
       draw()
     },
   )
-  disposables.push(geometry, material, gridMaterial, grid.geometry)
+
+  // A new version of the model (changed on the server): in place, the view stays where the
+  // person turned it, also the point it turns around (`controls.target`, the centre of the old
+  // model). "Reset the view" frames and centres the new model.
+  watch(
+    () => props.mesh,
+    (mesh) => {
+      bounds = boundsOf(mesh)
+      size = sizeOf(bounds)
+      model.geometry.dispose()
+      model.geometry = geometryOf(mesh, bounds)
+      scene.remove(grid)
+      grid.geometry.dispose()
+      ;(grid.material as LineBasicMaterial).dispose()
+      grid = gridOf(size)
+      scene.add(grid)
+      paint()
+      reach(frameDistance(bounds, camera.fov, camera.aspect))
+      camera.updateProjectionMatrix()
+      triangles.value = mesh.triangles
+      draw()
+    },
+  )
+  disposables.push(
+    { dispose: () => model.geometry.dispose() },
+    material,
+    { dispose: () => (grid.material as LineBasicMaterial).dispose() },
+    { dispose: () => grid.geometry.dispose() },
+  )
 })
 
-/** Back to the view it opened with. */
+/** Back to the view of the model as it opened. */
 function reset(): void {
-  controls?.reset()
-  draw()
+  frame()
 }
 
 onBeforeUnmount(() => {
@@ -163,7 +221,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="stl-viewer" data-testid="stl-viewer">
+  <div class="stl-viewer" data-testid="stl-viewer" :data-view="view" :data-triangles="triangles">
     <div ref="host" class="stl-viewer__canvas" />
     <v-btn
       :icon="mdiCrosshairsGps"

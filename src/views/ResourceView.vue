@@ -24,7 +24,7 @@ import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
 import { resourceObjectUrl, resourceVersion } from '@/services/resourceUrls'
 import { useMovedRedirect } from '@/composables/useMovedRedirect'
-import { ModelError, isModel, isScad, loadModel } from '@/services/models'
+import { ModelError, isModel, isScad, loadModel, modelRevision } from '@/services/models'
 import { MAX_STL_BYTES, boundsOf, formatDimensions, sizeOf } from '@/services/stl'
 import type { Mesh } from '@/services/stl'
 import { formatDate } from '@/services/time'
@@ -95,6 +95,35 @@ const dimensions = computed(() =>
 let modelDownload: AbortController | null = null
 onBeforeUnmount(() => modelDownload?.abort())
 
+/**
+ * Changes when the model must load again: another file, or a new revision of the model (also
+ * through the files an OpenSCAD file includes). Not with every load of the tree.
+ */
+const modelKey = () =>
+  resource.value && showsModel.value ? `${resource.value.id} ${modelRevision(resource.value)}` : ''
+
+watch(
+  modelKey,
+  (key, previous) => {
+    // another file (or none, when the page goes), or a newer revision: no more download
+    modelDownload?.abort()
+    modelDownload = null
+    // a new revision of the same file swaps in place: the viewer keeps its view
+    const sameFile = !!key && !!previous && key.split(' ')[0] === previous.split(' ')[0]
+    // the message of a failed version stays until a new one works
+    if (!sameFile || !model.value) {
+      model.value = null
+      noWebGl.value = false
+      modelProblem.value = null
+      renderError.value = null
+      modelTooLarge.value = false
+    }
+    modelLoading.value = false
+    if (key && resource.value) void showModel(resource.value, () => modelKey() === key)
+  },
+  { immediate: true },
+)
+
 /** Changes when the preview must load again: another resource, or the file was replaced. */
 const previewKey = () =>
   resource.value ? `${resource.value.id} ${resourceVersion(resource.value)}` : ''
@@ -104,22 +133,12 @@ watch(
   async (key) => {
     // only the latest request may show its result: an older one may finish last
     const current = () => previewKey() === key
-    // another file (or none, when the page goes): its model is not wanted any more
-    modelDownload?.abort()
-    modelDownload = null
     const id = resource.value?.id
     previewUrl.value = null
     previewText.value = null
     previewFailed.value = false
-    model.value = null
-    modelProblem.value = null
-    renderError.value = null
-    modelTooLarge.value = false
-    modelLoading.value = false
-    noWebGl.value = false
     if (!id || !resource.value) return
     const item = resource.value
-    if (showsModel.value) void showModel(item, current)
     try {
       if (showsModel.value && !scad.value) {
         // the model is all there is to show
@@ -152,7 +171,12 @@ async function showModel(item: ResourceModel, current: () => boolean): Promise<v
       scad.value ? `Rendering “${item.name}”` : `Loading “${item.name}”`,
       (t) => loadModel(item, { onProgress: t.progress, signal: download.signal }),
     )
-    if (current()) model.value = mesh
+    // a newer revision or another file came meanwhile: this one must not take its place
+    if (!current() || download.signal.aborted) return
+    model.value = mesh
+    modelProblem.value = null
+    renderError.value = null
+    modelTooLarge.value = false
   } catch (error) {
     if (!current() || download.signal.aborted) return
     if (!(error instanceof ModelError)) previewFailed.value = true
@@ -250,23 +274,12 @@ async function copyPath(): Promise<void> {
 
       <div class="resource-view__preview" data-testid="resource-preview">
         <div v-if="showsModel" class="resource-view__model mb-4" data-testid="resource-model">
-          <template v-if="model">
-            <p class="text-body-medium mb-2" data-testid="stl-dimensions">
-              {{ dimensions }} · {{ model.triangles.toLocaleString('en') }} triangles
-            </p>
-            <v-alert v-if="noWebGl" type="info" variant="tonal" data-testid="stl-no-webgl">
-              This browser cannot draw 3D models (no WebGL). Download the file to look at it.
-            </v-alert>
-            <StlViewer v-else :mesh="model" @failed="noWebGl = true" />
-            <p class="text-body-small text-medium-emphasis mt-1">
-              Drag to turn, scroll or pinch to zoom, right-drag or two fingers to move. Squares are
-              10 mm.
-            </p>
-          </template>
+          <!-- a new version that failed shows its message over the last one that worked -->
           <v-alert
-            v-else-if="modelTooLarge"
+            v-if="modelTooLarge"
             type="info"
             variant="tonal"
+            class="mb-2"
             data-testid="stl-too-large"
           >
             This model is larger than {{ formatSize(MAX_STL_BYTES) }}, too large to show here.
@@ -280,15 +293,46 @@ async function copyPath(): Promise<void> {
             v-else-if="renderError !== null"
             type="warning"
             variant="tonal"
-            title="OpenSCAD could not render the model"
+            class="mb-2"
+            :title="
+              model
+                ? 'OpenSCAD could not render the new version: this is the last one that rendered'
+                : 'OpenSCAD could not render the model'
+            "
             data-testid="model-render-error"
           >
             <pre class="resource-view__render-error">{{ renderError }}</pre>
           </v-alert>
-          <v-alert v-else-if="modelProblem" type="warning" data-testid="stl-problem">
+          <v-alert v-else-if="modelProblem" type="warning" class="mb-2" data-testid="stl-problem">
             The model could not be read: {{ modelProblem }}
           </v-alert>
-          <div v-else-if="modelLoading" class="d-flex align-center ga-2 text-body-medium">
+          <template v-if="model">
+            <p class="text-body-medium mb-2" data-testid="stl-dimensions">
+              {{ dimensions }} · {{ model.triangles.toLocaleString('en') }} triangles
+            </p>
+            <v-alert v-if="noWebGl" type="info" variant="tonal" data-testid="stl-no-webgl">
+              This browser cannot draw 3D models (no WebGL). Download the file to look at it.
+            </v-alert>
+            <div v-else class="resource-view__viewer">
+              <StlViewer :mesh="model" @failed="noWebGl = true" />
+              <v-progress-linear
+                v-if="modelLoading"
+                indeterminate
+                class="resource-view__reloading"
+                aria-label="Loading the new version of the model"
+                data-testid="model-reloading"
+              />
+            </div>
+            <p class="text-body-small text-medium-emphasis mt-1">
+              Drag to turn, scroll or pinch to zoom, right-drag or two fingers to move. Squares are
+              10 mm.
+            </p>
+          </template>
+          <div
+            v-else-if="modelLoading"
+            class="d-flex align-center ga-2 text-body-medium"
+            data-testid="model-loading"
+          >
             <v-progress-circular indeterminate size="20" width="2" />
             {{ scad ? 'Rendering the model with OpenSCAD …' : 'Loading the model …' }}
           </div>
@@ -331,6 +375,13 @@ async function copyPath(): Promise<void> {
 </template>
 
 <style scoped>
+.resource-view__viewer {
+  position: relative;
+}
+.resource-view__reloading {
+  position: absolute;
+  inset: 0 0 auto;
+}
 .resource-view__render-error {
   white-space: pre-wrap;
   font-family: var(--app-font-mono);
