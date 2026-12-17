@@ -192,4 +192,41 @@ test.describe('3D models', () => {
     await expect(viewer.locator('canvas[data-e2e="same"]')).toBeVisible()
     await expect(page.getByTestId('stl-dimensions')).toContainText('4 triangles')
   })
+
+  test('shows an OpenSCAD model again when a file it includes changes', async ({
+    page,
+  }, testInfo) => {
+    const name = testName('Include', testInfo).replace(/\s+/g, '-')
+    const docs = path.join(MAIN_WIKI, 'docs')
+    const part = `${name}-teil.scad`
+    writeFileSync(path.join(docs, part), 'cube([10, 10, 10]);\n')
+    const root = ((await (await backendRequest('GET', '/section/')).json()) as { id: string }).id
+    const main = (await uploadResource(root, `${name}-haupt.scad`, `include <${part}>\n`)) as {
+      id: string
+      modelRevision?: string
+    }
+    test.skip(main.modelRevision === undefined, 'the backend has no model revisions')
+
+    await login(page)
+    await page.goto(`/resource/${main.id}`)
+    const viewer = page.getByTestId('stl-viewer')
+    await expect(page.getByTestId('stl-dimensions')).toContainText('10 × 10 × 10 mm', {
+      timeout: 60_000,
+    })
+    await viewer.locator('canvas').evaluate((el) => el.setAttribute('data-e2e', 'same'))
+    const box = (await viewer.locator('canvas').boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 + 90, box.y + box.height / 2 - 30, { steps: 8 })
+    await page.mouse.up()
+    const turned = await viewer.getAttribute('data-view')
+
+    // only the included file changes
+    writeFileSync(path.join(docs, part), 'cube([30, 10, 10]);\n')
+    await expect(page.getByTestId('stl-dimensions')).toContainText('30 × 10 × 10 mm', {
+      timeout: 60_000,
+    })
+    await expect(viewer).toHaveAttribute('data-view', turned!)
+    await expect(viewer.locator('canvas[data-e2e="same"]')).toBeVisible()
+  })
 })
