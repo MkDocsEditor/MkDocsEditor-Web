@@ -1,7 +1,7 @@
 /* eslint-disable vue/one-component-per-file -- a stand-in for the viewer and a host of previews */
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, onMounted, onUnmounted } from 'vue'
+import { defineComponent, h, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 
 import { ApiClient, setApiClient } from '@/api'
 import type { ResourceModel } from '@/api'
@@ -14,11 +14,16 @@ import { binaryStl } from '@/test/stlCube'
 import ModelPreview from './ModelPreview.vue'
 
 /** The viewer, counted: a viewer that goes frees its WebGL context when it unmounts. */
-const viewers = vi.hoisted(() => ({ mounted: 0, unmounted: 0 }))
+const viewers = vi.hoisted(() => ({ mounted: 0, unmounted: 0, meshes: 0 }))
 vi.mock('@/components/resources/StlViewer.vue', () => ({
   __esModule: true,
   default: defineComponent({
-    setup() {
+    props: { mesh: { type: Object, required: true } },
+    setup(props) {
+      watch(
+        () => props.mesh,
+        () => viewers.meshes++,
+      )
       onMounted(() => viewers.mounted++)
       onUnmounted(() => viewers.unmounted++)
       return () => h('div', { 'data-testid': 'fake-viewer' })
@@ -83,6 +88,7 @@ describe('ModelPreview', () => {
   beforeEach(() => {
     viewers.mounted = 0
     viewers.unmounted = 0
+    viewers.meshes = 0
     FakeObserver.all = []
     vi.stubGlobal('IntersectionObserver', FakeObserver)
   })
@@ -134,5 +140,61 @@ describe('ModelPreview', () => {
     expect(viewers.unmounted).toBe(1)
     expect(FakeObserver.all.every((observer) => observer.disconnected)).toBe(true)
     expect(activeModels.value).toEqual([])
+  })
+
+  describe('a new version of the model', () => {
+    async function setupLive(answers: (() => Response)[]) {
+      clearModels()
+      let calls = 0
+      const mock = createFetchMock({
+        'GET /resource/a/model/': () => answers[Math.min(calls++, answers.length - 1)]!(),
+      })
+      setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+      const resource = shallowRef<ResourceModel>({ ...model('a'), modtime: '1' })
+      const Host = defineComponent({
+        setup: () => () => h(ModelPreview, { resource: resource.value, alt: 'a', modelKey: 'a' }),
+      })
+      const result = await mountWithPlugins(Host)
+      await flushPromises()
+      await open('a')
+      return { ...result, ...mock, resource }
+    }
+    const stl = () => new Response(binaryStl())
+
+    it('swaps in the new model without a new viewer', async () => {
+      const { wrapper, requests, resource } = await setupLive([stl])
+      expect(viewers.mounted).toBe(1)
+      resource.value = { ...resource.value, modelRevision: 'r2' }
+      await flushPromises()
+      expect(requests).toHaveLength(2)
+      expect(viewers.mounted).toBe(1)
+      expect(viewers.unmounted).toBe(0)
+      expect(viewers.meshes).toBe(1)
+      wrapper.unmount()
+    })
+
+    it('loads nothing again when the tree loads again for other files', async () => {
+      const { wrapper, requests, resource } = await setupLive([stl])
+      // the tree gives new objects with the same revision
+      resource.value = { ...resource.value }
+      await flushPromises()
+      expect(requests).toHaveLength(1)
+      expect(viewers.meshes).toBe(0)
+      wrapper.unmount()
+    })
+
+    it('keeps the model shown when the new version fails, with the message over it', async () => {
+      const failing = () =>
+        new Response(JSON.stringify({ message: 'ERROR: syntax error' }), { status: 422 })
+      const { wrapper, resource } = await setupLive([stl, failing])
+      resource.value = { ...resource.value, modelRevision: 'r2' }
+      await flushPromises()
+      expect(document.querySelectorAll('[data-testid="fake-viewer"]')).toHaveLength(1)
+      expect(document.querySelector('[data-testid="model-render-error"]')?.textContent).toContain(
+        'syntax error',
+      )
+      expect(viewers.unmounted).toBe(0)
+      wrapper.unmount()
+    })
   })
 })

@@ -1,4 +1,9 @@
+import { writeFileSync } from 'node:fs'
+import path from 'node:path'
+
 import { expect, test } from '@playwright/test'
+
+import { MAIN_WIKI } from './backend'
 
 import {
   backendRequest,
@@ -42,6 +47,14 @@ endloop
 endfacet
 endsolid t
 `
+
+/** Two tetrahedra side by side: 8 triangles, 45 mm wide. */
+const TWO_TETRAHEDRA =
+  STL.replace('endsolid t\n', '') +
+  STL.replace('solid t\n', '').replace(
+    /vertex (\S+)/g,
+    (_, x: string) => `vertex ${Number(x) + 25}`,
+  )
 
 test.describe('3D models', () => {
   test.skip(({ isMobile }) => isMobile, 'the viewer is the same on phones')
@@ -120,5 +133,63 @@ test.describe('3D models', () => {
     await expect(page.getByTestId('resource-preview')).toContainText('cube([20, 20, 30]);')
     await expect(page.locator('[data-testid="stl-viewer"] canvas')).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('resource.png') })
+  })
+
+  test('shows a replaced model in the open viewer, where it was turned to', async ({
+    page,
+  }, testInfo) => {
+    const name = testName('Live', testInfo).replace(/\s+/g, '-')
+    const root = ((await (await backendRequest('GET', '/section/')).json()) as { id: string }).id
+    const file = `${name}-teil.stl`
+    const teil = (await uploadResource(root, file, STL)) as { id: string; model?: boolean }
+    test.skip(teil.model !== true, 'the backend renders no models')
+    const id = await createDocument(name)
+    const content = await backendRequest('GET', `/document/${id}/content/`)
+    const saved = await backendRequest('PUT', `/document/${id}/content/`, {
+      content: `![Teil](${file})`,
+      baseRevision: content.headers.get('etag')?.replace(/"/g, ''),
+    })
+    expect(saved.ok).toBe(true)
+
+    await login(page)
+    await page.goto(`/document/${id}`)
+    await page.getByTestId('model-open').click()
+    const viewer = page.getByTestId('stl-viewer')
+    const canvas = viewer.locator('canvas')
+    await expect(canvas).toBeVisible({ timeout: 60_000 })
+    await expect(viewer).toHaveAttribute('data-triangles', '4')
+    await canvas.evaluate((el) => el.setAttribute('data-e2e', 'same'))
+
+    // turn it
+    const box = (await canvas.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 + 40, { steps: 8 })
+    await page.mouse.up()
+    const turned = await viewer.getAttribute('data-view')
+
+    // replaced on the server (here on disk, as a git pull does): the viewer shows the new model,
+    // from where it was turned to
+    const onDisk = path.join(MAIN_WIKI, 'docs', file)
+    writeFileSync(onDisk, TWO_TETRAHEDRA)
+    await expect(viewer).toHaveAttribute('data-triangles', '8', { timeout: 30_000 })
+    await expect(viewer).toHaveAttribute('data-view', turned!)
+    await expect(viewer.locator('canvas[data-e2e="same"]')).toBeVisible()
+
+    // the file page too
+    await page.goto(`/resource/${teil.id}`)
+    await expect(viewer).toHaveAttribute('data-triangles', '8', { timeout: 60_000 })
+    await viewer.locator('canvas').evaluate((el) => el.setAttribute('data-e2e', 'same'))
+    const page2 = (await viewer.locator('canvas').boundingBox())!
+    await page.mouse.move(page2.x + page2.width / 2, page2.y + page2.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(page2.x + page2.width / 2 - 100, page2.y + page2.height / 2, { steps: 8 })
+    await page.mouse.up()
+    const turnedOnPage = await viewer.getAttribute('data-view')
+    writeFileSync(onDisk, STL)
+    await expect(viewer).toHaveAttribute('data-triangles', '4', { timeout: 30_000 })
+    await expect(viewer).toHaveAttribute('data-view', turnedOnPage!)
+    await expect(viewer.locator('canvas[data-e2e="same"]')).toBeVisible()
+    await expect(page.getByTestId('stl-dimensions')).toContainText('4 triangles')
   })
 })

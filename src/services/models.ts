@@ -33,6 +33,16 @@ export function rendered(resource: Pick<ResourceModel, 'name' | 'mimeType' | 'mo
   return resource.model === true && !isStl(resource)
 }
 
+/**
+ * Changes when the model changes: the backend's `modelRevision`, else the version of the file
+ * (which misses changes of the files an OpenSCAD file includes).
+ */
+export function modelRevision(
+  resource: Pick<ResourceModel, 'modtime' | 'filesize' | 'modelRevision'>,
+): string {
+  return resource.modelRevision ?? resourceVersion(resource)
+}
+
 /** Why a model cannot be shown: too large, or the file is no model OpenSCAD can render. */
 export class ModelError extends Error {
   constructor(
@@ -115,10 +125,11 @@ export async function loadModel(
 ): Promise<Mesh> {
   // An OpenSCAD render also changes with the files it includes, which its version does not
   // show: the browser asks again each time (ETag, `no-cache`), and gets a 304 when it is the same.
-  if (rendered(resource)) {
+  // (with `modelRevision`, the revision says it)
+  if (rendered(resource) && resource.modelRevision === undefined) {
     return parseModel(await fetchModelBytes(resource, options))
   }
-  const key = `${resource.id} ${resourceVersion(resource)}`
+  const key = `${resource.id} ${modelRevision(resource)}`
   let bytes = cache.get(key)
   if (!bytes) bytes = await fetchModelBytes(resource, options)
   options.signal?.throwIfAborted()

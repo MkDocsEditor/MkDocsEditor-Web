@@ -12,7 +12,7 @@ import {
 
 import type { ResourceModel } from '@/api'
 import { activeModels, closeModel, openModel } from '@/services/activeModels'
-import { ModelError, isScad, loadModel } from '@/services/models'
+import { ModelError, isScad, loadModel, modelRevision } from '@/services/models'
 import type { Mesh } from '@/services/stl'
 import { modelStillUrl } from '@/services/thumbnails'
 
@@ -40,13 +40,14 @@ const label = computed(() => props.alt || props.resource.name)
 
 const stillUrl = ref<string | null>(null)
 const stillFailed = ref(false)
+/**
+ * Changes when the model changes. Not the resource object: the tree loads again for changes of
+ * any file, with new objects.
+ */
+const revision = computed(() => `${props.resource.id} ${modelRevision(props.resource)}`)
+
 watch(
-  () => [
-    props.resource.id,
-    props.resource.modtime,
-    props.resource.filesize,
-    props.resource.thumbnail,
-  ],
+  [revision, () => props.resource.thumbnail],
   () => {
     const url = modelStillUrl(props.resource)
     stillFailed.value = false
@@ -71,17 +72,23 @@ const problem = ref<ModelError | null>(null)
 const failed = ref(false)
 const noWebGl = ref(false)
 watch(
-  [active, () => props.resource],
-  async ([on, resource], _, onCleanup) => {
-    mesh.value = null
+  [active, revision],
+  async ([on], previous, onCleanup) => {
     problem.value = null
     failed.value = false
-    if (!on) return
-    // closed (another one opened, scrolled away, gone) or another file: no more download
+    if (!on) {
+      mesh.value = null
+      return
+    }
+    // A new revision of the model: the old one stays until the new one is there, so that the
+    // viewer swaps it in place and keeps its view. On a failure it stays, with the message.
+    const sameModel = previous?.[0] === true && previous[1]?.split(' ')[0] === props.resource.id
+    if (!sameModel) mesh.value = null
+    // closed (another one opened, scrolled away, gone) or a newer revision: no more download
     const download = new AbortController()
     onCleanup(() => download.abort())
     try {
-      mesh.value = await loadModel(resource, { signal: download.signal })
+      mesh.value = await loadModel(props.resource, { signal: download.signal })
     } catch (error) {
       if (download.signal.aborted) return
       if (error instanceof ModelError) problem.value = error
@@ -118,35 +125,40 @@ onBeforeUnmount(() => {
 
 <template>
   <figure ref="root" class="model-preview" data-testid="model-preview">
-    <template v-if="active">
-      <v-alert
-        v-if="problem?.reason === 'render'"
-        type="warning"
-        variant="tonal"
-        :title="`OpenSCAD could not render ${resource.name}`"
-        data-testid="model-render-error"
-      >
-        <pre class="model-preview__error">{{ problem.message }}</pre>
-      </v-alert>
-      <v-alert v-else-if="problem" type="warning" variant="tonal" data-testid="model-problem">
-        {{
-          problem.reason === 'too-large'
-            ? problem.message
-            : `The model could not be read: ${problem.message}`
-        }}
-      </v-alert>
-      <v-alert v-else-if="failed" type="warning" variant="tonal" data-testid="model-failed">
-        The model could not be loaded.
-      </v-alert>
-      <v-alert v-else-if="noWebGl" type="info" variant="tonal" data-testid="model-no-webgl">
+    <div v-if="active" class="model-preview__active">
+      <v-alert v-if="noWebGl" type="info" variant="tonal" data-testid="model-no-webgl">
         This browser cannot draw 3D models (no WebGL).
       </v-alert>
-      <StlViewer v-else-if="mesh" :mesh="mesh" @failed="noWebGl = true" />
-      <div v-else class="model-preview__loading">
-        <v-progress-circular indeterminate :aria-label="`Loading ${label}`" />
-        <span v-if="isScad(resource)" class="text-body-small">Rendering with OpenSCAD …</span>
-      </div>
-    </template>
+      <template v-else>
+        <StlViewer v-if="mesh" :mesh="mesh" @failed="noWebGl = true" />
+        <div v-else-if="!problem && !failed" class="model-preview__loading">
+          <v-progress-circular indeterminate :aria-label="`Loading ${label}`" />
+          <span v-if="isScad(resource)" class="text-body-small">Rendering with OpenSCAD …</span>
+        </div>
+        <!-- over the model shown before, when its new version failed -->
+        <div v-if="problem || failed" :class="{ 'model-preview__banner': mesh }">
+          <v-alert
+            v-if="problem?.reason === 'render'"
+            type="warning"
+            variant="tonal"
+            :title="`OpenSCAD could not render ${resource.name}`"
+            data-testid="model-render-error"
+          >
+            <pre class="model-preview__error">{{ problem.message }}</pre>
+          </v-alert>
+          <v-alert v-else-if="problem" type="warning" variant="tonal" data-testid="model-problem">
+            {{
+              problem.reason === 'too-large'
+                ? problem.message
+                : `The model could not be read: ${problem.message}`
+            }}
+          </v-alert>
+          <v-alert v-else type="warning" variant="tonal" data-testid="model-failed">
+            The model could not be loaded.
+          </v-alert>
+        </div>
+      </template>
+    </div>
     <button
       v-else
       type="button"
@@ -221,6 +233,17 @@ onBeforeUnmount(() => {
   background: rgb(var(--v-theme-surface));
   color: rgb(var(--v-theme-on-surface));
   font-size: var(--md-sys-typescale-body-small-size);
+}
+.model-preview__active {
+  position: relative;
+}
+.model-preview__banner {
+  position: absolute;
+  inset: auto var(--app-space-2) var(--app-space-2);
+  max-height: calc(100% - 2 * var(--app-space-2));
+  overflow: auto;
+  background: rgb(var(--v-theme-surface));
+  border-radius: var(--md-sys-shape-corner-extra-small);
 }
 .model-preview__loading {
   display: flex;
