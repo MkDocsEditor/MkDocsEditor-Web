@@ -158,7 +158,11 @@ onBeforeUnmount(() => {
           :aria-label="`Loading the new version of ${label}`"
           data-testid="model-reloading"
         />
-        <div v-else-if="!problem && !failed" class="model-preview__loading">
+        <div
+          v-if="!mesh && !problem && !failed"
+          class="model-preview__loading"
+          data-testid="model-loading"
+        >
           <v-progress-circular indeterminate :aria-label="`Loading ${label}`" />
           <span v-if="isScad(resource)" class="text-body-small">Rendering with OpenSCAD …</span>
         </div>

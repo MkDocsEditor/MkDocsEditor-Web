@@ -115,6 +115,18 @@ describe('ModelPreview', () => {
     wrapper.unmount()
   })
 
+  it('shows the loading box only until the model is there', async () => {
+    const loading = () => document.querySelectorAll('.model-preview__loading')
+    const { wrapper } = await setup(['a', 'b'], ['b'])
+    await open('b')
+    expect(loading()).toHaveLength(1)
+    await open('a')
+    expect(document.querySelectorAll('[data-testid="fake-viewer"]')).toHaveLength(1)
+    // only the one of b, still loading: none under the viewer of a
+    expect(loading()).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('goes back to its still when it scrolls far out of view', async () => {
     const { wrapper } = await setup(['a'])
     await open('a')
