@@ -42,7 +42,28 @@ const outerBox = ref<HTMLElement | null>(null)
 
 // Rendering is cheap, but not free: re-render at most every 150 ms while typing.
 const debounced = useDebounced(() => props.text, 150)
-const html = computed(() => renderMarkdown(debounced.value))
+const html = computed(() => holdImages(renderMarkdown(debounced.value)))
+
+/**
+ * Takes the images of the wiki out of the browser's hands: their `src` moves to
+ * `data-resource-src`, and `loadImages` gives them their content. The browser would ask the web
+ * server for the path of the text, which it cannot answer: for a link the tree does not know
+ * (yet), for example a file that was moved, when the new link arrives before the new tree.
+ * Images from elsewhere (`https:`, `data:`) keep their `src`.
+ */
+function holdImages(rendered: string): string {
+  if (!rendered.includes('<img')) return rendered
+  // the content of a template is inert: nothing loads while it is parsed
+  const template = document.createElement('template')
+  template.innerHTML = rendered
+  for (const img of template.content.querySelectorAll('img[src]')) {
+    const src = img.getAttribute('src') ?? ''
+    if (isExternalUrl(src)) continue
+    img.setAttribute('data-resource-src', src)
+    img.removeAttribute('src')
+  }
+  return template.innerHTML
+}
 
 function resolve(href: string) {
   return props.sectionId ? tree.resolve(props.sectionId, href) : undefined
@@ -74,11 +95,31 @@ function modelHolder(img: HTMLImageElement, src: string): HTMLElement {
 }
 
 /**
+ * How long an image keeps its picture while its link does not resolve. Its file was moved or
+ * renamed: the server rewrote the link, and the new text arrived before the new tree.
+ */
+const KEEP_MS = 3000
+let keepTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
  * Points the images at their resources. Runs again when the tree changes, so that a replaced
  * image shows its new content: the cached URL changes with the resource's modification time.
+ * A new image element (the text changed) shows the picture of the image in its place before (by
+ * alt text and count) until its own is there.
  */
 async function loadImages(): Promise<void> {
+  // the pictures on screen; the new HTML is not there yet (watchers run before rendering)
+  const shown = new Map<string, { src: string; keepUntil?: string }>()
+  for (const img of container.value?.querySelectorAll<HTMLImageElement>('img[data-slot][src]') ??
+    [])
+    shown.set(img.dataset.slot ?? '', {
+      src: img.getAttribute('src') ?? '',
+      keepUntil: img.dataset.keepUntil,
+    })
   await nextTick()
+  clearTimeout(keepTimer)
+  let nextExpiry = Infinity
+  const slotCounts = new Map<string, number>()
   const images =
     container.value?.querySelectorAll<HTMLElement>(
       'img[src], img[data-resource-src], .markdown-preview__model',
@@ -106,16 +147,40 @@ async function loadImages(): Promise<void> {
       })
       continue
     }
-    if (!(element instanceof HTMLImageElement) || item?.type !== 'resource') continue
+    if (!(element instanceof HTMLImageElement) || isExternalUrl(src)) continue
     const img = element
     img.dataset.resourceSrc = src
+    const slotCount = slotCounts.get(img.alt) ?? 0
+    slotCounts.set(img.alt, slotCount + 1)
+    img.dataset.slot = `${img.alt}#${slotCount}`
+    const before = shown.get(img.dataset.slot)
+    if (before && !img.hasAttribute('src')) {
+      img.src = before.src
+      if (before.keepUntil) img.dataset.keepUntil = before.keepUntil
+    }
+    if (item?.type !== 'resource') {
+      if (img.hasAttribute('src')) {
+        img.dataset.keepUntil ??= String(Date.now() + KEEP_MS)
+        const until = Number(img.dataset.keepUntil)
+        if (until > Date.now()) {
+          nextExpiry = Math.min(nextExpiry, until)
+          continue
+        }
+        img.removeAttribute('src')
+      }
+      delete img.dataset.keepUntil
+      delete img.dataset.resourceKey
+      delete img.dataset.resourceId
+      img.classList.add('preview-image-missing')
+      continue
+    }
+    delete img.dataset.keepUntil
     const key = `${item.id} ${item.modtime} ${item.filesize}`
     // a failed image is asked for again: the server may be back
     if (img.dataset.resourceKey === key && !img.classList.contains('preview-image-missing'))
       continue
     img.dataset.resourceKey = key
-    // keep showing the old content until the new one is there
-    if (!img.dataset.resourceId) img.removeAttribute('src')
+    // the old picture stays until the new one is there
     img.dataset.resourceId = item.id
     resourceObjectUrl(item)
       .then((url) => {
@@ -128,6 +193,9 @@ async function loadImages(): Promise<void> {
       })
   }
   modelSlots.value = slots
+  // the pictures kept for links that do not resolve go when their time is up
+  if (nextExpiry < Infinity)
+    keepTimer = setTimeout(() => void loadImages(), Math.max(0, nextExpiry - Date.now()))
 }
 
 function modelResource(id: string): ResourceModel | undefined {
@@ -274,6 +342,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   resizes?.disconnect()
   cancelAnimationFrame(frame)
+  clearTimeout(keepTimer)
 })
 function showAnchor(): void {
   const root = container.value

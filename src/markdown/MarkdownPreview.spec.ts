@@ -1,6 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
 
 import { ApiClient, setApiClient } from '@/api'
 import type { SectionModel } from '@/api'
@@ -24,17 +24,18 @@ async function setup(text: string, tree: () => SectionModel = sampleTree) {
     'GET /resource/r-logo/content/': () =>
       failLogo ? new Response('', { status: 502 }) : new Response(`png ${++downloads}`),
     'GET /resource/r-diagram/content/': () => new Response(SVG),
+    'GET /resource/r-logo-moved/content/': () => new Response('png moved'),
   })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
   let urls = 0
   URL.createObjectURL = vi.fn(() => (++urls === 1 ? 'blob:logo' : `blob:logo-${urls}`))
   URL.revokeObjectURL = vi.fn()
-  const result = await mountWithPlugins(MarkdownPreview, {
-    props: { text, sectionId: 's-kuchen' },
-  })
+  // the props of the preview, which the test may change
+  const props = reactive({ text, sectionId: 's-kuchen' })
+  const result = await mountWithPlugins(MarkdownPreview, { props })
   await useTreeStore().load()
   await flushPromises()
-  return { ...result, ...mock }
+  return { ...result, ...mock, props }
 }
 
 /** The pointer moves onto an element (jsdom has no PointerEvent). */
@@ -88,6 +89,71 @@ describe('MarkdownPreview', () => {
     await useTreeStore().load()
     await vi.waitFor(() => expect(wrapper.find('img').attributes('src')).toBe('blob:logo'))
     expect(wrapper.find('img').classes()).not.toContain('preview-image-missing')
+    wrapper.unmount()
+  })
+
+  it('never lets the browser load an image the tree does not know', async () => {
+    const { wrapper } = await setup('![weg](fehlt.png) ![Web](https://example.org/a.png)')
+    const [missing, web] = wrapper.findAll('img')
+    // the browser would ask the web server for `fehlt.png`
+    await vi.waitFor(() => expect(missing!.classes()).toContain('preview-image-missing'))
+    expect(missing!.attributes('src')).toBeUndefined()
+    expect(missing!.attributes('data-resource-src')).toBe('fehlt.png')
+    expect(web!.attributes('src')).toBe('https://example.org/a.png')
+    wrapper.unmount()
+  })
+
+  it('keeps the picture of a moved image until its new link resolves', async () => {
+    let moved = false
+    const tree = () => {
+      const root = sampleTree()
+      if (moved) {
+        const logo = root.resources.pop()!
+        root.subsections[0]!.resources.push({ ...logo, id: 'r-logo-moved' })
+      }
+      return root
+    }
+    const { wrapper, props } = await setup('![Logo](../../logo.png)', tree)
+    await vi.waitFor(() => expect(wrapper.find('img').attributes('src')).toBe('blob:logo'))
+
+    // the server rewrote the link; the new text comes before the new tree
+    props.text = '![Logo](../logo.png)'
+    await vi.waitFor(() =>
+      expect(wrapper.find('img').attributes('data-resource-src')).toBe('../logo.png'),
+    )
+    await flushPromises()
+    expect(wrapper.find('img').attributes('src')).toBe('blob:logo')
+    expect(wrapper.find('img').classes()).not.toContain('preview-image-missing')
+
+    moved = true
+    await useTreeStore().load()
+    await vi.waitFor(() => expect(wrapper.find('img').attributes('src')).toBe('blob:logo-2'))
+    expect(wrapper.find('img').classes()).not.toContain('preview-image-missing')
+    wrapper.unmount()
+  })
+
+  it('shows an image whose link stops resolving as missing after a while', async () => {
+    const { wrapper, props } = await setup('![Logo](../../logo.png)')
+    await vi.waitFor(() => expect(wrapper.find('img').attributes('src')).toBe('blob:logo'))
+    vi.useFakeTimers()
+    try {
+      props.text = '![Logo](../../logo2.png)'
+      await vi.advanceTimersByTimeAsync(200)
+      expect(wrapper.find('img').attributes('data-resource-src')).toBe('../../logo2.png')
+      expect(wrapper.find('img').attributes('src')).toBe('blob:logo')
+
+      // the text changing elsewhere does not keep it longer
+      await vi.advanceTimersByTimeAsync(2000)
+      props.text = 'Hallo\n\n![Logo](../../logo2.png)'
+      await vi.advanceTimersByTimeAsync(200)
+      expect(wrapper.find('img').attributes('src')).toBe('blob:logo')
+
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(wrapper.find('img').attributes('src')).toBeUndefined()
+      expect(wrapper.find('img').classes()).toContain('preview-image-missing')
+    } finally {
+      vi.useRealTimers()
+    }
     wrapper.unmount()
   })
 
