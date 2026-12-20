@@ -101,25 +101,41 @@ function modelHolder(img: HTMLImageElement, src: string): HTMLElement {
 const KEEP_MS = 3000
 let keepTimer: ReturnType<typeof setTimeout> | undefined
 
+/** An image of the wiki on screen: an image, or the holder of a 3D model in its place. */
+interface ShownImage {
+  alt: string
+  /** Its picture, if it has one: an object URL. */
+  src: string | null
+  keepUntil?: string
+}
+
+/** The images of the wiki on screen, in their order. */
+function shownImages(): ShownImage[] {
+  const elements = container.value?.querySelectorAll<HTMLElement>('[data-resource-src]') ?? []
+  return [...elements].map((element) =>
+    element instanceof HTMLImageElement
+      ? { alt: element.alt, src: element.getAttribute('src'), keepUntil: element.dataset.keepUntil }
+      : { alt: element.dataset.alt ?? '', src: null },
+  )
+}
+
 /**
  * Points the images at their resources. Runs again when the tree changes, so that a replaced
  * image shows its new content: the cached URL changes with the resource's modification time.
- * A new image element (the text changed) shows the picture of the image in its place before (by
- * alt text and count) until its own is there.
+ * When only links changed (the same number of images, with the same alt texts in the same
+ * order), a new image element shows the picture of the image in its place before until its own
+ * is there. Not when images came or went: a half-typed image would show another one's picture.
  */
 async function loadImages(): Promise<void> {
-  // the pictures on screen; the new HTML is not there yet (watchers run before rendering)
-  const shown = new Map<string, { src: string; keepUntil?: string }>()
-  for (const img of container.value?.querySelectorAll<HTMLImageElement>('img[data-slot][src]') ??
-    [])
-    shown.set(img.dataset.slot ?? '', {
-      src: img.getAttribute('src') ?? '',
-      keepUntil: img.dataset.keepUntil,
-    })
+  // the images on screen; the new HTML is not there yet (watchers run before rendering)
+  const before = shownImages()
   await nextTick()
   clearTimeout(keepTimer)
   let nextExpiry = Infinity
-  const slotCounts = new Map<string, number>()
+  const after = shownImages()
+  const carry =
+    before.length === after.length && before.every((image, i) => image.alt === after[i]?.alt)
+  let index = -1
   const images =
     container.value?.querySelectorAll<HTMLElement>(
       'img[src], img[data-resource-src], .markdown-preview__model',
@@ -129,6 +145,8 @@ async function loadImages(): Promise<void> {
   for (const element of images) {
     // the src of the text; the element's own src is an object URL once loaded
     const src = element.dataset.resourceSrc ?? element.getAttribute('src') ?? ''
+    // the place among the images of the wiki, as `shownImages` counts them
+    if (element.dataset.resourceSrc !== undefined) index++
     const item = resolve(src)
     if (item?.type === 'resource' && isModel(item)) {
       const holder = element instanceof HTMLImageElement ? modelHolder(element, src) : element
@@ -150,13 +168,10 @@ async function loadImages(): Promise<void> {
     if (!(element instanceof HTMLImageElement) || isExternalUrl(src)) continue
     const img = element
     img.dataset.resourceSrc = src
-    const slotCount = slotCounts.get(img.alt) ?? 0
-    slotCounts.set(img.alt, slotCount + 1)
-    img.dataset.slot = `${img.alt}#${slotCount}`
-    const before = shown.get(img.dataset.slot)
-    if (before && !img.hasAttribute('src')) {
-      img.src = before.src
-      if (before.keepUntil) img.dataset.keepUntil = before.keepUntil
+    const previous = carry ? before[index] : undefined
+    if (previous?.src && !img.hasAttribute('src')) {
+      img.src = previous.src
+      if (previous.keepUntil) img.dataset.keepUntil = previous.keepUntil
     }
     if (item?.type !== 'resource') {
       if (img.hasAttribute('src')) {

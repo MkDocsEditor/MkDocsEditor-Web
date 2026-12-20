@@ -132,6 +132,28 @@ describe('MarkdownPreview', () => {
     wrapper.unmount()
   })
 
+  it("typing a new image above an existing one never shows another image's picture", async () => {
+    const { wrapper, props } = await setup('![](../../logo.png)')
+    await vi.waitFor(() => expect(wrapper.find('img').attributes('src')).toBe('blob:logo'))
+    const pictures: (string | null)[] = []
+    const observer = new MutationObserver(() =>
+      pictures.push(wrapper.findAll('img')[0]?.element.getAttribute('src') ?? null),
+    )
+    observer.observe(wrapper.element, { subtree: true, childList: true, attributes: true })
+
+    // a half-typed image above it (the editor closed the bracket), also without alt text
+    props.text = '![](pics/ne)\n\n![](../../logo.png)'
+    await vi.waitFor(() => expect(wrapper.findAll('img')).toHaveLength(2))
+    await flushPromises()
+    observer.disconnect()
+    const [typed, logo] = wrapper.findAll('img')
+    expect(typed!.attributes('src')).toBeUndefined()
+    expect(typed!.classes()).toContain('preview-image-missing')
+    expect(logo!.attributes('src')).toBe('blob:logo')
+    expect(pictures).not.toContain('blob:logo')
+    wrapper.unmount()
+  })
+
   it('shows an image whose link stops resolving as missing after a while', async () => {
     const { wrapper, props } = await setup('![Logo](../../logo.png)')
     await vi.waitFor(() => expect(wrapper.find('img').attributes('src')).toBe('blob:logo'))
