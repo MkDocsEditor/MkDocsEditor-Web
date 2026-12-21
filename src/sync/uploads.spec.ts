@@ -7,6 +7,7 @@ import { createFetchMock, json } from '@/test/fetchMock'
 import type { RecordedRequest } from '@/test/fetchMock'
 import { installLocks } from '@/test/locks'
 
+import { deleteQueue, memoryDeleteQueue, setDeleteQueue } from './deletes'
 import { TAB_ID, setUploadQueue, uploadQueue } from './uploadQueue'
 import type { StagedUpload } from './uploadQueue'
 import {
@@ -795,7 +796,8 @@ describe('uploads', () => {
           path: 'Kitchen/photo.jpg',
           mimeType: blob.type,
           documents: [{ id: 'd-1', epoch: 'e', actorId: 'a' }],
-          replace: { replaces: 'f-1', base: 'b'.repeat(64) },
+          // the server answers the replaced file's id at the end (`final-<reservationId>` here)
+          replace: { replaces: 'final-r-1', base: 'b'.repeat(64) },
         })
       ).record
     }
@@ -803,7 +805,7 @@ describe('uploads', () => {
     it('registers a new version with its base and without links, and drops it once there', async () => {
       const { server } = fakeServer()
       const record = await stageReplace()
-      expect(record).toMatchObject({ mode: 'replace', replaces: 'f-1', documents: [] })
+      expect(record).toMatchObject({ mode: 'replace', replaces: 'final-r-1', documents: [] })
       expect(await runUploads()).toBe('finished')
       const item = server.registered[0]![0] as Record<string, unknown>
       expect(item.mode).toBe('replace')
@@ -811,6 +813,31 @@ describe('uploads', () => {
       expect(item.documents).toBeUndefined()
       // how it ended: asked once more after the last chunk
       expect(server.registered).toHaveLength(2)
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+    })
+
+    it('replaces a file that moved meanwhile without a notice: it is the same file', async () => {
+      const { server } = fakeServer({
+        register: (request) => {
+          const body = JSON.parse(String(request.body)) as {
+            items: { reservationId: string; path: string }[]
+          }
+          server.registered.push(body.items)
+          return json({
+            results: body.items.map((item) => ({
+              reservationId: item.reservationId,
+              state: 'registered',
+              path: 'Pantry/photo.jpg',
+              id: 'final-r-1',
+              renamed: true,
+              received: server.received.get(item.reservationId) ?? 0,
+            })),
+          })
+        },
+      })
+      await stageReplace()
+      expect(await runUploads()).toBe('finished')
+      expect(await replaceNotices()).toEqual([])
       expect(await uploadQueue().get('r-1')).toBeUndefined()
     })
 
@@ -857,24 +884,71 @@ describe('uploads', () => {
       expect(await uploadQueue().blob(record.sha256)).toBeDefined()
     })
 
-    it('tells when a new version is there whose earlier copy should go', async () => {
-      fakeServer()
-      await stageFile({
+    const COPY = { id: 'mine', path: 'Kitchen/photo-2.jpg', sha256: 'd'.repeat(64) }
+
+    function stageUseMine() {
+      return stageFile({
         reservationId: 'r-2',
         blob: bytes(10),
         path: 'Kitchen/photo.jpg',
         mimeType: 'image/jpeg',
-        replace: {
-          replaces: 'f-1',
-          base: 'c'.repeat(64),
-          thenDelete: { id: 'mine', path: 'Kitchen/photo-2.jpg', sha256: 'd'.repeat(64) },
-        },
+        replace: { replaces: 'final-r-2', base: 'c'.repeat(64), thenDelete: COPY },
       })
+    }
+
+    it('queues the delete of the earlier copy once the new version is there, once', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      fakeServer()
+      await stageUseMine()
       const told: string[] = []
       const off = onReplaced((r) => told.push(r.thenDelete!.id))
       expect(await runUploads()).toBe('finished')
       off()
       expect(told).toEqual(['mine'])
+      const deletes = await deleteQueue().all()
+      expect(deletes).toHaveLength(1)
+      expect(deletes[0]).toMatchObject({ resourceId: 'mine', sha256: COPY.sha256, backlinks: null })
+      // a start after a crash before the record went does not lose it, nor send it twice for long
+      await cleanUpUploads()
+      expect(await deleteQueue().all()).toHaveLength(1)
+      setDeleteQueue(null)
+    })
+
+    it('queues the delete of the earlier copy also when the file changed again', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      const { server } = fakeServer({
+        register: (request) => {
+          const body = JSON.parse(String(request.body)) as {
+            items: { reservationId: string; path: string }[]
+          }
+          server.registered.push(body.items)
+          return json({
+            results: body.items.map((item) => ({
+              reservationId: item.reservationId,
+              state: 'registered',
+              path: 'Kitchen/photo-3.jpg',
+              id: 'mine-again',
+              received: server.received.get(item.reservationId) ?? 0,
+              keptBoth: KEPT,
+            })),
+          })
+        },
+      })
+      await stageUseMine()
+      expect(await runUploads()).toBe('finished')
+      expect((await replaceNotices())[0]).toMatchObject({ notice: 'kept-both' })
+      expect((await deleteQueue().all()).map((d) => d.resourceId)).toEqual(['mine'])
+      setDeleteQueue(null)
+    })
+
+    it('a start queues the copy delete a closed tab left', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      await stageUseMine()
+      await uploadQueue().patch('r-2', { state: 'done' })
+      await cleanUpUploads()
+      expect((await deleteQueue().all()).map((d) => d.resourceId)).toEqual(['mine'])
+      expect(await uploadQueue().get('r-2')).toBeUndefined()
+      setDeleteQueue(null)
     })
 
     it('closing the notice drops the record and its bytes', async () => {

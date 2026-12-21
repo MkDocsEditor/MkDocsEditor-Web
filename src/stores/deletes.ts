@@ -8,6 +8,7 @@ import { useTreeStore } from '@/stores/tree'
 import {
   deleteAnyway,
   deleteQueue,
+  deleteRunnerFree,
   dropDelete,
   ownDeletes,
   queueDelete,
@@ -63,7 +64,10 @@ export const useDeletesStore = defineStore('deletes', () => {
           await tree.load().catch((error: unknown) => {
             console.warn('mkdocseditor: could not load the tree after a delete', error)
           })
-        if (outcome !== 'finished') retryTimer = setTimeout(() => void run(), RETRY_MS)
+        if (outcome === 'offline' || outcome === 'failed')
+          retryTimer = setTimeout(() => void run(), RETRY_MS)
+        // another tab sends: once it is done, whatever is left goes from here
+        if (outcome === 'busy') void deleteRunnerFree().then(() => run())
       } while (again)
     })().finally(() => (running = null))
     return running

@@ -3,6 +3,7 @@ import { mdiClose } from '@mdi/js'
 
 import type { ResourceModel } from '@/api'
 import ResourceThumb from '@/components/resources/ResourceThumb.vue'
+import { linkedFromLabel, useLinkingPages } from '@/components/references/backlinks'
 import { formatSize } from '@/services/icons'
 import { formatWhen } from '@/services/time'
 import { useTreeStore } from '@/stores/tree'
@@ -18,6 +19,7 @@ import { deviceLabel } from '@/sync/uploads'
  */
 const uploads = useUploadsStore()
 const tree = useTreeStore()
+const { pagesOf } = useLinkingPages()
 
 const nameOf = (path: string) => path.split('/').pop() ?? path
 
@@ -38,6 +40,13 @@ function text(record: StagedUpload): string {
   if (record.notice === 'recreated')
     return `“${mine(record)}” had been deleted while you replaced it. Your version is back.`
   return `${who(record)} changed “${theirs(record)}” while you replaced it, so both versions are kept: yours is “${mine(record)}”.`
+}
+
+/** "The 3 pages", "The page", or "The pages" while unknown. */
+function linkingPages(record: StagedUpload): string {
+  const pages = record.keptBoth ? pagesOf(record.keptBoth.id) : null
+  if (!pages) return 'The pages'
+  return pages.length === 1 ? 'The page' : `The ${pages.length} pages`
 }
 
 /** The file in the tree, for its picture. */
@@ -81,6 +90,13 @@ function resource(id: string | undefined): ResourceModel | undefined {
             {{ formatSize(record.keptBoth.size) }} · {{ who(record) }} ·
             {{ formatWhen(record.keptBoth.modtime) }}
           </div>
+          <div
+            v-if="record.keptBoth && pagesOf(record.keptBoth.id) !== undefined"
+            class="text-medium-emphasis"
+            data-testid="replace-notice-theirs-links"
+          >
+            {{ linkedFromLabel(pagesOf(record.keptBoth.id)) }}
+          </div>
         </div>
         <div data-testid="replace-notice-mine">
           <ResourceThumb
@@ -93,13 +109,20 @@ function resource(id: string | undefined): ResourceModel | undefined {
             {{ formatSize(record.size) }} · you, {{ deviceLabel() }} ·
             {{ formatWhen(new Date(record.createdAt).toISOString()) }}
           </div>
+          <div
+            v-if="record.finalId && pagesOf(record.finalId) !== undefined"
+            class="text-medium-emphasis"
+            data-testid="replace-notice-mine-links"
+          >
+            {{ linkedFromLabel(pagesOf(record.finalId)) }}
+          </div>
         </div>
       </div>
       <v-list density="compact" class="py-0">
         <v-list-item
           v-if="record.keptBoth"
           title="Use mine in the pages"
-          :subtitle="`The pages linking “${theirs(record)}” show your version; “${mine(record)}” goes.`"
+          :subtitle="`${linkingPages(record)} linking “${theirs(record)}” show your version; “${mine(record)}” goes.`"
           data-testid="replace-notice-use-mine"
           @click="uploads.useMine(record.reservationId)"
         />

@@ -77,7 +77,7 @@ const CLOSE_GRACE_MS = 500
  * only while it still has the version the user saw (`docs/offline-resources.md` section 14):
  * that needs its bytes, as this tab loaded them.
  */
-async function removeOffline(item: TreeItem, pages: string[]): Promise<void> {
+async function removeOffline(item: TreeItem, pages: string[] | null): Promise<void> {
   if (item.type !== 'resource') {
     notify.error(
       new Error('Deleting pages and folders needs a connection to the server.'),
@@ -105,6 +105,8 @@ async function removeOffline(item: TreeItem, pages: string[]): Promise<void> {
     resourceId: item.id,
     path: item.path ?? tree.path(item.id),
     sha256,
+    size: item.filesize,
+    modtime: item.modtime,
     backlinks: pages,
   })
   notify.success(`Deleted “${item.name}”: the server hears of it once it can be reached`)
@@ -123,7 +125,9 @@ async function leave(item: TreeItem): Promise<void> {
 async function remove(item: TreeItem | null, force = false): Promise<void> {
   if (!item) return
   if (!force && useUploadsStore().serverUnreachable()) {
-    await removeOffline(item, [...new Set((backlinks.value ?? []).map((l) => l.source.id))])
+    // links that could not be loaded: the pages linking to it at the first look count as seen
+    const pages = backlinks.value && [...new Set(backlinks.value.map((l) => l.source.id))]
+    await removeOffline(item, pages)
     return
   }
   // Leave first: the own editor of the page would count as someone who has it open. Read the

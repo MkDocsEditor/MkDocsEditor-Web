@@ -300,7 +300,7 @@ export function onQueueOutdated(listener: () => void): () => void {
 export function indexedDbUploadQueue(): UploadQueue {
   const { transact, transactAll } = idbDatabase(
     DB_NAME,
-    2,
+    3,
     (database, oldVersion, upgrade) => {
       if (oldVersion < 1) {
         database.createObjectStore('queue', { keyPath: 'reservationId' })
@@ -309,6 +309,9 @@ export function indexedDbUploadQueue(): UploadQueue {
       // version 2: which records use the bytes of a hash, inside a transaction
       const queue = upgrade.objectStore('queue')
       if (!queue.indexNames.contains('sha256')) queue.createIndex('sha256', 'sha256')
+      // version 3: no change of the stores. Records may be replaces now (`mode`, `base`, notices),
+      // which tabs of older versions would register without their base, or drop with their
+      // notice: the upgrade closes their connections, and they ask to be reloaded.
     },
     undefined,
     () => outdatedListeners.forEach((listener) => listener()),

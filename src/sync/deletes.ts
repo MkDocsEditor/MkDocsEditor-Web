@@ -18,18 +18,24 @@ import type { UploadOwner } from './uploadQueue'
 export interface QueuedDelete {
   /** Made here; the key of the record. */
   key: string
-  /** The file as the user saw it; the id follows a move of the file. */
   resourceId: string
   path: string
   /** The version the user saw. */
   sha256: string
-  /** The pages that linked to the file when the user confirmed, by id. */
-  backlinks: string[]
+  /** The size and modification time of that version, for the notice; when known. */
+  size?: number
+  modtime?: string
+  /**
+   * The pages that linked to the file when the user confirmed, by id. Null when they were not
+   * known then: the pages linking to it at the first look count as confirmed.
+   */
+  backlinks: string[] | null
   owner: UploadOwner
   /** `queued` until it went; `conflict` when the file stayed, with `conflict` saying why. */
   state: 'queued' | 'conflict'
   /** `changed`: the file has another version now (`currentSha256`); `linked`: more pages link to it. */
   conflict?: 'changed' | 'linked'
+  /** The version there now; absent when the server did not say and it could not be read. */
   currentSha256?: string
   /** The pages that link to it now and did not then, for the notice. */
   newBacklinks?: { id: string; path: string }[]
@@ -119,7 +125,7 @@ export async function ownDeletes(): Promise<QueuedDelete[]> {
 
 /** Queues the delete of a file, with the version the user saw and the pages linking to it then. */
 export async function queueDelete(
-  file: Pick<QueuedDelete, 'resourceId' | 'path' | 'sha256' | 'backlinks'>,
+  file: Pick<QueuedDelete, 'resourceId' | 'path' | 'sha256' | 'backlinks' | 'size' | 'modtime'>,
 ): Promise<QueuedDelete> {
   const now = Date.now()
   const record: QueuedDelete = {
@@ -134,11 +140,8 @@ export async function queueDelete(
   return record
 }
 
-/** How often a delete follows the file to where it moved, in one go. */
-const MAX_MOVES = 3
-
 /** What became of one delete. */
-type Outcome = 'deleted' | 'gone' | 'conflict' | 'offline'
+export type Outcome = 'deleted' | 'gone' | 'conflict' | 'offline'
 
 /** The pages that link to a file now, by id with their path; null when the server cannot tell. */
 async function backlinksOf(resourceId: string): Promise<Map<string, string> | null> {
@@ -151,105 +154,154 @@ async function backlinksOf(resourceId: string): Promise<Map<string, string> | nu
   }
 }
 
-async function sendOne(record: QueuedDelete, checkLinks: boolean): Promise<Outcome> {
-  let id = record.resourceId
-  for (let moves = 0; moves <= MAX_MOVES; moves++) {
-    try {
-      if (checkLinks) {
-        const now = await backlinksOf(id)
-        const added = now ? [...now].filter(([page]) => !record.backlinks.includes(page)) : []
-        if (added.length > 0) {
-          await deleteQueue().put({
-            ...record,
-            resourceId: id,
-            state: 'conflict',
-            conflict: 'linked',
-            newBacklinks: added.map(([page, path]) => ({ id: page, path })),
-            updatedAt: Date.now(),
-          })
-          return 'conflict'
-        }
-      }
-      await useApi().deleteResource(id, record.sha256)
-      await deleteQueue().remove(record.key)
-      return 'deleted'
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error
-      if (error.isNetworkError) return 'offline'
-      if (error.status === 412) {
-        await deleteQueue().put({
-          ...record,
-          resourceId: id,
-          state: 'conflict',
-          conflict: 'changed',
-          currentSha256: String(error.details.sha256 ?? ''),
-          updatedAt: Date.now(),
-        })
-        return 'conflict'
-      }
-      const moved = error.movedTo
-      if (moved && moved.type === 'resource') {
-        id = moved.id
-        continue
-      }
-      if (error.status === 404) {
-        // gone already: nothing left to delete
-        await deleteQueue().remove(record.key)
-        return 'gone'
-      }
-      throw error
-    }
+/** The sha256 of the version a file has now, read from the server; undefined when it cannot be. */
+async function currentHashOf(resourceId: string): Promise<string | undefined> {
+  try {
+    const bytes = await useApi().getResourceContent(resourceId)
+    const digest = await crypto.subtle.digest('SHA-256', await bytes.arrayBuffer())
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  } catch (error) {
+    console.warn('mkdocseditor: could not read the current version of a file', error)
+    return undefined
   }
-  console.warn('mkdocseditor: a deleted file kept moving, it is tried again later', record.path)
-  return 'offline'
+}
+
+/**
+ * Sends one delete: first the links (more pages than the user confirmed keep the file), then the
+ * delete with the version the user saw (`If-Match`).
+ */
+async function sendOne(record: QueuedDelete): Promise<Outcome> {
+  const id = record.resourceId
+  try {
+    let confirmed = record.backlinks
+    const now = await backlinksOf(id)
+    if (confirmed === null) {
+      // not known when the user confirmed: the pages of now count as confirmed
+      confirmed = now ? [...now.keys()] : []
+      await deleteQueue().put({ ...record, backlinks: confirmed, updatedAt: Date.now() })
+    }
+    const added = now ? [...now].filter(([page]) => !confirmed.includes(page)) : []
+    if (added.length > 0) {
+      await deleteQueue().put({
+        ...record,
+        backlinks: confirmed,
+        state: 'conflict',
+        conflict: 'linked',
+        newBacklinks: added.map(([page, path]) => ({ id: page, path })),
+        updatedAt: Date.now(),
+      })
+      return 'conflict'
+    }
+    await useApi().deleteResource(id, record.sha256)
+    await deleteQueue().remove(record.key)
+    return 'deleted'
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    if (error.isNetworkError) return 'offline'
+    if (error.status === 412) {
+      const told = typeof error.details.sha256 === 'string' ? error.details.sha256 : ''
+      const current = told || (await currentHashOf(id))
+      await deleteQueue().put({
+        ...record,
+        state: 'conflict',
+        conflict: 'changed',
+        currentSha256: current,
+        updatedAt: Date.now(),
+      })
+      return 'conflict'
+    }
+    if (error.status === 404) {
+      // gone already: nothing left to delete
+      await deleteQueue().remove(record.key)
+      return 'gone'
+    }
+    throw error
+  }
 }
 
 /** What a run did: files deleted (to load the tree again), and whether the server was reachable. */
 export interface DeleteRun {
   deleted: number
-  outcome: 'finished' | 'offline' | 'failed'
+  outcome: 'finished' | 'offline' | 'failed' | 'busy'
 }
 
-/** Sends the queued deletes of the current account, oldest first. */
+const RUNNER_LOCK = 'mkdocseditor-delete-runner'
+
+/**
+ * Sends the queued deletes of the current account, oldest first. Runs in one tab at a time
+ * (`navigator.locks`): `busy` when another tab runs it.
+ */
 export async function runDeletes(): Promise<DeleteRun> {
-  let deleted = 0
-  const queued = (await ownDeletes())
-    .filter((r) => r.state === 'queued')
-    .sort((a, b) => a.createdAt - b.createdAt)
-  for (const record of queued) {
-    try {
-      const outcome = await sendOne(record, true)
-      if (outcome === 'offline') return { deleted, outcome: 'offline' }
-      if (outcome === 'deleted' || outcome === 'gone') deleted++
-    } catch (error) {
-      console.warn('mkdocseditor: a delete could not be sent', error)
-      return { deleted, outcome: 'failed' }
+  const run = async (): Promise<DeleteRun> => {
+    let deleted = 0
+    const queued = (await ownDeletes())
+      .filter((r) => r.state === 'queued')
+      .sort((a, b) => a.createdAt - b.createdAt)
+    for (const queuedRecord of queued) {
+      // another tab may have sent or dropped it meanwhile
+      const record = (await ownDeletes()).find((r) => r.key === queuedRecord.key)
+      if (record?.state !== 'queued') continue
+      try {
+        const outcome = await sendOne(record)
+        if (outcome === 'offline') return { deleted, outcome: 'offline' }
+        if (outcome === 'deleted' || outcome === 'gone') deleted++
+      } catch (error) {
+        console.warn('mkdocseditor: a delete could not be sent', error)
+        return { deleted, outcome: 'failed' }
+      }
     }
+    return { deleted, outcome: 'finished' }
   }
-  return { deleted, outcome: 'finished' }
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  if (!locks) return run()
+  const outcome = await locks.request(RUNNER_LOCK, { ifAvailable: true }, async (lock) =>
+    lock ? run() : null,
+  )
+  return outcome ?? { deleted: 0, outcome: 'busy' }
+}
+
+/** Resolves once no tab runs the deletes any more; at once without `navigator.locks`. */
+export async function deleteRunnerFree(): Promise<void> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  if (!locks) return
+  await locks.request(RUNNER_LOCK, async () => undefined)
+}
+
+/** Why "Delete anyway" could not go: the server did not say which version the file has now. */
+export class UnknownVersionError extends Error {
+  constructor(name: string) {
+    super(
+      `The server did not say which version “${name}” has now, and it could not be read. Open the file, then try again.`,
+    )
+  }
 }
 
 /**
- * "Delete anyway" for a delete that stayed: the version there now, with the pages that link to it
- * now. Resolves with the outcome (another conflict when it changed again meanwhile).
+ * "Delete anyway" for a delete that stayed: the version there now, with the pages of the notice
+ * as confirmed. The links are looked at again: pages that link to it since the notice keep it, with
+ * a new notice; so does a version that changed again meanwhile.
  */
 export async function deleteAnyway(key: string): Promise<Outcome> {
   const record = (await ownDeletes()).find((r) => r.key === key)
   if (!record || record.state !== 'conflict') return 'gone'
+  let sha256 = record.sha256
+  if (record.conflict === 'changed') {
+    const current = record.currentSha256 || (await currentHashOf(record.resourceId))
+    if (!current) throw new UnknownVersionError(record.path.split('/').pop() ?? record.path)
+    sha256 = current
+  }
   const next: QueuedDelete = {
     ...record,
     state: 'queued',
-    sha256:
-      record.conflict === 'changed' && record.currentSha256 ? record.currentSha256 : record.sha256,
-    backlinks: [...record.backlinks, ...(record.newBacklinks ?? []).map((p) => p.id)],
+    sha256,
+    backlinks: [...(record.backlinks ?? []), ...(record.newBacklinks ?? []).map((p) => p.id)],
     conflict: undefined,
     currentSha256: undefined,
     newBacklinks: undefined,
     updatedAt: Date.now(),
   }
   await deleteQueue().put(next)
-  // the user saw the version and the pages of the notice: no second look at the links
-  return sendOne(next, false)
+  return sendOne(next)
 }
 
 /** Keeps the file: the delete is given up. */

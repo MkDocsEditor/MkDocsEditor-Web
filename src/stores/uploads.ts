@@ -289,16 +289,8 @@ export const useUploadsStore = defineStore('uploads', () => {
         })
       },
     })
-    // "Use mine in the pages" is there: the copy the earlier replace left goes
-    onReplaced((record) => {
-      const copy = record.thenDelete
-      if (!copy) return
-      void useDeletesStore()
-        .queue({ resourceId: copy.id, path: copy.path, sha256: copy.sha256, backlinks: [] })
-        .catch((error: unknown) => {
-          console.warn('mkdocseditor: could not delete the copy of a replaced file', error)
-        })
-    })
+    // "Use mine in the pages" is there: the delete of the copy the earlier replace left is queued
+    onReplaced(() => void useDeletesStore().run())
     // a newer version of the app in another tab: this one cannot keep files any more
     let toldOutdated = false
     onQueueOutdated(() => {
@@ -611,12 +603,14 @@ export const useUploadsStore = defineStore('uploads', () => {
    */
   async function deleteOwnVersion(reservationId: string): Promise<void> {
     const record = replaceNotices.value.find((r) => r.reservationId === reservationId)
+    // the pages that link to it when it goes count as confirmed: they are the user's own
     if (record?.finalId)
       await useDeletesStore().queue({
         resourceId: record.finalId,
         path: record.finalPath ?? record.path,
         sha256: record.sha256,
-        backlinks: [],
+        size: record.size,
+        backlinks: null,
       })
     await keepBoth(reservationId)
   }

@@ -8,6 +8,7 @@ import type { ReservationDocument, ReservationItem, ReservationResult, ResourceM
 import { getConfig } from '@/config'
 
 import { accountKey } from './account'
+import { queueDelete } from './deletes'
 import { RetiredGoneError, TAB_ID, sameOwner, tabAlive, uploadQueue } from './uploadQueue'
 import type { RecordChange, StagedUpload, UploadOwner } from './uploadQueue'
 
@@ -162,12 +163,34 @@ function update(reservationId: string, change: RecordChange): Promise<StagedUplo
 
 /**
  * Drops records the server finished whose removal was cut short (the tab closed). A finished
- * replace with a notice stays until the user acts on it.
+ * replace with a notice stays until the user acts on it; the copy a finished replace should delete
+ * is queued first (at worst twice: the second delete finds it gone).
  */
 export async function cleanUpUploads(): Promise<void> {
   const queue = uploadQueue()
-  for (const record of await queue.all())
-    if (record.state === 'done' && !record.notice) await queue.remove(record.reservationId)
+  for (const record of await queue.all()) {
+    if (record.state !== 'done') continue
+    if (record.thenDelete && sameOwner(record.owner, currentOwner())) {
+      await queueCopyDelete(record)
+      await queue.patch(record.reservationId, { thenDelete: undefined })
+    }
+    if (!record.notice) await queue.remove(record.reservationId)
+  }
+}
+
+/**
+ * Queues the delete of the copy an earlier replace left (`thenDelete`, "Use mine in the pages"):
+ * only while it still has the version this browser made, with the pages that link to it now.
+ */
+function queueCopyDelete(record: StagedUpload): Promise<unknown> {
+  const copy = record.thenDelete!
+  return queueDelete({
+    resourceId: copy.id,
+    path: copy.path,
+    sha256: copy.sha256,
+    size: record.size,
+    backlinks: null,
+  })
 }
 
 /** The finished replaces of the current account with a notice the user has not closed yet. */
@@ -217,16 +240,18 @@ async function replaceOutcome(
   } catch (error) {
     console.warn('mkdocseditor: could not ask the server how a replace ended', error)
   }
-  const elsewhere = resource?.path !== undefined && resource.path !== record.path
+  // another file than the replaced one (by id: a file that moved meanwhile keeps its id)
+  const another =
+    resource !== null && record.replaces !== undefined && resource.id !== record.replaces
   const notice =
-    keptBoth || (elsewhere && !recreated) ? 'kept-both' : recreated ? 'recreated' : undefined
+    keptBoth || (another && !recreated) ? 'kept-both' : recreated ? 'recreated' : undefined
   return { keptBoth, recreated, notice }
 }
 
 /** Listeners of replaces whose earlier copy goes now ("Use mine in the pages"). */
 const replaceListeners = new Set<(record: StagedUpload) => void>()
 
-/** Hears of a replace that is there, whose `thenDelete` copy should go now. */
+/** Hears of a replace that is there, whose `thenDelete` copy was queued for its delete now. */
 export function onReplaced(listener: (record: StagedUpload) => void): () => void {
   replaceListeners.add(listener)
   return () => replaceListeners.delete(listener)
@@ -249,9 +274,14 @@ async function finish(record: StagedUpload, resource: ResourceModel | null): Pro
   const afterCancel = !marked || marked.state === 'cancelled'
   const done = { ...(marked ?? record), ...final, state: 'done' as const }
   const blob = afterCancel ? undefined : await stagedBlob(record)
-  for (const listener of listeners) listener.done(done, resource, blob, afterCancel)
-  if (!afterCancel && done.mode === 'replace' && !done.notice && done.thenDelete)
+  // the copy of an earlier replace goes, also when this one kept both again: it has the same
+  // bytes. Queued before the record goes, so a closed tab does not lose it.
+  if (!afterCancel && done.mode === 'replace' && done.thenDelete) {
+    await queueCopyDelete(done)
+    await update(record.reservationId, { thenDelete: undefined })
     for (const listener of replaceListeners) listener(done)
+  }
+  for (const listener of listeners) listener.done(done, resource, blob, afterCancel)
   if (afterCancel || !done.notice) await uploadQueue().remove(record.reservationId)
 }
 

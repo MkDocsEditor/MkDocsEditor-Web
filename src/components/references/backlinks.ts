@@ -77,3 +77,36 @@ export function useBreakWarning(
     return item ? breakWarning(backlinks.value, ITEM_LABELS[item.type]) : ''
   })
 }
+
+/**
+ * The paths of the pages that link to files, loaded once per file id on first ask, for notices
+ * that compare versions. `pagesOf` is undefined while loading and null when the server cannot tell.
+ */
+export function useLinkingPages(): { pagesOf(id: string): string[] | null | undefined } {
+  const pages = ref(new Map<string, string[] | null>())
+  const asked = new Set<string>()
+  function pagesOf(id: string): string[] | null | undefined {
+    if (!asked.has(id)) {
+      asked.add(id)
+      externalBacklinks('resource', id)
+        .catch((error: unknown) => {
+          console.warn('mkdocseditor: could not load the pages linking to a file', error)
+          return null
+        })
+        .then((links) => {
+          const paths = links && [...new Set(links.map((l) => l.source.path))]
+          pages.value = new Map(pages.value).set(id, paths)
+        })
+        .catch((error: unknown) => console.warn('mkdocseditor: linking pages', error))
+    }
+    return pages.value.has(id) ? pages.value.get(id) : undefined
+  }
+  return { pagesOf }
+}
+
+/** "Linked from Kitchen/index.md, Garden.md", "No page links to it", or '' while unknown. */
+export function linkedFromLabel(paths: readonly string[] | null | undefined): string {
+  if (!paths) return ''
+  if (paths.length === 0) return 'No page links to it'
+  return `Linked from ${paths.join(', ')}`
+}

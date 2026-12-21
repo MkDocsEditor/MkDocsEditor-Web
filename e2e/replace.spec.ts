@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 
-import { backendRequest, bearerToken, login, menuAction, testName } from './helpers'
+import { backendRequest, bearerToken, createDocument, login, menuAction, testName } from './helpers'
 import { BACKEND_URL, E2E_USER } from './ports'
 
 // small PNGs of different widths: 1, 2 and 3 pixels
@@ -81,6 +81,19 @@ async function openFile(page: Page, id: string, width: number): Promise<void> {
   await page.goto(`/resource/${id}`)
   const image = page.getByTestId('resource-preview').locator('img').first()
   await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(width)
+}
+
+/** A page in the folder `parent` whose text is `text`, as another device would write it. */
+async function pageWith(name: string, parent: string, text: string): Promise<string> {
+  const id = await createDocument(name, { parent })
+  const current = await backendRequest('GET', `/document/${id}/content/`)
+  const revision = current.headers.get('etag')?.replace(/"/g, '')
+  const written = await backendRequest('PUT', `/document/${id}/content/`, {
+    content: text,
+    baseRevision: revision,
+  })
+  expect(written.ok, await written.clone().text()).toBe(true)
+  return id
 }
 
 async function goOffline(page: Page): Promise<void> {
@@ -229,4 +242,78 @@ test('a file replaced offline that someone deleted meanwhile comes back, and can
   await page.getByTestId('replace-notice-delete-again').click()
   await expect.poll(async () => (await folder(name)).resources, { timeout: 30_000 }).toEqual([])
   await expect(page.getByTestId('replace-notice')).toHaveCount(0)
+})
+
+test('"Discard mine" after a replace that kept both deletes only the own copy', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Verwerfen', testInfo)
+  await newFolder(name)
+  await serverFile(`${name}/Beet.png`, PNG_1)
+  const file = (await folder(name)).resources[0]!
+
+  await login(page)
+  await openFile(page, file.id, 1)
+  await goOffline(page)
+  await page.getByTestId('resource-replace').click()
+  await page
+    .getByTestId('replace-file-input')
+    .setInputFiles({ name: 'Beet.png', mimeType: 'image/png', buffer: PNG_2 })
+  await expect(page.getByTestId('resource-pending')).toContainText('New version')
+  await serverFile(`${name}/Beet.png`, PNG_3, PNG_1)
+  await page.context().setOffline(false)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+
+  await expect(page.getByTestId('replace-notice-text')).toContainText('both versions are kept', {
+    timeout: 30_000,
+  })
+  await page.getByTestId('replace-notice-discard').click()
+  await expect
+    .poll(async () => (await folder(name)).resources.map((r) => r.name), { timeout: 30_000 })
+    .toEqual(['Beet.png'])
+  expect(await content(file.id)).toEqual(PNG_3)
+  await expect(page.getByTestId('replace-notice')).toHaveCount(0)
+  await expect(page.getByTestId('delete-notice')).toHaveCount(0)
+})
+
+test('a file deleted offline that a page links to since stays, with a notice naming the page', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Verlinkt', testInfo)
+  const section = await newFolder(name)
+  await serverFile(`${name}/Foto.png`, PNG_1)
+
+  await login(page)
+  await page.goto(`/section/${section.id}`)
+  const main = page.locator('main')
+  // seen in this tab: its version is known
+  await main.getByText('Foto.png', { exact: true }).click()
+  const image = page.getByTestId('resource-preview').locator('img').first()
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1)
+  await page.goBack()
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+  // the dialog opens online: it knows that no page links to the file; the server goes away then
+  const confirm = page.getByTestId('confirm-button')
+  const linksLoaded = page.waitForResponse((r) => r.url().includes('/backlinks'))
+  await menuAction(page, 'Foto.png', 'Delete…', confirm)
+  await linksLoaded
+  await goOffline(page)
+  await confirm.click()
+  await expect(main.getByText('Foto.png', { exact: true })).toHaveCount(0)
+
+  // meanwhile another device writes a page that shows it
+  await pageWith('Album', section.id, '![Foto](Foto.png)\n')
+  await page.context().setOffline(false)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+
+  await expect(page.getByTestId('delete-notice-text')).toContainText('More pages link to', {
+    timeout: 30_000,
+  })
+  await expect(page.getByTestId('delete-notice-text')).toContainText('Album.md')
+  await expect(main.getByText('Foto.png', { exact: true })).toBeVisible()
+  expect((await folder(name)).resources.map((r) => r.name)).toEqual(['Foto.png'])
+
+  await page.getByTestId('delete-notice-keep').click()
+  await expect(page.getByTestId('delete-notice')).toHaveCount(0)
+  expect((await folder(name)).resources.map((r) => r.name)).toEqual(['Foto.png'])
 })
