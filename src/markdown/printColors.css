@@ -1,0 +1,36 @@
+/*
+ * Printed pages are light, whatever theme the client uses on screen. Part of `print.css`, and
+ * loaded by the web app on its own for printing from the browser's menu.
+ *
+ * The code palette is the light one of `plugins/codeColors.ts` (CODE_LIGHT), the rest the light
+ * theme of `plugins/vuetify.ts`. `html` and the doubled class win over the variables a client
+ * sets on screen, also over those of a dark theme.
+ */
+@media print {
+  html .markdown-preview.markdown-preview {
+    --md-primary: #386b01;
+    --md-error: #ba1a1a;
+    --md-mark-background: #fff3a8;
+    --md-on-surface-rgb: 26, 28, 24;
+    --md-border-color-rgb: 0, 0, 0;
+    --md-code-annotation: #776500;
+    --md-code-attribute: #1f5bc8;
+    --md-code-background: #f2f3ea;
+    --md-code-comment: #676b62;
+    --md-code-constant: #7b3ab0;
+    --md-code-deleted: #b3261e;
+    --md-code-function: #00657d;
+    --md-code-heading: #2340a8;
+    --md-code-inserted: #1a7a2d;
+    --md-code-keyword: #2340a8;
+    --md-code-number: #1259c3;
+    --md-code-property: #8a1f96;
+    --md-code-string: #1a7a2d;
+    --md-code-tag: #2340a8;
+    --md-code-text: #1a1c18;
+    --md-code-url: #1a7a2d;
+
+    color: #1a1c18;
+    background: #fff;
+  }
+}

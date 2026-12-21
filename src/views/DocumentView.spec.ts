@@ -22,6 +22,9 @@ vi.mock('@/sync', () => ({
   },
 }))
 
+const printPage = vi.fn(async () => ({ missingImages: [] as string[] }))
+vi.mock('@/services/printPage', () => ({ printPage }))
+
 const { default: DocumentView } = await import('./DocumentView.vue')
 
 async function setup(initialPath?: string) {
@@ -111,6 +114,7 @@ describe('DocumentView', () => {
     expect(mode(second.wrapper)).toBe('strip')
     expect(localStorage.getItem('mkdocseditor.authorHighlight')).toBe('"strip"')
     authorHighlight.value = 'marker'
+    second.wrapper.unmount()
   })
 
   it('shows editor and preview of the session text and follows remote edits', async () => {
@@ -142,6 +146,42 @@ describe('DocumentView', () => {
     expect(wrapper.find('[data-testid="online-users"]').text()).toBe('AM')
     expect(wrapper.find('[data-testid="connection-state"]').attributes('title')).toBe('Saved')
     wrapper.unmount()
+  })
+
+  it('prints the page from the menu, unsynced text and header included', async () => {
+    printPage.mockClear()
+    const { wrapper } = await setup()
+    await wrapper.find('[aria-label="More"]').trigger('click')
+    await flushPromises()
+    ;(document.querySelector('[data-testid="print-document"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(printPage).toHaveBeenCalledTimes(1))
+    const options = (printPage.mock.calls[0] as unknown[])[0] as {
+      text: string
+      title: string
+      pagePath: string
+      header: { title: string; path: string; changed: string }
+    }
+    expect(options.text).toBe('# Apfelkuchen\n\nLecker.')
+    expect(options.title).toBe('Apfelkuchen')
+    expect(options.header.title).toBe('Apfelkuchen')
+    expect(options.header.path).toBe(options.pagePath)
+    expect(options.pagePath).toMatch(/Apfelkuchen\.md$/)
+    wrapper.unmount()
+  })
+
+  it('prints the page with Ctrl+P instead of the browser printing the app', async () => {
+    printPage.mockClear()
+    const { wrapper } = await setup()
+    const event = new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(printPage).toHaveBeenCalledTimes(1))
+    wrapper.unmount()
+
+    // outside the document view, Ctrl+P is the browser's again
+    const after = new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, cancelable: true })
+    window.dispatchEvent(after)
+    expect(after.defaultPrevented).toBe(false)
   })
 
   it('copies what an agent needs to find the page', async () => {

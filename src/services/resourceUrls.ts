@@ -36,6 +36,16 @@ export function resourceObjectUrl(
   return url
 }
 
+/**
+ * The object URL of a resource's content if it is downloaded already (or on its way), without
+ * downloading it.
+ */
+export function cachedResourceObjectUrl(
+  resource: Pick<ResourceModel, 'id' | 'modtime' | 'filesize'>,
+): Promise<string> | undefined {
+  return cache.get(resource.id)?.get(resourceVersion(resource))
+}
+
 /** Forgets cached URLs (on logout). */
 export function clearResourceUrls(id?: string): void {
   const ids = id === undefined ? [...cache.keys()] : [id]

@@ -110,7 +110,33 @@ for (const language of [
   assert.ok(fence.includes(`class="language-${language}"`), `highlights ${language}`)
 }
 
+// printing (print.ts): a page without images, so jsdom needs to load nothing
+const printed = window.document.createElement('div')
+printed.className = 'markdown-preview'
+printed.innerHTML = window.MkDocsRenderer.renderMarkdown(
+  '# Title\n\n??? note "Closed"\n    Inside\n\n[Other](../Other/Page.md#part) [Web](https://example.com)',
+)
+window.document.body.append(printed)
+const result = await window.MkDocsRenderer.prepareForPrint(printed, {
+  resolveImage: async (src) => src,
+  modelStill: async () => null,
+  header: { title: 'Title', path: 'Folder/Page.md', changed: '2026-12-21T10:00:00Z' },
+  wikiUrl: 'https://wiki.example.com',
+})
+// an array of the page's realm
+assert.equal(result.missingImages.length, 0)
+assert.ok(printed.querySelector('details')?.open, 'collapsible admonitions print open')
+assert.equal(
+  printed.querySelector('a.print-wiki-link')?.getAttribute('href'),
+  'https://wiki.example.com/Other/Page/#part',
+)
+assert.equal(printed.querySelector('.print-header h2')?.textContent, 'Title¶', 'title not twice')
+printed.remove()
+
 assert.match(css, /\.markdown-preview/)
+assert.match(css, /@media print/, 'the print stylesheet is in')
+assert.match(css, /url\(data:font\/woff2;base64,/, 'the print fonts are inlined')
+assert.doesNotMatch(css, /url\((?!data:)/, 'the stylesheet loads nothing')
 assert.doesNotMatch(css, /--v-/, 'the stylesheet must not depend on Vuetify')
 assert.doesNotMatch(css, /overflow-y|height:\s*100%/, 'the layout belongs to the clients')
 

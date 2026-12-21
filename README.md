@@ -77,6 +77,9 @@ together, in real time, from a phone or a desktop browser. It talks to the
 - Preview close to MkDocs Material: admonitions, task lists, footnotes, tables, definition
   lists, code highlighting, and images and links relative to the page. Edit, split and preview
   modes.
+- Print / save as PDF (⋮ menu, or Ctrl/Cmd+P on an open page): the rendered page with its
+  images, 3D models as stills, a header with path and last change, and page numbers. The
+  browser's print dialog saves it as PDF. Unsynced edits are included.
 - Front matter as in Material: the `title` names the page in the tree, lists, search and the
   editor; `description`, `icon`, `status` and `tags` show where they fit. `search: exclude`
   leaves the text of a page out of the search. Broken YAML shows a warning in the preview.

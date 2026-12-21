@@ -7,6 +7,7 @@ import {
   mdiOpenInNew,
   mdiImageSearchOutline,
   mdiPaperclip,
+  mdiPrinterOutline,
   mdiQrcode,
   mdiRobotOutline,
   mdiShareVariant,
@@ -14,12 +15,13 @@ import {
   mdiViewSplitVertical,
 } from '@mdi/js'
 import type { EditorView } from '@codemirror/view'
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDisplay } from 'vuetify'
 
 import { useApi } from '@/api'
 import type { QrKey, ResourceModel } from '@/api'
+import { getConfig } from '@/config'
 import ChangesBanner from '@/components/changes/ChangesBanner.vue'
 import HistoryDialog from '@/components/history/HistoryDialog.vue'
 import LinkPickerDialog from '@/components/pickers/LinkPickerDialog.vue'
@@ -45,6 +47,7 @@ import { withQrKeys } from '@/markdown/qrKeys'
 import { pageTitle } from '@/markdown/pageTitle'
 import type { TextReference } from '@/markdown/references'
 import MarkdownPreview from '@/markdown/MarkdownPreview.vue'
+import '@/markdown/printColors.css'
 import { lineRange } from '@/markdown/sourceLines'
 import type { ScrollAnchor } from '@/markdown/sourceLines'
 import { pageForAgent } from '@/services/agentSnippets'
@@ -535,6 +538,64 @@ async function copyForAgent(): Promise<void> {
   else notify.push(text, 'warning')
 }
 
+/** While the print document is made: the images load, which can take a while. */
+const printing = ref(false)
+
+/**
+ * Prints the rendered page, unsynced edits included, from a hidden iframe: the browser's dialog
+ * saves it as PDF or prints it. Also in edit-only mode, where no rendered page is on screen.
+ */
+async function printDocument(): Promise<void> {
+  if (printing.value) return
+  if (!ready.value || !page.value) {
+    notify.push('The page is still loading.')
+    return
+  }
+  printing.value = true
+  try {
+    const { printPage } = await import('@/services/printPage')
+    const path = tree.path(props.id) || `${page.value.name}.md`
+    const folder = parentId.value
+    await printPage({
+      text: text.value,
+      title: title.value,
+      header: {
+        title: title.value,
+        path,
+        changed: page.value.modtime,
+        ...(wikiUrl.value ? { url: wikiUrl.value } : {}),
+      },
+      pagePath: path,
+      wikiUrl: getConfig().wikiUrl || undefined,
+      resolve: (href) => {
+        const item = folder ? tree.resolve(folder, href) : undefined
+        return item?.type === 'resource' ? item : undefined
+      },
+      onMissingImages: (names) =>
+        notify.push(
+          names.length === 1
+            ? `The image "${names[0]}" could not be loaded and prints as a box.`
+            : `${names.length} images could not be loaded and print as boxes.`,
+          'warning',
+        ),
+    })
+  } catch (error) {
+    notify.error(error, 'Printing failed')
+  } finally {
+    printing.value = false
+  }
+}
+
+/** Ctrl/Cmd+P prints the page as the menu does, not the app around it (`docs/pdf.md`). */
+function onKeydown(event: KeyboardEvent): void {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+  if (event.key.toLowerCase() !== 'p') return
+  event.preventDefault()
+  void printDocument()
+}
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+
 /** Shares the page with a link that leads others to where this user is right now. */
 async function share(): Promise<void> {
   const url = joinLink(props.id, auth.user?.id, session.value?.me.value?.instanceId ?? instanceId())
@@ -700,6 +761,13 @@ async function share(): Promise<void> {
               @click="copyForAgent()"
             />
             <v-list-item
+              :prepend-icon="mdiPrinterOutline"
+              title="Print / save as PDF…"
+              :disabled="!ready || printing"
+              data-testid="print-document"
+              @click="printDocument()"
+            />
+            <v-list-item
               v-if="wikiUrl"
               :prepend-icon="mdiOpenInNew"
               title="View in the wiki"
@@ -737,6 +805,12 @@ async function share(): Promise<void> {
       indeterminate
       aria-label="Uploading a file"
       data-testid="upload-progress"
+    />
+    <v-progress-linear
+      v-else-if="printing"
+      indeterminate
+      aria-label="Preparing the print"
+      data-testid="print-progress"
     />
 
     <div
@@ -897,5 +971,33 @@ async function share(): Promise<void> {
 }
 .document-view__editor {
   flex: 1 1 0;
+}
+</style>
+
+<style>
+/* Printing from the browser's menu: only the rendered page, as far as it is shown. Ctrl/Cmd+P
+   and the menu item print a document of their own instead (services/printPage.ts). */
+@media print {
+  .v-app-bar,
+  .v-navigation-drawer,
+  .v-bottom-navigation,
+  .v-snackbar,
+  .document-view__bar,
+  .document-view .v-divider,
+  .document-view .v-progress-linear,
+  .document-view__panes--split .document-view__pane--editor {
+    display: none !important;
+  }
+  .v-main {
+    padding: 0 !important;
+  }
+  .document-view,
+  .document-view__panes,
+  .document-view__pane,
+  .document-view .markdown-preview {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
 }
 </style>

@@ -1,0 +1,317 @@
+/*
+ * The look of a printed page (`docs/pdf.md` of the backend, section 4), shared by the web client
+ * and the Android app like `preview.css`. Everything except the fonts applies under
+ * `@media print` only: the screen keeps the look of `preview.css`. `prepareForPrint` (print.ts)
+ * gets a rendered page ready for it: open `details`, images loaded, wiki links rewritten, the
+ * header block.
+ *
+ * Paper size: no `size` here. With one, Chrome hides the paper size in its print dialog, and
+ * Android's print attributes would fight it. The dialog takes the size of the locale (A4, or
+ * Letter in Letter countries), and the user can change it.
+ */
+@import './printColors.css';
+
+/* Noto Sans and Noto Sans Mono, Latin and Latin-Ext. The renderer bundle for Android inlines
+   them, so the print works offline; on web they load only with the print chunk. The faces load
+   only when printing: `prepareForPrint` loads them, the screen never uses them. */
+@font-face {
+  font-family: 'MkDocs Print Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'MkDocs Print Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('@fontsource/noto-sans/files/noto-sans-latin-ext-400-normal.woff2') format('woff2');
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: 'MkDocs Print Sans';
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  src: url('@fontsource/noto-sans/files/noto-sans-latin-400-italic.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'MkDocs Print Sans';
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  src: url('@fontsource/noto-sans/files/noto-sans-latin-ext-400-italic.woff2') format('woff2');
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: 'MkDocs Print Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url('@fontsource/noto-sans/files/noto-sans-latin-700-normal.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'MkDocs Print Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url('@fontsource/noto-sans/files/noto-sans-latin-ext-700-normal.woff2') format('woff2');
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: 'MkDocs Print Sans';
+  font-style: italic;
+  font-weight: 700;
+  font-display: block;
+  src: url('@fontsource/noto-sans/files/noto-sans-latin-700-italic.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'MkDocs Print Sans';
+  font-style: italic;
+  font-weight: 700;
+  font-display: block;
+  src: url('@fontsource/noto-sans/files/noto-sans-latin-ext-700-italic.woff2') format('woff2');
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: 'MkDocs Print Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('@fontsource/noto-sans-mono/files/noto-sans-mono-latin-400-normal.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'MkDocs Print Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('@fontsource/noto-sans-mono/files/noto-sans-mono-latin-ext-400-normal.woff2')
+    format('woff2');
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+@font-face {
+  font-family: 'MkDocs Print Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url('@fontsource/noto-sans-mono/files/noto-sans-mono-latin-700-normal.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'MkDocs Print Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url('@fontsource/noto-sans-mono/files/noto-sans-mono-latin-ext-700-normal.woff2')
+    format('woff2');
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
+@media print {
+  @page {
+    margin: 18mm 16mm 20mm;
+
+    @bottom-right {
+      content: counter(page) ' / ' counter(pages);
+      font-family: 'MkDocs Print Sans', sans-serif;
+      font-size: 9pt;
+      color: #5f6368;
+    }
+    /* `@bottom-left` with the page title: `prepareForPrint` adds it, CSS cannot know the title */
+    /* Chrome's "Headers and footers" leave out their date, title and address where the page
+       has margin boxes: an empty one keeps the top free (checked with Chrome 156) */
+    @top-center {
+      content: '';
+    }
+  }
+
+  html .markdown-preview.markdown-preview {
+    /* the page decides how it is laid out on paper, not the client's scroll container */
+    height: auto;
+    overflow: visible;
+    padding: 0;
+    font-family:
+      'MkDocs Print Sans', 'Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif;
+    font-size: 11pt;
+    line-height: 1.5;
+    /* code blocks, admonitions and table headers keep their backgrounds without the dialog's
+       "Background graphics" */
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .markdown-preview code,
+  .markdown-preview .linenos {
+    font-family: 'MkDocs Print Mono', 'Noto Color Emoji', monospace;
+  }
+
+  /* Breaks: never inside a picture, a code block, a table row, an admonition or a task; a
+     heading stays with what follows. Whole tables may break: one that does not fit would leave
+     most of a page empty. Code blocks longer than a page still break, better than clipped. */
+  .markdown-preview img,
+  .markdown-preview figure,
+  .markdown-preview pre,
+  .markdown-preview tr,
+  .markdown-preview .admonition,
+  .markdown-preview .task-list-item,
+  .markdown-preview .print-image-missing {
+    break-inside: avoid;
+  }
+  .markdown-preview h1,
+  .markdown-preview h2,
+  .markdown-preview h3,
+  .markdown-preview h4,
+  .markdown-preview .highlight .filename {
+    break-after: avoid;
+  }
+  .markdown-preview thead {
+    display: table-header-group;
+  }
+  /* `display: block` scrolls a wide table on screen; on paper it is a table again, which keeps
+     the header row on every page */
+  .markdown-preview table {
+    display: table;
+    overflow: visible;
+    max-width: 100%;
+  }
+
+  /* Code wraps instead of running off the page. Wrapped lines put the line numbers out of
+     step, so they go. */
+  .markdown-preview pre,
+  .markdown-preview pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow: visible;
+  }
+  .markdown-preview pre.linenums {
+    display: block;
+  }
+  .markdown-preview .linenos {
+    display: none;
+  }
+
+  /* a tall picture would take a page of its own; `contain` keeps the proportions of one with
+     a width of the text (`{ width="300" }`) */
+  .markdown-preview img {
+    max-width: 100%;
+    max-height: 120mm;
+    object-fit: contain;
+  }
+  .markdown-preview .admonition {
+    box-shadow: none;
+    border: 1px solid rgba(var(--md-on-surface-rgb), 0.12);
+    border-left: 4px solid var(--admonition-color);
+  }
+
+  /* links: the address of a web link after its text, unless the text is the address; links to
+     other wiki pages are rewritten (`prepareForPrint`) and only clickable */
+  .markdown-preview a {
+    text-decoration: none;
+  }
+  /* a wiki link without a published address: only its text is left */
+  .markdown-preview a:not([href]) {
+    color: inherit;
+  }
+  .markdown-preview a[href^='http']:not(.print-wiki-link, .print-url-shown, .headerlink)::after {
+    content: ' (' attr(href) ')';
+    font-size: 0.85em;
+    color: rgba(var(--md-on-surface-rgb), 0.7);
+    overflow-wrap: anywhere;
+  }
+  .markdown-preview .headerlink,
+  .markdown-preview .footnote-backref {
+    display: none;
+  }
+
+  /* 3D models: the still, with the file name below it */
+  .markdown-preview .print-model {
+    display: block;
+    margin: 0 0 1em;
+    text-align: center;
+  }
+  .markdown-preview .print-model img {
+    display: block;
+    margin: 0 auto;
+    max-height: 80mm;
+  }
+  .markdown-preview .print-model figcaption {
+    font-size: 0.85em;
+    color: rgba(var(--md-on-surface-rgb), 0.7);
+  }
+
+  /* an image that could not be loaded: a box with its name in its place */
+  .markdown-preview .print-image-missing {
+    display: inline-block;
+    box-sizing: border-box;
+    max-width: 100%;
+    margin: 0.2em 0;
+    padding: 0.6em 0.9em;
+    border: 1.5px dashed rgba(var(--md-on-surface-rgb), 0.45);
+    border-radius: 4px;
+    font-size: 0.85em;
+    color: rgba(var(--md-on-surface-rgb), 0.75);
+  }
+  .markdown-preview .print-image-missing__name {
+    display: block;
+    font-weight: 700;
+    color: rgb(var(--md-on-surface-rgb));
+    overflow-wrap: anywhere;
+  }
+
+  /* the header block: title, then path, last change and published address in small print */
+  .markdown-preview .print-header {
+    margin: 0 0 1.4em;
+    padding-bottom: 0.6em;
+    border-bottom: 1px solid rgba(var(--md-on-surface-rgb), 0.2);
+  }
+  .markdown-preview .print-header__title {
+    margin: 0 0 0.3em;
+    font-size: 1.8em;
+    font-weight: 400;
+  }
+  .markdown-preview .print-header__meta {
+    margin: 0;
+    font-size: 0.8em;
+    color: rgba(var(--md-on-surface-rgb), 0.7);
+    overflow-wrap: anywhere;
+  }
+  .markdown-preview .print-header__meta > span + span::before {
+    content: ' · ';
+  }
+}
