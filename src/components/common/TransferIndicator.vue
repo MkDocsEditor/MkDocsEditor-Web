@@ -4,7 +4,9 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import DeleteNotices from '@/components/resources/DeleteNotices.vue'
 import ReplaceNotices from '@/components/resources/ReplaceNotices.vue'
 import UploadNotices from '@/components/resources/UploadNotices.vue'
+import LocalPageNotices from '@/components/tree/LocalPageNotices.vue'
 import { useDeletesStore } from '@/stores/deletes'
+import { useLocalPagesStore } from '@/stores/localPages'
 import { TAKES_LONG_MS } from '@/composables/useTakesLong'
 import { useUploadsStore } from '@/stores/uploads'
 import { formatSize } from '@/services/icons'
@@ -19,9 +21,18 @@ const SENT_SLOW_AFTER_MS = 1500
 const transfers = useTransfersStore()
 const uploads = useUploadsStore()
 const deletes = useDeletesStore()
-/** Notices of files: refused uploads, replaces that kept both, deletes that did not happen. */
+const localPages = useLocalPagesStore()
+/**
+ * Notices of files, pages and folders: refused uploads, replaces that kept both, deletes that did
+ * not happen, new pages and folders the server refused or gave another name.
+ */
 const noticeCount = computed(
-  () => uploads.notices.length + uploads.replaceNotices.length + deletes.notices.length,
+  () =>
+    uploads.notices.length +
+    uploads.replaceNotices.length +
+    deletes.notices.length +
+    localPages.notices.length +
+    localPages.keptBoth.length,
 )
 const now = ref(Date.now())
 const ticker = setInterval(() => (now.value = Date.now()), 500)
@@ -53,6 +64,7 @@ function slow(t: Transfer): boolean {
     <UploadNotices />
     <ReplaceNotices />
     <DeleteNotices />
+    <LocalPageNotices />
     <v-card v-for="t in shown" :key="t.id" class="mb-2" elevation="3" data-testid="transfer">
       <v-card-text class="py-4">
         <div class="d-flex ga-2 text-body-medium">

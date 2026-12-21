@@ -4,6 +4,7 @@ import { computed } from 'vue'
 
 import type { SectionModel, TreeItem } from '@/api'
 import PendingIcon from '@/components/resources/PendingIcon.vue'
+import LocalItemIcon from '@/components/tree/LocalItemIcon.vue'
 import { colorFor, iconFor } from '@/services/icons'
 import { statusIcon, statusLabel } from '@/services/materialIcons'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
@@ -123,7 +124,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
       :title="sub.name"
       class="nav-tree__row"
       :class="{ 'nav-tree__drop': dropTarget === sub.id }"
-      draggable="true"
+      :draggable="!sub.local"
       :data-item-id="sub.id"
       data-testid="tree-section"
       @click="emit('navigate')"
@@ -136,6 +137,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
       @pointerenter="onPointerEnter($event, sub, sub.name)"
     >
       <template #append>
+        <LocalItemIcon :item="sub" size="x-small" class="me-1" />
         <FeedAudienceMark :item="sub" />
         <ItemActionsMenu :item="sub" size="x-small" class="nav-tree__actions" />
       </template>
@@ -169,7 +171,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
     density="compact"
     :title="name"
     class="nav-tree__row"
-    draggable="true"
+    :draggable="!doc.local"
     :data-item-id="doc.id"
     data-testid="tree-document"
     @click="emit('navigate')"
@@ -188,6 +190,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
         class="nav-tree__status"
         data-testid="tree-document-status"
       />
+      <LocalItemIcon :item="doc" size="x-small" class="me-1" />
       <FeedAudienceMark :item="doc" />
       <ItemActionsMenu :item="doc" size="x-small" class="nav-tree__actions" />
     </template>

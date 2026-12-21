@@ -100,6 +100,8 @@ const router = useRouter()
 const { mobile } = useDisplay()
 
 const page = computed(() => tree.document(props.id))
+/** A page of this browser the server does not have yet: no versions, links or authors there. */
+const local = computed(() => page.value?.local !== undefined)
 const ancestors = computed(() => tree.ancestors(props.id))
 const parent = computed(() => tree.parentOf(props.id))
 const parentId = computed(() => parent.value?.id)
@@ -806,13 +808,14 @@ async function share(): Promise<void> {
           </template>
           <v-list>
             <v-list-item
+              v-if="!local"
               :prepend-icon="mdiHistory"
               title="Versions"
               data-testid="open-history"
               @click="historyOpen = true"
             />
             <v-list-item
-              v-if="qr.available"
+              v-if="qr.available && !local"
               :prepend-icon="mdiQrcode"
               title="QR codes"
               data-testid="open-qr"
@@ -910,7 +913,7 @@ async function share(): Promise<void> {
           :line-numbers="!mobile && lineNumbers"
           :format-override="shortcutOverride"
           :shown="mode !== 'preview'"
-          :load-blame="mobile ? undefined : loadBlame"
+          :load-blame="mobile || local ? undefined : loadBlame"
           @change="(t: string) => (text = t)"
           @local-edit="follow.stop()"
           @reveal-places="(places: RevealPlaces) => (revealPlaces = places)"
@@ -974,8 +977,10 @@ async function share(): Promise<void> {
               Insert from anywhere in the wiki
             </v-btn>
           </div>
-          <v-list-subheader class="px-4">Linked from</v-list-subheader>
-          <BacklinksList :id="id" type="document" :reload-key="tree.root" />
+          <template v-if="!local">
+            <v-list-subheader class="px-4">Linked from</v-list-subheader>
+            <BacklinksList :id="id" type="document" :reload-key="tree.root" />
+          </template>
         </template>
       </ResourcesPanel>
     </v-navigation-drawer>

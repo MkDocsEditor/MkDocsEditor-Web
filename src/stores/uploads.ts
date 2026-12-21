@@ -45,6 +45,7 @@ import {
   stagedBlob,
   useMineInPages,
 } from '@/sync/uploads'
+import { isPlaceholderEpoch } from '@/sync/pageQueue'
 
 /** After a failed run, the next one starts this much later (and on `online`). */
 const RETRY_MS = 60_000
@@ -463,7 +464,8 @@ export const useUploadsStore = defineStore('uploads', () => {
         ? [
             {
               id: link.documentId,
-              epoch: link.epoch,
+              // a page of this browser the server does not have yet is named by its id alone
+              ...(isPlaceholderEpoch(link.epoch) ? {} : { epoch: link.epoch }),
               actorId: link.actorId,
               path: link.path,
               ...(sameFolder ? { destination: encodeSegment(name) } : {}),

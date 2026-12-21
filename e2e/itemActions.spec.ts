@@ -24,7 +24,7 @@ test('the open folder and the open page have their own actions', async ({ page }
   const { folder, page: doc } = await folderWithPage(base)
   await login(page)
 
-  // the folder renames itself from its header, and the view follows the new id
+  // the folder renames itself from its header, and the view stays on it
   await page.goto(`/section/${folder.id}`)
   await expect(page.getByTestId('section-title')).toHaveText(base)
   await page
@@ -38,7 +38,7 @@ test('the open folder and the open page have their own actions', async ({ page }
   await dialog.getByTestId('move-apply').click()
   await expect(dialog).toBeHidden()
   await expect(page.getByTestId('section-title')).toHaveText(`${base} neu`)
-  await expect(page).not.toHaveURL(new RegExp(`/section/${folder.id}$`))
+  await expect(page).toHaveURL(new RegExp(`/section/${folder.id}$`))
   const folderUrl = page.url()
 
   // the page deletes itself from its menu and leaves for its folder

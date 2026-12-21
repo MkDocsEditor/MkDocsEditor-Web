@@ -3,6 +3,7 @@ import { storeToRefs } from 'pinia'
 import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
+import { ApiError } from '@/api'
 import type { ResourceModel } from '@/api'
 
 import NameDialog from '@/components/common/NameDialog.vue'
@@ -10,6 +11,7 @@ import { openWhileSet } from '@/services/dialogTarget'
 import { stripMarkdownExtension } from '@/services/names'
 import { markCreated } from '@/services/newDocument'
 import { useItemActionsStore } from '@/stores/itemActions'
+import { useLocalPagesStore } from '@/stores/localPages'
 import type { Creating } from '@/stores/itemActions'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
@@ -22,6 +24,7 @@ const actions = useItemActionsStore()
 const tree = useTreeStore()
 const notify = useNotifyStore()
 const router = useRouter()
+const localPages = useLocalPagesStore()
 
 const { creating } = storeToRefs(actions)
 const open = openWhileSet(creating)
@@ -31,16 +34,29 @@ watch(creating, (value) => {
   if (value) kind.value = value.kind
 })
 
+/**
+ * Pages and folders are created in this browser first, online too, and show at once; the server
+ * gets them right after (`docs/offline-resources.md` section 7).
+ */
 async function create(name: string): Promise<void> {
   const target = actions.creating
   if (!target) return
+  const parent = tree.section(target.parent.id) ?? target.parent
+  const fileName = target.kind === 'section' ? name : stripMarkdownExtension(name)
+  const taken =
+    target.kind === 'section'
+      ? parent.subsections.some((s) => s.name === fileName)
+      : parent.documents.some((d) => d.name === fileName)
+  // the dialog says so, as for a name the server refuses
+  if (taken) throw new ApiError('This name already exists.', 409)
+  const parentPath = tree.path(parent.id)
   if (target.kind === 'section') {
-    await tree.createSection(target.parent.id, name)
-    notify.success(`Created folder “${name}”`)
+    await localPages.createFolder(parentPath, fileName)
+    notify.success(`Created folder “${fileName}”`)
   } else {
-    const doc = await tree.createDocument(target.parent.id, stripMarkdownExtension(name))
-    markCreated(doc.id)
-    await router.push({ name: 'document', params: { id: doc.id } })
+    const id = await localPages.createPage(parentPath, fileName)
+    markCreated(id)
+    await router.push({ name: 'document', params: { id } })
   }
 }
 

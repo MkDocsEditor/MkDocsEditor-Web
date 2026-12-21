@@ -29,6 +29,8 @@ export function connectionBadge(status: SessionStatus | undefined): ConnectionBa
         color: 'warning',
         text: status.unsynced ? 'Offline – changes stay here' : 'Offline',
       }
+    case 'local':
+      return { icon: mdiCloudOffOutline, color: 'warning', text: 'Not on the server yet' }
     case 'snapshot':
       return { icon: mdiLockOutline, color: 'default', text: 'Read only' }
     case 'closed':

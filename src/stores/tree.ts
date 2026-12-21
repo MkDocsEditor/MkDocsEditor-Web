@@ -15,9 +15,10 @@ import {
   linkedPath,
   resolveRelative,
   searchTree,
+  withLocalItems,
   withPendingResources,
 } from '@/services/treeIndex'
-import type { SearchHit, TreeIndex } from '@/services/treeIndex'
+import type { LocalTreeItem, SearchHit, TreeIndex } from '@/services/treeIndex'
 
 /**
  * The section/document/resource tree of the wiki: the server's, with the files of this browser
@@ -37,15 +38,24 @@ export const useTreeStore = defineStore('tree', () => {
   const pendingResources = shallowRef<readonly ResourceModel[]>([])
   /** Files deleted in this browser that the server has not heard of yet: left out. */
   const hiddenResources = shallowRef<readonly { id: string; path: string }[]>([])
+  /** Pages and folders of this browser that are not on the server yet, with their path. */
+  const localItems = shallowRef<readonly LocalTreeItem[]>([])
   const root = computed<SectionModel | null>({
+    // local folders first: files of this browser may be in them
     get: () =>
-      withPendingResources(serverRoot.value, pendingResources.value, hiddenResources.value),
+      withPendingResources(
+        withLocalItems(serverRoot.value, localItems.value),
+        pendingResources.value,
+        hiddenResources.value,
+      ),
     set: (value) => (serverRoot.value = value),
   })
   const loading = ref(false)
   const error = ref<unknown>(null)
   /** When the tree was last loaded, as milliseconds; null until it was. */
   const lastSync = ref<number | null>(null)
+  /** When the request started whose tree this is: it has what the server created before. */
+  const loadedFrom = ref<number | null>(null)
   const index = computed<TreeIndex>(() =>
     root.value ? indexTree(root.value) : { items: new Map(), parents: new Map() },
   )
@@ -70,10 +80,12 @@ export const useTreeStore = defineStore('tree', () => {
       const current = generation
       const copy = wikiCopy()
       loading.value = true
+      const startedAt = Date.now()
       try {
         const loaded = await useApi().getTree()
         if (current !== generation) return
         serverRoot.value = loaded
+        loadedFrom.value = startedAt
         error.value = null
         lastSync.value = Date.now()
         void copy.putTree({ root: loaded, syncedAt: lastSync.value })
@@ -223,6 +235,17 @@ export const useTreeStore = defineStore('tree', () => {
 
   const api = () => useApi()
 
+  /** What `localItems` holds: the same items again leave the tree as it is. */
+  let localKey = '[]'
+
+  /** The pages and folders of this browser that the server does not have yet. */
+  function setLocal(items: readonly LocalTreeItem[]): void {
+    const key = JSON.stringify(items)
+    if (key === localKey) return
+    localKey = key
+    localItems.value = items
+  }
+
   /** What `hiddenResources` holds: the same files again leave the tree as it is. */
   let hiddenKey = '[]'
 
@@ -251,6 +274,7 @@ export const useTreeStore = defineStore('tree', () => {
     loading.value = false
     serverRoot.value = null
     lastSync.value = null
+    loadedFrom.value = null
     error.value = null
   }
 
@@ -260,6 +284,7 @@ export const useTreeStore = defineStore('tree', () => {
     loading,
     error,
     lastSync,
+    loadedFrom,
     load,
     ensureLoaded,
     get,
@@ -278,12 +303,9 @@ export const useTreeStore = defineStore('tree', () => {
     reset,
     setPending,
     setHidden,
-    createSection: (parentId: string, name: string) =>
-      mutate(() => api().createSection(parentId, name)),
+    setLocal,
     renameSection: (id: string, name: string) => mutate(() => api().renameSection(id, name)),
     deleteSection: (id: string, force = false) => mutate(() => api().deleteSection(id, force)),
-    createDocument: (parentId: string, name: string) =>
-      mutate(() => api().createDocument(parentId, name)),
     renameDocument: (id: string, name: string) => mutate(() => api().renameDocument(id, name)),
     deleteDocument: (id: string, force = false) => mutate(() => api().deleteDocument(id, force)),
     renameResource: (id: string, name: string) => mutate(() => api().renameResource(id, name)),

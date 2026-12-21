@@ -58,7 +58,10 @@ watch(
   { immediate: true },
 )
 
-/** A folder cannot move into itself or a folder inside it. */
+/**
+ * A folder cannot move into itself or a folder inside it. Nothing moves into a folder of this
+ * browser the server does not have yet.
+ */
 const blocked = computed(() => {
   const ids: string[] = []
   const walk = (section: SectionModel) => {
@@ -66,6 +69,11 @@ const blocked = computed(() => {
     section.subsections.forEach(walk)
   }
   if (item.value?.type === 'section') walk(item.value)
+  const local = (section: SectionModel) => {
+    if (section.local) ids.push(section.id)
+    section.subsections.forEach(local)
+  }
+  if (tree.root) local(tree.root)
   return ids
 })
 

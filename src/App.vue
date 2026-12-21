@@ -44,9 +44,11 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { signOut, unsyncedAtSignOut } from '@/stores/signOut'
 import { roleLabel } from '@/services/accountRules'
 import { followMovedRoute } from '@/composables/useMovedRedirect'
+import { preloadAutomerge } from '@/sync/automerge'
 import { useAuthStore } from '@/stores/auth'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useDeletesStore } from '@/stores/deletes'
+import { useLocalPagesStore } from '@/stores/localPages'
 import { useLiveStore } from '@/stores/live'
 import { usePagesStore } from '@/stores/pages'
 import { usePinsStore } from '@/stores/pins'
@@ -168,11 +170,51 @@ watch(
     if (show) uploads.start()
     // files deleted while the server could not be reached go once it can
     if (show) useDeletesStore().start()
+    // pages and folders created in this browser are registered once the server can be reached
+    if (show) useLocalPagesStore().start()
     else live.stop()
   },
   { immediate: true },
 )
 onBeforeUnmount(() => live.stop())
+
+/**
+ * The page view and Automerge load in parts of their own on the first open page. A page can be
+ * created without a connection, when neither could be loaded any more: they come in the
+ * background once the wiki is there.
+ */
+const PRELOAD_AFTER_MS = 1_000
+/** How long the browser may take to find an idle moment for it. */
+const PRELOAD_IDLE_MS = 10_000
+let preloadTimer: ReturnType<typeof setTimeout> | undefined
+
+function preloadEditor(): void {
+  // only fetched: Automerge starts with the first page
+  Promise.all([preloadAutomerge(), import('@/views/DocumentView.vue')]).catch((error: unknown) =>
+    console.warn('mkdocseditor: could not load the editor for offline use', error),
+  )
+}
+
+/** The user asked the browser to save data: the editor loads with the first page then. */
+function savesData(): boolean {
+  return (navigator as { connection?: { saveData?: boolean } }).connection?.saveData === true
+}
+
+watch(
+  () => showWiki.value && tree.root !== null,
+  (ready) => {
+    clearTimeout(preloadTimer)
+    if (!ready || savesData()) return
+    preloadTimer = setTimeout(() => {
+      // Safari has no idle callbacks
+      if (typeof requestIdleCallback === 'function')
+        requestIdleCallback(preloadEditor, { timeout: PRELOAD_IDLE_MS })
+      else preloadEditor()
+    }, PRELOAD_AFTER_MS)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => clearTimeout(preloadTimer))
 
 /** Access requests that wait for this admin: a badge, and a message when there are more. */
 const pendingRequests = computed(() => (auth.isAdmin ? live.pendingAccessRequests : 0))
