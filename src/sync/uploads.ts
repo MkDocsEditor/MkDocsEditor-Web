@@ -4,7 +4,7 @@
  * `POST /reservations/` (the gate, before every connect of a document) and sent in chunks.
  */
 import { ApiError, useApi } from '@/api'
-import type { ReservationDocument, ReservationResult, ResourceModel } from '@/api'
+import type { ReservationDocument, ReservationItem, ReservationResult, ResourceModel } from '@/api'
 import { getConfig } from '@/config'
 
 import { accountKey } from './account'
@@ -92,6 +92,8 @@ export interface StageOptions {
   path: string
   mimeType: string
   documents?: ReservationDocument[]
+  /** A new version of the file `replaces` (its id) at `path`, of the version `base`. */
+  replace?: { replaces: string; base: string; thenDelete?: StagedUpload['thenDelete'] }
   /**
    * Whether the bytes may stay in memory when the browser refuses to store them. Offline that
    * is no choice: the file could be lost before it is ever sent, so it is refused instead.
@@ -125,8 +127,15 @@ export async function stageFile(
     sha256,
     size: options.blob.size,
     mimeType: options.mimeType,
-    mode: 'create',
-    documents: options.documents ?? [],
+    mode: options.replace ? 'replace' : 'create',
+    ...(options.replace
+      ? {
+          base: { sha256: options.replace.base },
+          replaces: options.replace.replaces,
+          ...(options.replace.thenDelete ? { thenDelete: options.replace.thenDelete } : {}),
+        }
+      : {}),
+    documents: options.replace ? [] : (options.documents ?? []),
     owner: currentOwner(),
     state: 'staged',
     createdAt: now,
@@ -151,20 +160,89 @@ function update(reservationId: string, change: RecordChange): Promise<StagedUplo
   return uploadQueue().patch(reservationId, change)
 }
 
-/** Drops records the server finished whose removal was cut short (the tab closed). */
+/**
+ * Drops records the server finished whose removal was cut short (the tab closed). A finished
+ * replace with a notice stays until the user acts on it.
+ */
 export async function cleanUpUploads(): Promise<void> {
   const queue = uploadQueue()
   for (const record of await queue.all())
-    if (record.state === 'done') await queue.remove(record.reservationId)
+    if (record.state === 'done' && !record.notice) await queue.remove(record.reservationId)
 }
 
-/** The server has the file: the record and its bytes go, after the stores took them. */
+/** The finished replaces of the current account with a notice the user has not closed yet. */
+export async function replaceNotices(): Promise<StagedUpload[]> {
+  const owner = currentOwner()
+  return (await uploadQueue().all()).filter(
+    (r) => sameOwner(r.owner, owner) && r.state === 'done' && r.notice !== undefined,
+  )
+}
+
+/** The item of a record for `POST /reservations/`. */
+function itemOf(r: StagedUpload): ReservationItem {
+  return {
+    reservationId: r.reservationId,
+    type: r.type,
+    path: r.path,
+    sha256: r.sha256,
+    size: r.size,
+    mimeType: r.mimeType,
+    mode: r.mode,
+    ...(r.mode === 'replace' && r.base ? { base: r.base } : {}),
+    ...(r.mode === 'create' && r.documents.length > 0 ? { documents: r.documents } : {}),
+  }
+}
+
+/**
+ * What became of a finished replace: the server answers a repeated registration with
+ * `keptBoth` or `recreated` when the check at the last chunk found another version or no file.
+ * Without an answer, a path other than the replaced one still tells that both were kept.
+ */
+async function replaceOutcome(
+  record: StagedUpload,
+  resource: ResourceModel | null,
+): Promise<Pick<StagedUpload, 'keptBoth' | 'recreated' | 'notice'>> {
+  let keptBoth = record.keptBoth
+  let recreated = record.recreated
+  try {
+    const [result] = await useApi().registerReservations(
+      [itemOf(record)],
+      deviceLabel(),
+      AbortSignal.timeout(REGISTER_TIMEOUT_MS),
+    )
+    if (result?.reservationId === record.reservationId && result.state === 'done') {
+      keptBoth = result.keptBoth ?? keptBoth
+      recreated = result.recreated ?? recreated
+    }
+  } catch (error) {
+    console.warn('mkdocseditor: could not ask the server how a replace ended', error)
+  }
+  const elsewhere = resource?.path !== undefined && resource.path !== record.path
+  const notice =
+    keptBoth || (elsewhere && !recreated) ? 'kept-both' : recreated ? 'recreated' : undefined
+  return { keptBoth, recreated, notice }
+}
+
+/** Listeners of replaces whose earlier copy goes now ("Use mine in the pages"). */
+const replaceListeners = new Set<(record: StagedUpload) => void>()
+
+/** Hears of a replace that is there, whose `thenDelete` copy should go now. */
+export function onReplaced(listener: (record: StagedUpload) => void): () => void {
+  replaceListeners.add(listener)
+  return () => replaceListeners.delete(listener)
+}
+
+/**
+ * The server has the file: the record and its bytes go, after the stores took them. A replace the
+ * user should hear of stays with its notice.
+ */
 async function finish(record: StagedUpload, resource: ResourceModel | null): Promise<void> {
   const final = resource
     ? { finalId: resource.id, finalPath: resource.path ?? record.finalPath }
     : {}
+  const outcome = record.mode === 'replace' ? await replaceOutcome(record, resource) : {}
   const marked = await update(record.reservationId, (r) =>
-    r.state === 'cancelled' ? null : { state: 'done', ...final },
+    r.state === 'cancelled' ? null : { state: 'done', ...final, ...outcome },
   )
   // cancelled (or its cancel already told) while the last chunk was on its way: the server has
   // it all the same, and its tombstone has nothing left to cancel
@@ -172,13 +250,17 @@ async function finish(record: StagedUpload, resource: ResourceModel | null): Pro
   const done = { ...(marked ?? record), ...final, state: 'done' as const }
   const blob = afterCancel ? undefined : await stagedBlob(record)
   for (const listener of listeners) listener.done(done, resource, blob, afterCancel)
-  await uploadQueue().remove(record.reservationId)
+  if (!afterCancel && done.mode === 'replace' && !done.notice && done.thenDelete)
+    for (const listener of replaceListeners) listener(done)
+  if (afterCancel || !done.notice) await uploadQueue().remove(record.reservationId)
 }
 
 async function apply(record: StagedUpload, result: ReservationResult): Promise<void> {
   const final = {
     ...(result.path ? { finalPath: result.path } : {}),
     ...(result.id ? { finalId: result.id } : {}),
+    ...(result.keptBoth ? { keptBoth: result.keptBoth } : {}),
+    ...(result.recreated ? { recreated: true } : {}),
   }
   // an answer for a file cancelled meanwhile changes nothing (`update` finds no record)
   if (result.state === 'done') {
@@ -241,16 +323,7 @@ export function registerStaged(): Promise<void> {
       for (let i = 0; i < staged.length; i += REGISTER_BATCH) {
         const batch = staged.slice(i, i + REGISTER_BATCH)
         const results = await useApi().registerReservations(
-          batch.map((r) => ({
-            reservationId: r.reservationId,
-            type: r.type,
-            path: r.path,
-            sha256: r.sha256,
-            size: r.size,
-            mimeType: r.mimeType,
-            mode: r.mode,
-            ...(r.documents.length > 0 ? { documents: r.documents } : {}),
-          })),
+          batch.map(itemOf),
           deviceLabel(),
           AbortSignal.timeout(REGISTER_TIMEOUT_MS),
         )
@@ -698,6 +771,9 @@ async function stageCopy(
         dismissed: undefined,
         finalId: undefined,
         finalPath: undefined,
+        keptBoth: undefined,
+        recreated: undefined,
+        notice: undefined,
         memoryTab: undefined,
         updatedAt: Date.now(),
       },
@@ -826,4 +902,64 @@ export async function dismissUpload(reservationId: string): Promise<void> {
 /** The bytes of a staged file, for the preview, downloads and printing. */
 export async function stagedBlob(record: Pick<StagedUpload, 'sha256'>): Promise<Blob | undefined> {
   return record.sha256 ? uploadQueue().blob(record.sha256) : undefined
+}
+
+/** Closes the notice of a finished replace ("Keep both", or after acting on it): it goes. */
+export async function closeReplaceNotice(reservationId: string): Promise<void> {
+  const record = await uploadQueue().get(reservationId)
+  if (record?.state === 'done') await uploadQueue().remove(reservationId)
+}
+
+/**
+ * "Use mine in the pages" after a replace that kept both: the version that stayed is replaced
+ * with this one (its hash is the base now), and once that is there, the copy next to it goes.
+ * False when the notice is gone or its bytes are not in this browser any more.
+ */
+export async function useMineInPages(reservationId: string): Promise<boolean> {
+  const queue = uploadQueue()
+  const record = await queue.get(reservationId)
+  const kept = record?.keptBoth
+  if (!record || record.state !== 'done' || !kept || !record.finalId) return false
+  const blob = await stagedBlob(record)
+  if (!blob) return false
+  const now = Date.now()
+  try {
+    await queue.stage(
+      {
+        ...record,
+        reservationId: crypto.randomUUID(),
+        state: 'staged',
+        mode: 'replace',
+        path: kept.path,
+        base: { sha256: kept.sha256 },
+        replaces: kept.id,
+        thenDelete: {
+          id: record.finalId,
+          path: record.finalPath ?? record.path,
+          sha256: record.sha256,
+        },
+        documents: [],
+        received: 0,
+        hashFailures: 0,
+        reason: undefined,
+        message: undefined,
+        dismissed: undefined,
+        finalId: undefined,
+        finalPath: undefined,
+        keptBoth: undefined,
+        recreated: undefined,
+        notice: undefined,
+        memoryTab: undefined,
+        createdAt: now,
+        updatedAt: now,
+      },
+      blob,
+      { retire: { reservationId } },
+    )
+  } catch (error) {
+    if (!(error instanceof RetiredGoneError)) throw error
+    return false
+  }
+  gateBypass.clear()
+  return true
 }

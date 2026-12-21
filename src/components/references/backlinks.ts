@@ -1,5 +1,5 @@
 import { computed, ref, watch } from 'vue'
-import type { ComputedRef } from 'vue'
+import type { ComputedRef, Ref } from 'vue'
 
 import { ApiError, useApi } from '@/api'
 import type { Backlink, ItemRef, ItemType } from '@/api'
@@ -50,10 +50,13 @@ export function breakWarning(backlinks: readonly Backlink[] | null, what: string
   } will break.`
 }
 
-/** The warning for deleting `target` (see `breakWarning`), loaded whenever the target changes. */
-export function useBreakWarning(
+/**
+ * The pages that link to `target` from outside it, loaded whenever the target changes; null while
+ * loading and when the server cannot tell.
+ */
+export function useExternalBacklinks(
   target: () => { type: ItemType; id: string } | null | undefined,
-): ComputedRef<string> {
+): Ref<Backlink[] | null> {
   const backlinks = ref<Backlink[] | null>(null)
   watch(target, async (item) => {
     backlinks.value = null
@@ -61,6 +64,14 @@ export function useBreakWarning(
     const links = await externalBacklinks(item.type, item.id).catch(() => null)
     if (target()?.id === item.id) backlinks.value = links
   })
+  return backlinks
+}
+
+/** The warning for deleting `target` (see `breakWarning`), loaded whenever the target changes. */
+export function useBreakWarning(
+  target: () => { type: ItemType; id: string } | null | undefined,
+  backlinks: Ref<Backlink[] | null> = useExternalBacklinks(target),
+): ComputedRef<string> {
   return computed(() => {
     const item = target()
     return item ? breakWarning(backlinks.value, ITEM_LABELS[item.type]) : ''

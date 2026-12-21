@@ -20,12 +20,19 @@ export function setLocalBytes(source: typeof localBytes): void {
 
 /** The cache key of a file's bytes: the version, or the staged file. */
 function versionOf(resource: ResourceRef): string {
-  return resource.pending ? `local ${resource.pending.reservationId}` : resourceVersion(resource)
+  return resourceVersion(resource)
 }
 
-/** Changes when the file's content may have changed (replaced by an upload or on disk). */
-export function resourceVersion(resource: Pick<ResourceModel, 'modtime' | 'filesize'>): string {
-  return `${resource.modtime} ${resource.filesize}`
+/**
+ * Changes when the file's content may have changed (replaced by an upload or on disk, or a new
+ * version of it is staged in this browser).
+ */
+export function resourceVersion(
+  resource: Pick<ResourceModel, 'modtime' | 'filesize' | 'pending'>,
+): string {
+  return resource.pending
+    ? `local ${resource.pending.reservationId}`
+    : `${resource.modtime} ${resource.filesize}`
 }
 
 /**

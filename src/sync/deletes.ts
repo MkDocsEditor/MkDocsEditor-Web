@@ -1,0 +1,258 @@
+/**
+ * Files deleted while the server could not be reached (`docs/offline-resources.md` of the backend,
+ * section 14): each delete waits here with the version the user saw (its sha256) and the pages
+ * that linked to it then. Back online, the links are checked again, and the file is deleted only
+ * while it still has that version (`If-Match`). A file someone changed meanwhile, or one more
+ * pages link to now, stays, with a notice that can delete it anyway.
+ *
+ * A database of its own, `mkdocseditor-deletes`, so the upload queue needs no upgrade.
+ */
+import { ApiError, useApi } from '@/api'
+import { getConfig } from '@/config'
+
+import { accountKey } from './account'
+import { idbDatabase } from './idb'
+import { sameOwner } from './uploadQueue'
+import type { UploadOwner } from './uploadQueue'
+
+export interface QueuedDelete {
+  /** Made here; the key of the record. */
+  key: string
+  /** The file as the user saw it; the id follows a move of the file. */
+  resourceId: string
+  path: string
+  /** The version the user saw. */
+  sha256: string
+  /** The pages that linked to the file when the user confirmed, by id. */
+  backlinks: string[]
+  owner: UploadOwner
+  /** `queued` until it went; `conflict` when the file stayed, with `conflict` saying why. */
+  state: 'queued' | 'conflict'
+  /** `changed`: the file has another version now (`currentSha256`); `linked`: more pages link to it. */
+  conflict?: 'changed' | 'linked'
+  currentSha256?: string
+  /** The pages that link to it now and did not then, for the notice. */
+  newBacklinks?: { id: string; path: string }[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface DeleteQueue {
+  all(): Promise<QueuedDelete[]>
+  put(record: QueuedDelete): Promise<void>
+  remove(key: string): Promise<void>
+  onChange(listener: (remote: boolean) => void): () => void
+}
+
+export function memoryDeleteQueue(): DeleteQueue {
+  const records = new Map<string, QueuedDelete>()
+  const listeners = new Set<(remote: boolean) => void>()
+  const changed = () => listeners.forEach((listener) => listener(false))
+  return {
+    all: async () => [...records.values()].map((r) => structuredClone(r)),
+    put: async (record) => {
+      records.set(record.key, structuredClone(record))
+      changed()
+    },
+    remove: async (key) => {
+      if (records.delete(key)) changed()
+    },
+    onChange: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
+const DB_NAME = 'mkdocseditor-deletes'
+const STORE = 'queue'
+
+function indexedDbDeleteQueue(): DeleteQueue {
+  const { transact } = idbDatabase(DB_NAME, 1, (database) => {
+    database.createObjectStore(STORE, { keyPath: 'key' })
+  })
+  const listeners = new Set<(remote: boolean) => void>()
+  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(DB_NAME)
+  if (channel) channel.onmessage = () => listeners.forEach((listener) => listener(true))
+  const told = () => {
+    listeners.forEach((listener) => listener(false))
+    channel?.postMessage('changed')
+  }
+  return {
+    all: () => transact(STORE, 'readonly', (store) => store.getAll() as IDBRequest<QueuedDelete[]>),
+    async put(record) {
+      await transact(STORE, 'readwrite', (store) => store.put(record))
+      told()
+    },
+    async remove(key) {
+      await transact(STORE, 'readwrite', (store) => store.delete(key))
+      told()
+    },
+    onChange(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
+let queue: DeleteQueue | null = null
+
+export function deleteQueue(): DeleteQueue {
+  queue ??= typeof indexedDB === 'undefined' ? memoryDeleteQueue() : indexedDbDeleteQueue()
+  return queue
+}
+
+/** For tests: another queue, or a fresh one in memory. */
+export function setDeleteQueue(next: DeleteQueue | null): void {
+  queue = next
+}
+
+function currentOwner(): UploadOwner {
+  return { server: getConfig().backendUrl, account: accountKey() }
+}
+
+/** The deletes of the current account on this server. */
+export async function ownDeletes(): Promise<QueuedDelete[]> {
+  const owner = currentOwner()
+  return (await deleteQueue().all()).filter((r) => sameOwner(r.owner, owner))
+}
+
+/** Queues the delete of a file, with the version the user saw and the pages linking to it then. */
+export async function queueDelete(
+  file: Pick<QueuedDelete, 'resourceId' | 'path' | 'sha256' | 'backlinks'>,
+): Promise<QueuedDelete> {
+  const now = Date.now()
+  const record: QueuedDelete = {
+    ...file,
+    key: crypto.randomUUID(),
+    owner: currentOwner(),
+    state: 'queued',
+    createdAt: now,
+    updatedAt: now,
+  }
+  await deleteQueue().put(record)
+  return record
+}
+
+/** How often a delete follows the file to where it moved, in one go. */
+const MAX_MOVES = 3
+
+/** What became of one delete. */
+type Outcome = 'deleted' | 'gone' | 'conflict' | 'offline'
+
+/** The pages that link to a file now, by id with their path; null when the server cannot tell. */
+async function backlinksOf(resourceId: string): Promise<Map<string, string> | null> {
+  try {
+    const links = await useApi().getBacklinks('resource', resourceId)
+    return new Map(links.map((l) => [l.source.id, l.source.path]))
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  }
+}
+
+async function sendOne(record: QueuedDelete, checkLinks: boolean): Promise<Outcome> {
+  let id = record.resourceId
+  for (let moves = 0; moves <= MAX_MOVES; moves++) {
+    try {
+      if (checkLinks) {
+        const now = await backlinksOf(id)
+        const added = now ? [...now].filter(([page]) => !record.backlinks.includes(page)) : []
+        if (added.length > 0) {
+          await deleteQueue().put({
+            ...record,
+            resourceId: id,
+            state: 'conflict',
+            conflict: 'linked',
+            newBacklinks: added.map(([page, path]) => ({ id: page, path })),
+            updatedAt: Date.now(),
+          })
+          return 'conflict'
+        }
+      }
+      await useApi().deleteResource(id, record.sha256)
+      await deleteQueue().remove(record.key)
+      return 'deleted'
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error
+      if (error.isNetworkError) return 'offline'
+      if (error.status === 412) {
+        await deleteQueue().put({
+          ...record,
+          resourceId: id,
+          state: 'conflict',
+          conflict: 'changed',
+          currentSha256: String(error.details.sha256 ?? ''),
+          updatedAt: Date.now(),
+        })
+        return 'conflict'
+      }
+      const moved = error.movedTo
+      if (moved && moved.type === 'resource') {
+        id = moved.id
+        continue
+      }
+      if (error.status === 404) {
+        // gone already: nothing left to delete
+        await deleteQueue().remove(record.key)
+        return 'gone'
+      }
+      throw error
+    }
+  }
+  console.warn('mkdocseditor: a deleted file kept moving, it is tried again later', record.path)
+  return 'offline'
+}
+
+/** What a run did: files deleted (to load the tree again), and whether the server was reachable. */
+export interface DeleteRun {
+  deleted: number
+  outcome: 'finished' | 'offline' | 'failed'
+}
+
+/** Sends the queued deletes of the current account, oldest first. */
+export async function runDeletes(): Promise<DeleteRun> {
+  let deleted = 0
+  const queued = (await ownDeletes())
+    .filter((r) => r.state === 'queued')
+    .sort((a, b) => a.createdAt - b.createdAt)
+  for (const record of queued) {
+    try {
+      const outcome = await sendOne(record, true)
+      if (outcome === 'offline') return { deleted, outcome: 'offline' }
+      if (outcome === 'deleted' || outcome === 'gone') deleted++
+    } catch (error) {
+      console.warn('mkdocseditor: a delete could not be sent', error)
+      return { deleted, outcome: 'failed' }
+    }
+  }
+  return { deleted, outcome: 'finished' }
+}
+
+/**
+ * "Delete anyway" for a delete that stayed: the version there now, with the pages that link to it
+ * now. Resolves with the outcome (another conflict when it changed again meanwhile).
+ */
+export async function deleteAnyway(key: string): Promise<Outcome> {
+  const record = (await ownDeletes()).find((r) => r.key === key)
+  if (!record || record.state !== 'conflict') return 'gone'
+  const next: QueuedDelete = {
+    ...record,
+    state: 'queued',
+    sha256:
+      record.conflict === 'changed' && record.currentSha256 ? record.currentSha256 : record.sha256,
+    backlinks: [...record.backlinks, ...(record.newBacklinks ?? []).map((p) => p.id)],
+    conflict: undefined,
+    currentSha256: undefined,
+    newBacklinks: undefined,
+    updatedAt: Date.now(),
+  }
+  await deleteQueue().put(next)
+  // the user saw the version and the pages of the notice: no second look at the links
+  return sendOne(next, false)
+}
+
+/** Keeps the file: the delete is given up. */
+export async function dropDelete(key: string): Promise<void> {
+  await deleteQueue().remove(key)
+}

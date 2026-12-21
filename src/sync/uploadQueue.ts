@@ -1,4 +1,4 @@
-import type { ReservationDocument } from '@/api'
+import type { KeptBothVersion, ReservationDocument } from '@/api'
 
 import { idbDatabase } from './idb'
 
@@ -17,7 +17,14 @@ export interface StagedUpload {
   sha256: string
   size: number
   mimeType: string
-  mode: 'create'
+  /**
+   * `replace`: a new version of the file at `path` (`docs/offline-resources.md` section 14), of
+   * the version `base` the user replaced; it takes no `documents`.
+   */
+  mode: 'create' | 'replace'
+  base?: { sha256: string }
+  /** A replace: the id of the file it replaces, which shows the new version until it is there. */
+  replaces?: string
   /** The pages a link to the file was inserted into. */
   documents: ReservationDocument[]
   /** Only this account on this server registers and sends it. */
@@ -39,6 +46,22 @@ export interface StagedUpload {
   hashFailures?: number
   /** The user closed the notice of its rejection; the file stays until they act. */
   dismissed?: boolean
+  /**
+   * A replace that found another version on the server (`keptBoth`: that version stayed, this
+   * one went next to it) or a deleted file (`recreated`: this version brought it back).
+   */
+  keptBoth?: KeptBothVersion
+  recreated?: boolean
+  /**
+   * A finished replace whose outcome the user should hear of: the record stays `done` (with its
+   * bytes, for "Use mine in the pages") until the user acts on the notice or closes it.
+   */
+  notice?: 'kept-both' | 'recreated'
+  /**
+   * A replace for "Use mine in the pages": once it is there, the copy the earlier replace left
+   * next to it goes (a conditional delete of this id and sha256).
+   */
+  thenDelete?: { id: string; path: string; sha256: string }
   /**
    * The tab that holds the bytes in memory, when the browser refused to store them (`TAB_ID`):
    * only that tab can send them.

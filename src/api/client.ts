@@ -622,8 +622,14 @@ export class ApiClient {
     })
   }
 
-  async deleteResource(id: string): Promise<void> {
-    await this.request('DELETE', urlPath`/resource/${id}`)
+  /**
+   * Deletes a file; with `sha256` only while it still has this version (else 412 with
+   * `details.sha256`, the hash of the version there now).
+   */
+  async deleteResource(id: string, sha256?: string): Promise<void> {
+    await this.request('DELETE', urlPath`/resource/${id}`, {
+      ...(sha256 ? { headers: { 'If-Match': `"sha256:${sha256}"` } } : {}),
+    })
   }
 }
 

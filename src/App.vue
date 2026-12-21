@@ -46,6 +46,7 @@ import { roleLabel } from '@/services/accountRules'
 import { followMovedRoute } from '@/composables/useMovedRedirect'
 import { useAuthStore } from '@/stores/auth'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
+import { useDeletesStore } from '@/stores/deletes'
 import { useLiveStore } from '@/stores/live'
 import { usePagesStore } from '@/stores/pages'
 import { usePinsStore } from '@/stores/pins'
@@ -165,6 +166,8 @@ watch(
     if (show) useSearchHistoryStore()
     // files added in this browser upload in the background, also those of an earlier visit
     if (show) uploads.start()
+    // files deleted while the server could not be reached go once it can
+    if (show) useDeletesStore().start()
     else live.stop()
   },
   { immediate: true },

@@ -3,6 +3,8 @@ import { storeToRefs } from 'pinia'
 import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
+import type { ResourceModel } from '@/api'
+
 import NameDialog from '@/components/common/NameDialog.vue'
 import { openWhileSet } from '@/services/dialogTarget'
 import { stripMarkdownExtension } from '@/services/names'
@@ -56,6 +58,27 @@ watch(
   { flush: 'sync' },
 )
 
+// a new version of a file, chosen like files to upload
+const replacementInput = ref<HTMLInputElement | null>(null)
+let replacementTarget: ResourceModel | null = null
+watch(
+  () => actions.choosingReplacementFor,
+  (resource) => {
+    if (!resource) return
+    replacementTarget = resource
+    actions.choosingReplacementFor = null
+    replacementInput.value?.click()
+  },
+  { flush: 'sync' },
+)
+
+function onReplacementChosen(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file && replacementTarget) void actions.replace(replacementTarget, file)
+}
+
 function onFilesChosen(event: Event): void {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
@@ -79,5 +102,12 @@ function onFilesChosen(event: Event): void {
     hidden
     data-testid="tree-file-input"
     @change="onFilesChosen"
+  />
+  <input
+    ref="replacementInput"
+    type="file"
+    hidden
+    data-testid="replace-file-input"
+    @change="onReplacementChosen"
   />
 </template>

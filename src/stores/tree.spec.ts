@@ -188,6 +188,37 @@ describe('tree store', () => {
     expect(store.get('staged:a')).toBeUndefined()
   })
 
+  it('shows a new version in place of its file, and leaves out files deleted here', async () => {
+    backend()
+    const store = useTreeStore()
+    await store.load()
+    const before = store.get('r-apfel')
+    store.setPending([
+      {
+        type: 'resource',
+        id: 'r-apfel',
+        name: 'apfel.png',
+        path: 'Rezepte/Kuchen/apfel.png',
+        filesize: 1234,
+        modtime: '',
+        pending: { reservationId: 'r-1', state: 'staged', replaces: 'r-apfel' },
+      },
+    ])
+    const replaced = store.get('r-apfel')
+    expect(replaced?.type === 'resource' && replaced.pending?.replaces).toBe('r-apfel')
+    expect(replaced?.type === 'resource' && replaced.filesize).toBe(1234)
+    expect(store.section('s-kuchen')!.resources.filter((r) => r.name === 'apfel.png')).toHaveLength(
+      1,
+    )
+    store.setPending([])
+    expect(store.get('r-apfel')).toEqual(before)
+
+    store.setHidden([{ id: 'r-apfel', path: 'Rezepte/Kuchen/apfel.png' }])
+    expect(store.get('r-apfel')).toBeUndefined()
+    store.setHidden([])
+    expect(store.get('r-apfel')).toBeDefined()
+  })
+
   it('resolves a link to a file the server placed elsewhere at the path it was written with', async () => {
     backend()
     const store = useTreeStore()
