@@ -121,15 +121,20 @@ window.document.body.append(printed)
 const result = await window.MkDocsRenderer.prepareForPrint(printed, {
   resolveImage: async (src) => src,
   modelStill: async () => null,
-  header: { title: 'Title', path: 'Folder/Page.md', changed: '2026-12-21T10:00:00Z' },
-  wikiUrl: 'https://wiki.example.com',
+  header: { title: 'Title', path: 'Folder/Page.md', changed: '2026-12-21T10:00:00Z', id: 'd1' },
+  webClientUrl: 'https://wiki.example.com',
+  linkTarget: (path) => (path === 'Other/Page.md' ? { type: 'document', id: 'd2' } : null),
 })
 // an array of the page's realm
 assert.equal(result.missingImages.length, 0)
 assert.ok(printed.querySelector('details')?.open, 'collapsible admonitions print open')
 assert.equal(
   printed.querySelector('a.print-wiki-link')?.getAttribute('href'),
-  'https://wiki.example.com/Other/Page/#part',
+  'https://wiki.example.com/document/d2',
+)
+assert.equal(
+  printed.querySelector('.print-header__meta a')?.getAttribute('href'),
+  'https://wiki.example.com/document/d1',
 )
 assert.equal(printed.querySelector('.print-header h2')?.textContent, 'Title¶', 'title not twice')
 printed.remove()

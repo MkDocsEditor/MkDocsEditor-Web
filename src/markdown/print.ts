@@ -2,7 +2,11 @@
  * Gets a rendered page ready for printing (`docs/pdf.md` of the backend, section 4), for the web
  * client and the Android app (`window.MkDocsRenderer.prepareForPrint` of the renderer bundle).
  * `print.css` holds the look; this does what CSS cannot. Where the pictures come from is left to
- * the client, through the hooks of `PrintOptions`.
+ * the client, through the hooks of `PrintOptions`, and so is which page or file a link leads to.
+ *
+ * Links in the print go to the web client (`PrintLinks`): the header to the printed page, links to
+ * pages and files that are not printed to their page there, by id. Links between the pages of a
+ * folder print stay inside the document.
  */
 import { renderMarkdown } from './render'
 
@@ -14,11 +18,45 @@ export interface PrintHeader {
   path: string
   /** Last change, an ISO 8601 time (the document's `modtime`), shown as a date. */
   changed?: string
-  /** Published address of the page (`wikiUrl` joined with the document's `url`). */
-  url?: string
+  /**
+   * The id of the page; for the contents page of a folder print the id of the folder (section).
+   * With `webClientUrl`, the header prints the page's address in the web client and links there:
+   * `<webClientUrl>/document/<id>` (`<webClientUrl>/section/<id>` for the folder). Without
+   * either, the header has no address.
+   */
+  id?: string
 }
 
-export interface PrintOptions {
+/** A page or file of the wiki that a link leads to, by its id in the tree. */
+export interface PrintLinkTarget {
+  /** `document` for a page, `resource` for a file. */
+  type: 'document' | 'resource'
+  id: string
+}
+
+/**
+ * Where the links of a print go. A link to a page or file of the wiki that is not printed points
+ * to it in the web client: `<webClientUrl>/document/<id>` or `<webClientUrl>/resource/<id>`,
+ * without the link's fragment (the web client opens a page at its top). Without `webClientUrl`,
+ * or when `linkTarget` finds nothing, the link loses its address and keeps its text.
+ */
+export interface PrintLinks {
+  /**
+   * Address of the web client, e.g. `https://wiki.example.com` (a trailing slash is fine). The
+   * web client passes its own address; the Android app the server's `webClientUrl`.
+   */
+  webClientUrl?: string
+  /**
+   * The page or file at `path`, or null when the wiki has none. `path` is from the top of the
+   * wiki and decoded, without query and fragment, as `PrintHeader.path`: `Kitchen/Recipes.md`,
+   * `Kitchen/manual.pdf`. A link to a folder (`Kitchen/`) asks for `Kitchen.md`,
+   * `Kitchen/index.md` and `Kitchen/README.md` in turn, as MkDocs resolves it. Synchronous;
+   * only called with `webClientUrl`. An error counts as null.
+   */
+  linkTarget?(path: string): PrintLinkTarget | null
+}
+
+export interface PrintOptions extends PrintLinks {
   /**
    * The picture to show for an image of the text: a URL the document can load, or null when
    * there is none (offline and never downloaded). `src` is the image's link as the text has it:
@@ -31,11 +69,6 @@ export interface PrintOptions {
   modelStill(src: string): Promise<string | null>
   /** The header block; left out when not given. Its title also goes into the page footer. */
   header?: PrintHeader
-  /**
-   * Address of the published wiki. Links to other pages of the wiki point there in the print;
-   * without it they lose their link and keep their text.
-   */
-  wikiUrl?: string
   /**
    * Path of the page in the wiki (`Kitchen/Recipes.md`), which relative links start from.
    * Defaults to the header's path.
@@ -133,25 +166,39 @@ export function resolveWikiPath(pagePath: string, href: string): string | null {
 }
 
 /**
- * The published address of a link to something in the wiki, with its fragment, as MkDocs serves
- * it (`use_directory_urls`): a page at its path without `.md` as a folder, `index.md` and
- * `README.md` as their folder, other files as they are.
+ * The paths a link to something in the wiki may lead to, in the order MkDocs tries them: a page
+ * or file at its path, a folder address (`Page/`) as `Page.md`, `Page/index.md` or
+ * `Page/README.md`. Empty when the link leaves the wiki.
  */
-export function publishedUrl(wikiUrl: string, pagePath: string, href: string): string | null {
+function linkCandidates(pagePath: string, href: string): string[] {
   const path = resolveWikiPath(pagePath, href)
-  if (path === null) return null
-  const hash = /#.*$/.exec(href)?.[0] ?? ''
-  const segments = path.split('/').filter(Boolean)
-  let folder = linkPath(href).endsWith('/')
-  if (/\.md$/i.test(path)) {
-    // `index.md` and `README.md` are the page of their folder
-    const name = segments.pop()!.replace(/\.md$/i, '')
-    if (name !== 'index' && name !== 'README') segments.push(name)
-    folder = true
+  if (path === null) return []
+  if (/\.md$/i.test(path)) return [path]
+  if (!linkPath(href).endsWith('/') && path !== '') return [path]
+  const prefix = path ? `${path}/` : ''
+  return [...(path ? [`${path}.md`] : []), `${prefix}index.md`, `${prefix}README.md`]
+}
+
+/** The address of a page, file or folder in the web client. */
+function webClientAddress(webClientUrl: string, type: string, id: string): string {
+  return `${webClientUrl.replace(/\/+$/, '')}/${type}/${encodeURIComponent(id)}`
+}
+
+/** Where a link to something in the wiki goes in the web client, or null; see `PrintLinks`. */
+export function webClientLink(links: PrintLinks, pagePath: string, href: string): string | null {
+  const { webClientUrl, linkTarget } = links
+  if (!webClientUrl || !linkTarget) return null
+  for (const path of linkCandidates(pagePath, href)) {
+    let target: PrintLinkTarget | null
+    try {
+      target = linkTarget(path)
+    } catch (error) {
+      console.warn(`prepareForPrint: linkTarget failed for ${path}`, error)
+      target = null
+    }
+    if (target) return webClientAddress(webClientUrl, target.type, target.id)
   }
-  const encoded = segments.map((s) => encodeURIComponent(s)).join('/')
-  const tail = folder && encoded ? `${encoded}/` : encoded
-  return `${wikiUrl.replace(/\/+$/, '')}/${tail}${hash}`
+  return null
 }
 
 /** Attributes that make a document load a picture, and where `holdImagesForPrint` keeps them. */
@@ -208,13 +255,14 @@ function openDetails(root: HTMLElement): void {
 }
 
 /**
- * Links to other pages of the wiki: to the published page with `wikiUrl`, else plain text. The
- * address they had would point into the client (Android's made-up origin, the web app). `inside`
- * gives the place in the printed document of a link to a page that is printed too.
+ * Links to other pages and files of the wiki: to their page in the web client (`PrintLinks`),
+ * else plain text. The address they had would point into the client (Android's made-up origin,
+ * the web app). `inside` gives the place in the printed document of a link to a page that is
+ * printed too.
  */
 function rewriteLinks(
   root: HTMLElement,
-  wikiUrl: string | undefined,
+  links: PrintLinks,
   pagePath: string,
   inside?: (href: string) => string | null,
 ): void {
@@ -233,7 +281,7 @@ function rewriteLinks(
         anchor.classList.add('print-url-shown')
       continue
     }
-    const url = wikiUrl ? publishedUrl(wikiUrl, pagePath, href) : null
+    const url = webClientLink(links, pagePath, href)
     if (url) {
       anchor.setAttribute('href', url)
       anchor.classList.add('print-wiki-link')
@@ -427,7 +475,8 @@ function leadingTitle(root: HTMLElement, title: string): HTMLElement | null {
   return null
 }
 
-function addHeader(root: HTMLElement, header: PrintHeader): void {
+/** `url`: the address the header prints and links to, if any. */
+function addHeader(root: HTMLElement, header: PrintHeader, url: string | null): void {
   const doc = root.ownerDocument
   const block = doc.createElement('header')
   block.className = 'print-header'
@@ -452,7 +501,7 @@ function addHeader(root: HTMLElement, header: PrintHeader): void {
   }
   if (header.path) part(header.path)
   if (header.changed) part(`Last changed ${formatDate(header.changed, doc)}`)
-  if (header.url) part(header.url, header.url)
+  if (url) part(url, url)
   block.append(title)
   if (meta.childElementCount > 0) block.append(meta)
   root.prepend(block)
@@ -501,14 +550,25 @@ export async function prepareForPrint(
 ): Promise<PrintResult> {
   const doc = root.ownerDocument
   openDetails(root)
-  rewriteLinks(root, options.wikiUrl, options.pagePath ?? options.header?.path ?? '')
+  rewriteLinks(root, options, options.pagePath ?? options.header?.path ?? '')
   if (options.header) {
-    addHeader(root, options.header)
+    addHeader(root, options.header, headerAddress(options, 'document', options.header))
     addFooterTitle(doc, options.header.title)
   }
   const images = [...root.querySelectorAll<HTMLImageElement>('img')]
   const [missingImages] = await Promise.all([loadImages(images, options), loadFonts(doc)])
   return { missingImages }
+}
+
+/** The address of the header: the page (folder) in the web client, or null. */
+function headerAddress(
+  links: PrintLinks,
+  type: 'document' | 'section',
+  header: PrintHeader,
+): string | null {
+  return links.webClientUrl && header.id
+    ? webClientAddress(links.webClientUrl, type, header.id)
+    : null
 }
 
 /** One page of a folder print. */
@@ -519,7 +579,7 @@ export interface PrintFolderPage {
   header: PrintHeader
 }
 
-export interface PrintFolderOptions {
+export interface PrintFolderOptions extends PrintLinks {
   /**
    * As for a page, but relative links of images arrive as paths from the top of the wiki
    * (`/Kitchen/garden.jpg`, encoded like a URL): the pages come from different folders. Hold the
@@ -531,13 +591,11 @@ export interface PrintFolderOptions {
   modelStill(src: string): Promise<string | null>
   /**
    * The contents page: the folder's name as `title`, its `path` (`""` for the whole wiki), and
-   * its published address as `url`.
+   * the folder's (section's) id as `id`, for its address in the web client.
    */
   folder: PrintHeader
   /** The pages in the order they are printed, each in its own element. */
   pages: PrintFolderPage[]
-  /** Address of the published wiki, for links to pages that are not printed. */
-  wikiUrl?: string
   /** How many of the `total` pictures of all pages are loaded or given up, after each one. */
   onProgress?(done: number, total: number): void
   /** Stops the print, as for a page. */
@@ -599,12 +657,7 @@ function rootImageLinks(root: HTMLElement, pagePath: string): void {
  * address (`Page/`) for `Page.md`, `Page/index.md` or `Page/README.md`.
  */
 function printedPage(pages: Map<string, number>, pagePath: string, href: string): number | null {
-  const path = resolveWikiPath(pagePath, href)
-  if (path === null) return null
-  if (/\.md$/i.test(path)) return pages.get(path) ?? null
-  if (!linkPath(href).endsWith('/') && path !== '') return null
-  const prefix = path ? `${path}/` : ''
-  for (const candidate of [`${path}.md`, `${prefix}index.md`, `${prefix}README.md`]) {
+  for (const candidate of linkCandidates(pagePath, href)) {
     const n = pages.get(candidate)
     if (n !== undefined) return n
   }
@@ -629,7 +682,7 @@ function contentsPage(doc: Document, options: PrintFolderOptions): HTMLElement {
     list.append(item)
   })
   nav.append(list)
-  addHeader(nav, options.folder)
+  addHeader(nav, options.folder, headerAddress(options, 'section', options.folder))
   return nav
 }
 
@@ -656,14 +709,14 @@ export async function prepareFolderForPrint(options: PrintFolderOptions): Promis
     root.id = pageId(n)
     root.classList.add('print-page')
     openDetails(root)
-    rewriteLinks(root, options.wikiUrl, header.path, (href) => {
+    rewriteLinks(root, options, header.path, (href) => {
       const target = printedPage(paths, header.path, href)
       if (target === null) return null
       const fragment = /#(.+)$/.exec(href)?.[1]
       return `#${fragment ? pageScopedId(target, decodeFragment(fragment)) : pageId(target)}`
     })
     rootImageLinks(root, header.path)
-    addHeader(root, header)
+    addHeader(root, header, headerAddress(options, 'document', header))
     footers.push(footerRule(pageId(n), header.title))
     placement.push(`#${pageId(n)} { page: ${pageId(n)}; }`)
   })

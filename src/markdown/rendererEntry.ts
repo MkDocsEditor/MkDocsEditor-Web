@@ -11,7 +11,12 @@
  *   (`resolveImage`, `modelStill`) has 60 s per picture, time for a thumbnail and the original
  *   after it; the picture then has 30 s to load. `signal` (an `AbortSignal`) stops the print: no
  *   more pictures are asked for, and the promise rejects with an `AbortError` at once, also while
- *   hooks that ignore the signal are still running.
+ *   hooks that ignore the signal are still running. Links go to the web client (`PrintLinks` in
+ *   `print.ts`): with `webClientUrl` (the server's `webClientUrl`), the header links to
+ *   `<webClientUrl>/document/<header.id>`, and a link to a page or file that is not printed to
+ *   `<webClientUrl>/document/<id>` (`/resource/<id>`), where `linkTarget(path)` gives
+ *   `{ type: 'document' | 'resource', id }` for a path from the top of the wiki
+ *   (`Kitchen/Recipes.md`, decoded) or null. Without them such links keep only their text.
  * - `renderForPrint(source)`: `renderMarkdown` for the print template, with the images held
  *   back (their link in `data-resource-src`; `srcset`, video posters and the files of videos and
  *   sounds are dropped): nothing loads before `prepareForPrint` gives them their pictures. Use
@@ -22,7 +27,8 @@
  *   and turns the links between them into links inside the document. Each page sits in an
  *   element of its own with the class `markdown-preview`; the images' relative links arrive at
  *   `resolveImage` as paths from the top of the wiki (`/Kitchen/garden.jpg`). The pictures load
- *   four at a time; `onProgress(done, total)` follows them, `signal` stops them.
+ *   four at a time; `onProgress(done, total)` follows them, `signal` stops them. Links as for a
+ *   page; the contents page links to `<webClientUrl>/section/<folder.id>`.
  *
  * Files in `dist-preview/`:
  * - `mkdocs-renderer.js`: this script, with no imports.

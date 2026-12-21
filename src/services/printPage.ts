@@ -8,14 +8,14 @@
  * app does not need otherwise.
  */
 import { useApi } from '@/api'
-import type { ResourceModel } from '@/api'
+import type { ResourceModel, TreeItem } from '@/api'
 import {
   IMAGE_TIMEOUT_MS,
   prepareFolderForPrint,
   prepareForPrint,
   renderForPrint,
 } from '@/markdown/print'
-import type { PrintHeader, PrintResult } from '@/markdown/print'
+import type { PrintHeader, PrintLinks, PrintResult } from '@/markdown/print'
 import previewCss from '@/markdown/preview.css?inline'
 import printCss from '@/markdown/print.css?inline'
 import { extensionOf, resourceKind } from '@/services/icons'
@@ -164,10 +164,10 @@ export interface PrintPageOptions extends PrintControl {
   header?: PrintHeader
   /** Path of the page in the wiki (`Kitchen/Recipes.md`), for its relative links. */
   pagePath: string
-  /** Address of the published wiki, for links to other pages. */
-  wikiUrl?: string
   /** The item a link of the page leads to, from the tree. */
   resolve(href: string): ResourceModel | undefined
+  /** The item at a path from the top of the wiki (`Kitchen/Recipes.md`), for links to it. */
+  itemAt(path: string): TreeItem | undefined
 }
 
 export interface PrintPageResult extends PrintResult {
@@ -289,6 +289,27 @@ function pictureHooks(
   }
 }
 
+/** The address of this web client, e.g. `https://wiki.example.com`. */
+function webClientUrl(): string {
+  return `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/+$/, '')
+}
+
+/**
+ * Links to pages and files that are not printed go to them in this web client. A file that is
+ * only in this browser (`pending`) has no page there yet.
+ */
+function linkOptions(itemAt: (path: string) => TreeItem | undefined): PrintLinks {
+  return {
+    webClientUrl: webClientUrl(),
+    linkTarget: (path) => {
+      const item = itemAt(path)
+      if (item?.type === 'document') return { type: 'document', id: item.id }
+      if (item?.type === 'resource' && !item.pending) return { type: 'resource', id: item.id }
+      return null
+    },
+  }
+}
+
 function documentLang(): string {
   return document.documentElement.lang || 'en'
 }
@@ -302,8 +323,8 @@ export function printPage(options: PrintPageOptions): Promise<PrintPageResult> {
     (doc, pictures) =>
       prepareForPrint(printedArticles(doc)[0]!, {
         ...pictureHooks(pictures, options.resolve),
+        ...linkOptions(options.itemAt),
         header: options.header,
-        wikiUrl: options.wikiUrl,
         pagePath: options.pagePath,
         onProgress: options.progress,
         signal: pictures.signal,
@@ -323,14 +344,14 @@ export interface FolderPrintPage {
 }
 
 export interface PrintFolderOptions extends PrintControl {
-  /** The contents page: the folder's name (also the proposed file name), path and address. */
+  /** The contents page: the folder's name (also the proposed file name), path and id. */
   folder: PrintHeader
   /** The pages in the order they are printed. */
   pages: FolderPrintPage[]
-  /** Address of the published wiki, for links to pages that are not printed. */
-  wikiUrl?: string
   /** The item at a path from the top of the wiki (`/Kitchen/garden.jpg`), from the tree. */
   resolve(href: string): ResourceModel | undefined
+  /** The item at a path from the top of the wiki (`Kitchen/Recipes.md`), for links to it. */
+  itemAt(path: string): TreeItem | undefined
 }
 
 /** Prints several pages as one document, after a contents page; see `printFrame`. */
@@ -344,9 +365,9 @@ export function printFolder(options: PrintFolderOptions): Promise<PrintPageResul
       const roots = printedArticles(doc)
       return prepareFolderForPrint({
         ...pictureHooks(pictures, options.resolve),
+        ...linkOptions(options.itemAt),
         folder: options.folder,
         pages: options.pages.map((page, index) => ({ root: roots[index]!, header: page.header })),
-        wikiUrl: options.wikiUrl,
         onProgress: options.progress,
         signal: pictures.signal,
       })

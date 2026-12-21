@@ -85,7 +85,7 @@ describe('NavTree context menu of a folder', () => {
   it('creates a page in the folder and opens it', async () => {
     const { wrapper, router, requests } = await treeWithDialogs({
       'POST /document/': () =>
-        json({ type: 'document', id: 'd-new', name: 'Rom', filesize: 0, modtime: '', url: '' }),
+        json({ type: 'document', id: 'd-new', name: 'Rom', filesize: 0, modtime: '' }),
     })
     await pick(wrapper, 's-urlaub', 'item-new-document')
     expect(document.body.textContent).toContain('New page')

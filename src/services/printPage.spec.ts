@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
 import { IMAGE_CONCURRENCY } from '@/markdown/print'
-import type { ResourceModel } from '@/api'
+import type { ResourceModel, TreeItem } from '@/api'
 import { createFetchMock } from '@/test/fetchMock'
 
 import { PrintPictures, isPhoto, printDocumentHtml, printFolder, printPage } from './printPage'
@@ -184,6 +184,7 @@ describe('printPage', () => {
     title: 'Küche',
     pagePath: 'Küche.md',
     resolve: () => undefined,
+    itemAt: () => undefined,
     ...fields,
   })
   const frames = () => document.querySelectorAll<HTMLIFrameElement>('[data-testid="print-frame"]')
@@ -200,6 +201,40 @@ describe('printPage', () => {
     expect(frames()).toHaveLength(1)
     iframe!.contentWindow!.dispatchEvent(new Event('afterprint'))
     expect(frames()).toHaveLength(0)
+  })
+
+  it('links the header and other pages to this web client, by id', async () => {
+    const items: Record<string, TreeItem> = {
+      'Garten.md': { type: 'document', id: 'd-garten', name: 'Garten', filesize: 0, modtime: '' },
+      'plan.pdf': { type: 'resource', id: 'r-plan', name: 'plan.pdf', filesize: 0, modtime: '' },
+      'neu.pdf': {
+        type: 'resource',
+        id: 'local-1',
+        name: 'neu.pdf',
+        filesize: 0,
+        modtime: '',
+        pending: { reservationId: 'x', state: 'staged' },
+      },
+    }
+    await printPage(
+      options({
+        text: '[Garten](Garten.md) [Plan](plan.pdf) [Neu](neu.pdf) [Weg](Weg.md)',
+        header: { title: 'Küche', path: 'Küche.md', id: 'd-kueche' },
+        itemAt: (path) => items[path],
+      }),
+    )
+    const doc = frames()[0]!.contentDocument!
+    const origin = window.location.origin
+    expect(doc.querySelector('.print-header__meta a')?.getAttribute('href')).toBe(
+      `${origin}/document/d-kueche`,
+    )
+    expect([...doc.querySelectorAll('article > p a')].map((a) => a.getAttribute('href'))).toEqual([
+      `${origin}/document/d-garten`,
+      `${origin}/resource/r-plan`,
+      // only in this browser, and not in the wiki: only the text is left
+      null,
+      null,
+    ])
   })
 
   it('asks before printing with missing images, and prints nothing when told so', async () => {
@@ -224,6 +259,7 @@ describe('printPage', () => {
         { text: '![Door](door.jpg)', header: { title: 'Oven', path: 'Kitchen/Tools/Oven.md' } },
       ],
       resolve,
+      itemAt: () => undefined,
       confirmMissing,
     })
     expect(result).toEqual({ missingImages: ['Door'], printed: true })
@@ -245,6 +281,7 @@ describe('printPage', () => {
       folder: { title: 'Kitchen', path: 'Kitchen' },
       pages: [{ text: '![Web](https://x.example/a.png)', header: { title: 'A', path: 'A.md' } }],
       resolve: () => undefined,
+      itemAt: () => undefined,
       signal: stop.signal,
     })
     await vi.waitFor(() => expect(frames()).toHaveLength(1))
@@ -274,6 +311,7 @@ describe('printPage', () => {
         },
       ],
       resolve,
+      itemAt: () => undefined,
       signal: stop.signal,
     })
     await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(IMAGE_CONCURRENCY))
@@ -295,6 +333,7 @@ describe('printPage', () => {
         { text: 'Hot', header: { title: 'Oven', path: 'Kitchen/Oven.md' } },
       ],
       resolve: () => undefined,
+      itemAt: () => undefined,
     })
     expect(result.printed).toBe(true)
     const doc = frames()[0]!.contentDocument!

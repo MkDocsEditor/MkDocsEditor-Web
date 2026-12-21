@@ -10,7 +10,6 @@ const doc = (id: string, name = id): DocumentModel => ({
   name,
   filesize: 1,
   modtime: '',
-  url: '',
 })
 
 const section = (

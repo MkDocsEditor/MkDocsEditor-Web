@@ -222,7 +222,6 @@ describe('searchWiki', () => {
         name: `Seite ${i}`,
         filesize: 0,
         modtime: '',
-        url: '',
       })
     }
     const pageText = (id: string) => (id === 'd-79' ? 'seite seite seite' : undefined)

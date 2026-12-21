@@ -21,7 +21,7 @@ const tree = {
   subsections: [
     { type: 'Section', id: 's1', name: 'Rezepte', subsections: null, documents: [], resources: [] },
   ],
-  documents: [{ type: 'Document', id: 'd1', name: 'index', filesize: 3, modtime: '', url: '' }],
+  documents: [{ type: 'Document', id: 'd1', name: 'index', filesize: 3, modtime: '' }],
   resources: [],
 }
 

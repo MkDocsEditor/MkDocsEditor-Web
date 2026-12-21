@@ -354,7 +354,6 @@ export interface ServerInfo {
   version: string
   protocolVersion: number
   backendUrl: string | null
-  wikiUrl: string | null
   webClientUrl: string | null
   setupRequired: boolean
   authDisabled: boolean

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { getConfig, loadConfig, parseConfig } from './config'
 
-const defaults = { backendUrl: 'http://default:7413', wikiUrl: '' }
+const defaults = { backendUrl: 'http://default:7413' }
 
 describe('parseConfig', () => {
   it('uses the defaults for missing or empty values', () => {
@@ -13,12 +13,9 @@ describe('parseConfig', () => {
   })
 
   it('strips trailing slashes and whitespace', () => {
-    expect(
-      parseConfig(
-        { backendUrl: ' https://api.example.com/ ', wikiUrl: 'https://wiki.example.com//' },
-        defaults,
-      ),
-    ).toEqual({ backendUrl: 'https://api.example.com', wikiUrl: 'https://wiki.example.com' })
+    expect(parseConfig({ backendUrl: ' https://api.example.com// ' }, defaults)).toEqual({
+      backendUrl: 'https://api.example.com',
+    })
   })
 
   it('ignores values that are not strings', () => {
@@ -28,7 +25,7 @@ describe('parseConfig', () => {
   it('takes a path as the backend on the origin of the app', () => {
     const origin = window.location.origin
     expect(parseConfig({ backendUrl: '/api/' }, defaults).backendUrl).toBe(`${origin}/api`)
-    expect(parseConfig({}, { backendUrl: '/api', wikiUrl: '' }).backendUrl).toBe(`${origin}/api`)
+    expect(parseConfig({}, { backendUrl: '/api' }).backendUrl).toBe(`${origin}/api`)
     expect(parseConfig({ backendUrl: 'https://wiki.example.com/api' }, defaults).backendUrl).toBe(
       'https://wiki.example.com/api',
     )

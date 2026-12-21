@@ -3,13 +3,10 @@ import { computed, ref, watch } from 'vue'
 
 import type { DocumentModel, SectionModel } from '@/api'
 import AppDialog from '@/components/common/AppDialog.vue'
-import { getConfig } from '@/config'
 import { pageTitle } from '@/markdown/pageTitle'
 import { countPrintImages, renderForPrint } from '@/markdown/print'
 import { FOLDER_PRINT_LIMITS, folderDocuments } from '@/services/folderPrint'
 import { listNames, plural } from '@/services/names'
-import { indexDocumentOf } from '@/services/treeIndex'
-import { wikiPageUrl } from '@/services/wiki'
 import { folderTexts } from '@/stores/folderTexts'
 import type { UnavailableReason } from '@/stores/folderTexts'
 import { useItemActionsStore } from '@/stores/itemActions'
@@ -242,14 +239,11 @@ async function print(): Promise<void> {
   try {
     const { printFolder } = await import('@/services/printPage')
     own.signal.throwIfAborted()
-    const index = indexDocumentOf(section)
-    const url = index ? wikiPageUrl(index.url) : null
     await printFolder({
-      folder: { title: folderTitle.value, path: tree.path(section.id), ...(url ? { url } : {}) },
+      folder: { title: folderTitle.value, path: tree.path(section.id), id: section.id },
       pages: current.documents.map((document) => {
         const path = tree.path(document.id) || `${document.name}.md`
         const text = texts.get(document.id) ?? ''
-        const pageUrl = wikiPageUrl(document.url)
         return {
           text,
           html: rendered.get(document.id),
@@ -257,15 +251,15 @@ async function print(): Promise<void> {
             title: pageTitle(text, path),
             path,
             changed: document.modtime,
-            ...(pageUrl ? { url: pageUrl } : {}),
+            id: document.id,
           },
         }
       }),
-      wikiUrl: getConfig().wikiUrl || undefined,
       resolve: (href) => {
         const item = tree.resolve(section.id, href)
         return item?.type === 'resource' ? item : undefined
       },
+      itemAt: (path) => tree.byPath(path),
       confirmMissing: askMissing,
       signal: own.signal,
       progress: (done, total) => {

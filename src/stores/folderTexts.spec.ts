@@ -16,7 +16,6 @@ const doc = (id: string, modtime = '2026-03-01T00:00:00Z'): DocumentModel => ({
   name: id,
   filesize: 1,
   modtime,
-  url: `${id}/`,
 })
 
 /**

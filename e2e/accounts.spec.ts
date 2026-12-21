@@ -39,7 +39,7 @@ test.describe('accounts', () => {
 
       const context = await browser.newContext(testInfo.project.use)
       await context.route('**/config.json', (route) =>
-        route.fulfill({ json: { backendUrl: backendBase(port, 'localhost'), wikiUrl: '' } }),
+        route.fulfill({ json: { backendUrl: backendBase(port, 'localhost') } }),
       )
       const page = await context.newPage()
       // without a token, the app explains where to find the setup link
@@ -596,7 +596,7 @@ test('too many attempts are slowed down with a clear message', async ({ browser 
   try {
     const context = await browser.newContext(testInfo.project.use)
     await context.route('**/config.json', (route) =>
-      route.fulfill({ json: { backendUrl: backendBase(port, 'localhost'), wikiUrl: '' } }),
+      route.fulfill({ json: { backendUrl: backendBase(port, 'localhost') } }),
     )
     const page = await context.newPage()
     await page.goto('/login')

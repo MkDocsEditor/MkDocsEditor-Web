@@ -14,7 +14,6 @@ const page = (id: string, name: string): DocumentModel => ({
   name,
   filesize: 0,
   modtime: '',
-  url: '',
 })
 
 describe('page meta store', () => {
