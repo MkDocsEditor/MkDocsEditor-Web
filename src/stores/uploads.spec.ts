@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 
 import { ApiClient, setApiClient } from '@/api'
 import type { Reservation, ResourceModel } from '@/api'
@@ -298,10 +299,41 @@ describe('uploads store', () => {
       list = [reservation()]
       await uploads.fetchReservations()
       expect(uploads.reservations).toBe(first)
+      // a finished file is in the tree already
+      list = [reservation(), reservation({ reservationId: 'r-old', id: 'id-old', state: 'done' })]
+      await uploads.fetchReservations()
+      expect(uploads.reservations).toBe(first)
       list = [reservation({ state: 'receiving', received: 50 })]
       await uploads.fetchReservations()
       expect(uploads.reservations).not.toBe(first)
       expect(useTreeStore().get('id-torte')).toMatchObject({ pending: { received: 50 } })
+    })
+
+    it('fetches the list at most once a second however often the tree changes', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      try {
+        let fetches = 0
+        backend({
+          'GET /reservations/': () => {
+            fetches++
+            return json({ reservations: [] })
+          },
+        })
+        await useTreeStore().load()
+        const uploads = useUploadsStore()
+        uploads.start()
+        await vi.waitFor(() => expect(fetches).toBe(1))
+        for (let i = 0; i < 20; i++) {
+          useLiveStore().reservationsVersion++
+          await nextTick()
+        }
+        expect(fetches).toBe(1)
+        // the last change still counts
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(fetches).toBe(2)
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('has none on a server without the list', async () => {

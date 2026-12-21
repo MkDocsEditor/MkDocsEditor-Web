@@ -234,13 +234,25 @@ describe('tree store', () => {
       },
     ])
     // the page that got the link: the own file, not the other one at the old path
-    expect(store.resolve('s-kuchen', 'apfel.png', 'd-apfel')?.id).toBe('final-1')
+    const before = store.pageLinks('d-apfel', ['apfel.png'])
+    expect(store.resolve('s-kuchen', 'apfel.png', before)?.id).toBe('final-1')
     // other pages mean the file that is there
-    expect(store.resolve('s-kuchen', 'apfel.png', 'd-other')?.id).toBe('r-apfel')
+    const other = store.pageLinks('d-other', ['apfel.png'])
+    expect(store.resolve('s-kuchen', 'apfel.png', other)?.id).toBe('r-apfel')
     expect(store.resolve('s-kuchen', 'apfel.png')?.id).toBe('r-apfel')
     // the server rewrote the page's links: a link to apfel.png means that file again
-    expect(store.resolve('s-kuchen', 'apfel-2.png', 'd-apfel')?.id).toBe('final-1')
-    expect(store.resolve('s-kuchen', 'apfel.png', 'd-apfel')?.id).toBe('r-apfel')
+    const after = store.pageLinks('d-apfel', ['apfel-2.png', 'apfel.png'])
+    expect(store.resolve('s-kuchen', 'apfel-2.png', after)?.id).toBe('final-1')
+    expect(store.resolve('s-kuchen', 'apfel.png', after)?.id).toBe('r-apfel')
+  })
+
+  it('ignores the same pending files a second time', async () => {
+    backend()
+    const store = useTreeStore()
+    await store.load()
+    const before = store.root
+    store.setPending([])
+    expect(store.root).toBe(before)
   })
 
   it('keeps the error of a failed load', async () => {

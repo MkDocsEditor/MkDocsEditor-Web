@@ -154,6 +154,25 @@ export const useUploadsStore = defineStore('uploads', () => {
   })
   watch(resources, (next) => tree.setPending(next))
 
+  /** A busy wiki changes its tree many times a second: the list is fetched at most this often. */
+  const FETCH_EVERY_MS = 1_000
+  let lastFetchAt = 0
+  let fetchTimer: ReturnType<typeof setTimeout> | undefined
+
+  /** Fetches the list soon: at once, or once `FETCH_EVERY_MS` passed since the last fetch. */
+  function scheduleFetch(): void {
+    if (fetchTimer !== undefined) return
+    const wait = lastFetchAt + FETCH_EVERY_MS - Date.now()
+    if (wait <= 0) {
+      void fetchReservations()
+      return
+    }
+    fetchTimer = setTimeout(() => {
+      fetchTimer = undefined
+      void fetchReservations()
+    }, wait)
+  }
+
   /** Fetches the registered files again; a call while it runs makes it run once more. */
   function fetchReservations(): Promise<void> {
     if (fetching) {
@@ -163,11 +182,18 @@ export const useUploadsStore = defineStore('uploads', () => {
     fetching = (async () => {
       do {
         fetchAgain = false
+        lastFetchAt = Date.now()
         try {
           const list = await useApi().getReservations()
+          // only what the tree shows: finished files change nothing, and this browser's own
+          // files show their progress from the queue
           const key = list
+            .filter((r) => PENDING_STATES[r.state])
             .map((r) =>
-              [r.reservationId, r.id, r.state, r.received, r.path, r.reason ?? ''].join('\u0000'),
+              (byReservation(r.reservationId)
+                ? [r.reservationId, r.id, r.path]
+                : [r.reservationId, r.id, r.state, r.received, r.path, r.reason ?? '']
+              ).join('\u0000'),
             )
             .join('\n')
           if (key !== reservationsKey) {
@@ -263,10 +289,10 @@ export const useUploadsStore = defineStore('uploads', () => {
         void fetchReservations()
       },
     )
-    // `reservations-changed`, a tree change, a new connection
+    // `reservations-changed`, a tree change, a new connection; a busy wiki sends many
     watch(
       () => useLiveStore().reservationsVersion,
-      () => void fetchReservations(),
+      () => scheduleFetch(),
     )
     void cleanUpUploads()
       .catch((error: unknown) => console.warn('mkdocseditor: could not clean up uploads', error))

@@ -7,6 +7,7 @@ import type { ResourceModel } from '@/api'
 import CopySvgButton from '@/components/resources/CopySvgButton.vue'
 import ModelPreview from '@/components/resources/ModelPreview.vue'
 import { useDebounced } from '@/composables/useDebounced'
+import { findReferences } from '@/markdown/references'
 import { isSvg } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
@@ -69,8 +70,18 @@ function holdImages(rendered: string): string {
   return template.innerHTML
 }
 
+/** The page's links, for its links to files of this browser the server placed elsewhere. */
+const pageLinks = computed(() =>
+  props.documentId
+    ? tree.pageLinks(
+        props.documentId,
+        findReferences(debounced.value).map((r) => r.destination),
+      )
+    : undefined,
+)
+
 function resolve(href: string) {
-  return props.sectionId ? tree.resolve(props.sectionId, href, props.documentId) : undefined
+  return props.sectionId ? tree.resolve(props.sectionId, href, pageLinks.value) : undefined
 }
 
 /** A 3D model in place of an image of the text: where it goes, and which file it shows. */
