@@ -107,7 +107,6 @@ async function removeOffline(item: TreeItem, pages: string[] | null): Promise<vo
     return
   }
   if (shows(item)) await leave(item)
-  if (staged) await uploads.cancel(staged.reservationId)
   await useDeletesStore().queue({
     resourceId: item.id,
     path: item.path ?? tree.path(item.id),
@@ -116,6 +115,8 @@ async function removeOffline(item: TreeItem, pages: string[] | null): Promise<vo
     modtime: item.modtime,
     backlinks: pages,
   })
+  // only once the delete is stored: until then the new version is all there is of it
+  if (staged) await uploads.cancel(staged.reservationId)
   notify.success(`Deleted “${item.name}”: the server hears of it once it can be reached`)
 }
 
@@ -158,9 +159,8 @@ async function remove(item: TreeItem | null, force = false): Promise<void> {
     await removeOffline(item, pages)
     return
   }
-  // a new version not on the server yet is given up with the file
+  // a new version not on the server yet is given up with the file, once the file is gone
   const staged = item.type === 'resource' ? useUploadsStore().stagedReplace(item.id) : undefined
-  if (staged) await useUploadsStore().cancel(staged.reservationId)
   // Leave first: the own editor of the page would count as someone who has it open. Read the
   // parent before, afterwards the tree no longer has the item.
   if (shows(item)) await leave(item)
@@ -173,6 +173,7 @@ async function remove(item: TreeItem | null, force = false): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, CLOSE_GRACE_MS))
       await deleteItem(item, force)
     }
+    if (staged) await useUploadsStore().cancel(staged.reservationId)
     notify.success(`Deleted “${item.name}”`)
   } catch (error) {
     if (!force && isInUse(error)) forcing.value = item

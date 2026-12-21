@@ -587,7 +587,8 @@ export const useUploadsStore = defineStore('uploads', () => {
 
   /**
    * The replace of a file the server does not have yet, if any: the file shows its bytes, but a
-   * delete or another replace has to name the version before it (its `base`).
+   * delete or another replace has to name the version before it (its `base`). A refused one
+   * counts too: the server never applied it, so its base is still the version there.
    */
   function stagedReplace(resourceId: string): StagedUpload | undefined {
     return records.value.find(
@@ -595,7 +596,10 @@ export const useUploadsStore = defineStore('uploads', () => {
         r.mode === 'replace' &&
         r.replaces === resourceId &&
         r.base !== undefined &&
-        (r.state === 'staged' || r.state === 'registered' || r.state === 'uploading'),
+        (r.state === 'staged' ||
+          r.state === 'registered' ||
+          r.state === 'uploading' ||
+          r.state === 'rejected'),
     )
   }
 

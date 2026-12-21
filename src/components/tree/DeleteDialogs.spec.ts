@@ -19,7 +19,7 @@ import DeleteDialogs from './DeleteDialogs.vue'
 const buttons = () => [...document.querySelectorAll<HTMLElement>('[data-testid="confirm-button"]')]
 const dialogText = () => document.querySelector('.v-overlay--active .v-card')?.textContent ?? ''
 
-async function setup(path: string, deleteStatus = 204) {
+async function setup(path: string, deleteStatus = 204, resourceStatus = 204) {
   const deletes: string[] = []
   const mock = createFetchMock({
     'GET /section/': () => json(sampleTree()),
@@ -28,6 +28,14 @@ async function setup(path: string, deleteStatus = 204) {
     'GET /resource/r-apfel/backlinks/': () => Promise.reject(new TypeError('offline')),
     'GET /resource/r-apfel/content/': () => new Response('alt'),
     'POST /reservations/': () => Promise.reject(new TypeError('offline')),
+    'DELETE /reservations/r-new-0000-0000-0000-000000000000/': () =>
+      new Response(null, { status: 204 }),
+    'DELETE /resource/r-apfel/': (r) => {
+      deletes.push(r.url)
+      return resourceStatus === 204
+        ? new Response(null, { status: 204 })
+        : json({ message: 'boom' }, resourceStatus)
+    },
     'DELETE /section/s-kuchen/': (r) => {
       deletes.push(r.url)
       return new Response(null, { status: 204 })
@@ -56,6 +64,30 @@ describe('DeleteDialogs', () => {
     document.body.innerHTML = ''
     setDeleteQueue(null)
   })
+
+  it.each([
+    [204, false],
+    [500, true],
+  ])(
+    'online, gives up a new version not on the server yet only once the file is gone (%i)',
+    async (status, kept) => {
+      vi.spyOn(crypto, 'randomUUID').mockReturnValue('r-new-0000-0000-0000-000000000000')
+      const { actions, deletes, wrapper } = await setup('/section/s-urlaub', 204, status)
+      const tree = useTreeStore()
+      const uploads = useUploadsStore()
+      expect(
+        await uploads.replace(tree.get('r-apfel') as ResourceModel, new File(['neu'], 'apfel.png')),
+      ).toBe(true)
+      expect(uploads.stagedReplace('r-apfel')).toBeDefined()
+      actions.remove(tree.get('r-apfel')!)
+      await confirmLast()
+      await vi.waitFor(() => expect(deletes).toEqual(['http://b/resource/r-apfel/']))
+      await flushPromises()
+      expect(uploads.stagedReplace('r-apfel') !== undefined).toBe(kept)
+      vi.restoreAllMocks()
+      wrapper.unmount()
+    },
+  )
 
   it('deletes a file offline with the pages of this browser that link to it, and the version the server has', async () => {
     setDeleteQueue(memoryDeleteQueue())

@@ -418,6 +418,32 @@ describe('uploads store', () => {
     expect(uploads.records.map((r) => r.reservationId)).toEqual([second.reservationId])
   })
 
+  it('takes over a refused replace too: the server never applied it', async () => {
+    const offline = () => Promise.reject(new TypeError('offline'))
+    backend({
+      'POST /reservations/': offline,
+      'DELETE /reservations/r-1-0000-0000-0000-000000000000/': offline,
+      'GET /resource/r-apfel/content/': () => new Response('alt'),
+    })
+    const tree = useTreeStore()
+    await tree.load()
+    useLiveStore().connectionLost = true
+    const uploads = useUploadsStore()
+    expect(await uploads.replace(tree.get('r-apfel') as ResourceModel, png('apfel.png', 5))).toBe(
+      true,
+    )
+    const first = uploads.stagedReplace('r-apfel')!
+    await uploadQueue().patch(first.reservationId, { state: 'rejected', reason: 'too-large' })
+    await uploads.refresh()
+    expect(uploads.stagedReplace('r-apfel')?.reservationId).toBe(first.reservationId)
+
+    vi.mocked(crypto.randomUUID).mockReturnValue('r-2-0000-0000-0000-000000000000')
+    expect(await uploads.replace(tree.get('r-apfel') as ResourceModel, png('apfel.png', 7))).toBe(
+      true,
+    )
+    expect(uploads.stagedReplace('r-apfel')!.base).toEqual(first.base)
+  })
+
   it('tags the name of a file added while the server is out of reach, also on a network', async () => {
     backend({ 'POST /reservations/': () => Promise.reject(new TypeError('offline')) })
     await useTreeStore().load()

@@ -206,6 +206,37 @@ describe('offline deletes', () => {
     expect(await ownDeletes()).toEqual([])
   })
 
+  it.each([500, 503, 429, 401])(
+    'keeps a delete queued when the server answers %i, for a later try',
+    async (status) => {
+      let failing = true
+      serve({
+        'GET /resource/f-1/backlinks/': () => json({ backlinks: [] }),
+        'DELETE /resource/f-1/': () => (failing ? json({ message: 'busy' }, status) : json({})),
+      })
+      await queueDelete(file)
+      expect(await runDeletes()).toEqual({ deleted: 0, outcome: 'failed' })
+      expect((await ownDeletes())[0]).toMatchObject({ state: 'queued' })
+      failing = false
+      expect(await runDeletes()).toEqual({ deleted: 1, outcome: 'finished' })
+    },
+  )
+
+  it('replaces a delete that stayed when the file is deleted again', async () => {
+    serve({
+      'GET /resource/f-1/backlinks/': () => json({ backlinks: [] }),
+      'DELETE /resource/f-1/': () =>
+        json({ code: 'precondition-failed', message: 'changed', details: { sha256: OTHER } }, 412),
+    })
+    await queueDelete(file)
+    await runDeletes()
+    const [stayed] = await ownDeletes()
+    expect(stayed!.state).toBe('conflict')
+    const again = await queueDelete({ ...file, sha256: OTHER })
+    expect(await ownDeletes()).toEqual([again])
+    expect(again).toMatchObject({ state: 'queued', sha256: OTHER })
+  })
+
   it('queues "Delete anyway" for the runner instead of sending it', async () => {
     let calls = 0
     const mock = serve({

@@ -140,11 +140,12 @@ export async function queueDelete(
     'resourceId' | 'path' | 'sha256' | 'backlinks' | 'size' | 'modtime' | 'confirmFirstLook'
   >,
 ): Promise<QueuedDelete> {
-  // a file whose delete is queued already: that one goes
-  const queued = (await ownDeletes()).find(
-    (r) => r.resourceId === file.resourceId && r.state === 'queued',
-  )
+  // a file whose delete is queued already: that one goes. One that stayed (a notice) is replaced:
+  // the user deleted it again, with what the file is now
+  const earlier = (await ownDeletes()).filter((r) => r.resourceId === file.resourceId)
+  const queued = earlier.find((r) => r.state === 'queued')
   if (queued) return queued
+  for (const stayed of earlier) await deleteQueue().remove(stayed.key)
   const now = Date.now()
   const record: QueuedDelete = {
     ...file,
@@ -159,7 +160,7 @@ export async function queueDelete(
 }
 
 /** What became of one delete. */
-export type Outcome = 'deleted' | 'gone' | 'conflict' | 'offline' | 'error'
+export type Outcome = 'deleted' | 'gone' | 'conflict' | 'offline' | 'error' | 'failed'
 
 /** The pages that link to a file now, by id with their path; null when the server cannot tell. */
 async function backlinksOf(resourceId: string): Promise<Map<string, string> | null> {
@@ -237,8 +238,13 @@ async function sendOne(queued: QueuedDelete): Promise<Outcome> {
       await deleteQueue().remove(record.key)
       return 'gone'
     }
-    // refused otherwise (no right to, a broken request, a server error): the file stays, with a
-    // notice to try again or keep it; the other deletes go on
+    // a server that is busy, restarts or wants a new sign-in: tried again later, as offline
+    if (error.status >= 500 || error.status === 429 || error.status === 401) {
+      console.warn('mkdocseditor: the server could not take a delete now', error)
+      return 'failed'
+    }
+    // refused for good (no right to, a broken request): the file stays, with a notice to try
+    // again or keep it; the other deletes go on
     console.warn('mkdocseditor: the server refused a delete', error)
     await deleteQueue().put({
       ...record,
@@ -275,6 +281,7 @@ export async function runDeletes(): Promise<DeleteRun> {
       try {
         const outcome = await sendOne(record)
         if (outcome === 'offline') return { deleted, outcome: 'offline' }
+        if (outcome === 'failed') return { deleted, outcome: 'failed' }
         if (outcome === 'deleted' || outcome === 'gone') deleted++
       } catch (error) {
         console.warn('mkdocseditor: a delete could not be sent', error)
