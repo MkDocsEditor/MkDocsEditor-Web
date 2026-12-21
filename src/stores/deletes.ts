@@ -33,8 +33,8 @@ export const useDeletesStore = defineStore('deletes', () => {
   let again = false
   let retryTimer: ReturnType<typeof setTimeout> | undefined
 
-  /** The deletes that stayed, for their notices. */
-  const notices = computed(() => records.value.filter((r) => r.state === 'conflict'))
+  /** The deletes that stayed or the server refused, for their notices. */
+  const notices = computed(() => records.value.filter((r) => r.state !== 'queued'))
 
   watch(records, (next) =>
     tree.setHidden(
@@ -44,6 +44,13 @@ export const useDeletesStore = defineStore('deletes', () => {
 
   async function refresh(): Promise<void> {
     records.value = (await ownDeletes()).sort((a, b) => a.createdAt - b.createdAt)
+  }
+
+  /** `refresh` for listeners: a failure is logged, the next change tries again. */
+  function refreshSoon(): void {
+    refresh().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not read the queued deletes', error)
+    })
   }
 
   /** Sends what is queued; a call while it runs makes it run once more. */
@@ -77,17 +84,22 @@ export const useDeletesStore = defineStore('deletes', () => {
   function start(): void {
     if (started) return
     started = true
-    deleteQueue().onChange(() => void refresh())
+    deleteQueue().onChange(refreshSoon)
     window.addEventListener('online', () => void run())
     // the live connection is back, or another account signed in
     watch(
       () => [useLiveStore().connectionLost, useAuthStore().user?.id] as const,
       ([lost]) => {
         if (!lost) void run()
-        else void refresh()
+        else refreshSoon()
       },
     )
-    void refresh().then(run)
+    refresh()
+      .then(run)
+      .catch((error: unknown) => {
+        console.warn('mkdocseditor: could not send the deletes', error)
+        useNotifyStore().error(error, 'Could not send the deleted files', () => void run())
+      })
   }
 
   /** Queues the delete of a file; it leaves the tree at once. */
@@ -97,16 +109,18 @@ export const useDeletesStore = defineStore('deletes', () => {
     void run()
   }
 
-  /** "Delete anyway" for a file that stayed. */
+  /**
+   * "Delete anyway" for a file that stayed, and "Try again" for a delete the server refused: queued
+   * again, and sent by the runner, under its lock and with its retries.
+   */
   async function deleteNow(key: string): Promise<void> {
     try {
-      const outcome = await deleteAnyway(key)
-      if (outcome === 'deleted' || outcome === 'gone') await tree.load()
-      if (outcome === 'offline') retryTimer = setTimeout(() => void run(), RETRY_MS)
+      await deleteAnyway(key)
     } catch (error) {
       useNotifyStore().error(error, 'Delete failed', () => void deleteNow(key))
     }
     await refresh()
+    await run()
   }
 
   /** Keeps the file: the delete is given up and its notice goes. */

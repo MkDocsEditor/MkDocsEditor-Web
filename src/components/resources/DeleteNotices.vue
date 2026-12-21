@@ -14,7 +14,8 @@ import type { QueuedDelete } from '@/sync/deletes'
 /**
  * Files deleted while the server could not be reached that stayed (`docs/offline-resources.md` of
  * the backend, section 12): someone changed them meanwhile, or more pages link to them now. Nothing
- * was deleted; the notice can delete them anyway, until it is closed.
+ * was deleted; the notice can delete them anyway, until it is closed. Deletes the server refused
+ * otherwise get a notice to try again.
  */
 const deletes = useDeletesStore()
 const tree = useTreeStore()
@@ -38,6 +39,8 @@ function deletedDetails(record: QueuedDelete): string {
 
 function text(record: QueuedDelete): string {
   const name = record.path.split('/').pop() ?? record.path
+  if (record.state === 'error')
+    return `“${name}” could not be deleted: ${record.message ?? 'the server refused it'}.`
   if (record.conflict === 'changed')
     return `“${name}” was changed since you deleted it, so it was not deleted.`
   const pages = listNames((record.newBacklinks ?? []).map((p) => p.path))
@@ -67,7 +70,7 @@ function text(record: QueuedDelete): string {
       />
     </v-card-text>
     <div
-      v-if="record.conflict === 'changed'"
+      v-if="record.state === 'conflict' && record.conflict === 'changed'"
       class="delete-notice__versions px-4 pt-2 text-body-small"
       data-testid="delete-notice-versions"
     >
@@ -101,7 +104,7 @@ function text(record: QueuedDelete): string {
         data-testid="delete-notice-delete"
         @click="deletes.deleteNow(record.key)"
       >
-        Delete anyway
+        {{ record.state === 'error' ? 'Try again' : 'Delete anyway' }}
       </v-btn>
     </v-card-actions>
   </v-card>

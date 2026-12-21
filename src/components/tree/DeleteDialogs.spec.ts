@@ -2,9 +2,14 @@ import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
+import type { ResourceModel } from '@/api'
 import { useItemActionsStore } from '@/stores/itemActions'
+import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
+import { usePagesStore } from '@/stores/pages'
 import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
+import { memoryDeleteQueue, ownDeletes, setDeleteQueue } from '@/sync/deletes'
 import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 import { mountWithPlugins } from '@/test/mount'
@@ -20,6 +25,9 @@ async function setup(path: string, deleteStatus = 204) {
     'GET /section/': () => json(sampleTree()),
     'GET /section/s-kuchen/backlinks/': () => json({ backlinks: [] }),
     'GET /document/d-apfel/backlinks/': () => json({ backlinks: [] }),
+    'GET /resource/r-apfel/backlinks/': () => Promise.reject(new TypeError('offline')),
+    'GET /resource/r-apfel/content/': () => new Response('alt'),
+    'POST /reservations/': () => Promise.reject(new TypeError('offline')),
     'DELETE /section/s-kuchen/': (r) => {
       deletes.push(r.url)
       return new Response(null, { status: 204 })
@@ -46,6 +54,38 @@ async function confirmLast(): Promise<void> {
 describe('DeleteDialogs', () => {
   afterEach(() => {
     document.body.innerHTML = ''
+    setDeleteQueue(null)
+  })
+
+  it('deletes a file offline with the pages of this browser that link to it, and the version the server has', async () => {
+    setDeleteQueue(memoryDeleteQueue())
+    const { actions, wrapper } = await setup('/section/s-urlaub')
+    useLiveStore().connectionLost = true
+    const tree = useTreeStore()
+    const uploads = useUploadsStore()
+    // a new version the server does not have yet
+    expect(
+      await uploads.replace(tree.get('r-apfel') as ResourceModel, new File(['neu'], 'apfel.png')),
+    ).toBe(true)
+    const staged = uploads.stagedReplace('r-apfel')!
+    usePagesStore().pages = new Map([
+      ['d-apfel', { text: 'Siehe ![Apfel](apfel.png)', modtime: '' }],
+      ['d-index', { text: 'Nichts', modtime: '' }],
+    ])
+    actions.remove(tree.get('r-apfel')!)
+    await flushPromises()
+    expect(dialogText()).toContain('1 page in this browser link')
+    expect(dialogText()).toContain('Links could not be checked with the server')
+    await confirmLast()
+    await vi.waitFor(async () => expect(await ownDeletes()).toHaveLength(1))
+    const [queued] = await ownDeletes()
+    expect(queued).toMatchObject({
+      resourceId: 'r-apfel',
+      sha256: staged.base!.sha256,
+      backlinks: ['d-apfel'],
+    })
+    expect(uploads.stagedReplace('r-apfel')).toBeUndefined()
+    wrapper.unmount()
   })
 
   it('deletes a folder and leaves a page inside it for the parent folder', async () => {

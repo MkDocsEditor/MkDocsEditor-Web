@@ -907,7 +907,13 @@ describe('uploads', () => {
       expect(told).toEqual(['mine'])
       const deletes = await deleteQueue().all()
       expect(deletes).toHaveLength(1)
-      expect(deletes[0]).toMatchObject({ resourceId: 'mine', sha256: COPY.sha256, backlinks: null })
+      // the pages of the first look are the user's: "Use mine" covers them
+      expect(deletes[0]).toMatchObject({
+        resourceId: 'mine',
+        sha256: COPY.sha256,
+        backlinks: null,
+        confirmFirstLook: true,
+      })
       // a start after a crash before the record went does not lose it, nor send it twice for long
       await cleanUpUploads()
       expect(await deleteQueue().all()).toHaveLength(1)
@@ -938,6 +944,40 @@ describe('uploads', () => {
       expect(await runUploads()).toBe('finished')
       expect((await replaceNotices())[0]).toMatchObject({ notice: 'kept-both' })
       expect((await deleteQueue().all()).map((d) => d.resourceId)).toEqual(['mine'])
+      setDeleteQueue(null)
+    })
+
+    it('takes the pages the notice showed as the copy’s links', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      fakeServer()
+      await stageFile({
+        reservationId: 'r-2',
+        blob: bytes(10),
+        path: 'Kitchen/photo.jpg',
+        mimeType: 'image/jpeg',
+        replace: {
+          replaces: 'final-r-2',
+          base: 'c'.repeat(64),
+          thenDelete: { ...COPY, backlinks: ['p-1'] },
+        },
+      })
+      expect(await runUploads()).toBe('finished')
+      const [queued] = await deleteQueue().all()
+      expect(queued).toMatchObject({ resourceId: 'mine', backlinks: ['p-1'] })
+      expect(queued!.confirmFirstLook).toBeUndefined()
+      setDeleteQueue(null)
+    })
+
+    it('a start leaves the finished replaces of other accounts alone', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      await stageUseMine()
+      await uploadQueue().patch('r-2', {
+        state: 'done',
+        owner: { ...currentOwner(), account: 'someone-else' },
+      })
+      await cleanUpUploads()
+      expect(await deleteQueue().all()).toEqual([])
+      expect(await uploadQueue().get('r-2')).toMatchObject({ thenDelete: COPY })
       setDeleteQueue(null)
     })
 

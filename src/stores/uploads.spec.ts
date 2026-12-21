@@ -391,6 +391,33 @@ describe('uploads store', () => {
     expect(uploads.records.map((r) => r.state)).toEqual(['rejected'])
   })
 
+  it('takes over a replace the server does not have yet, with the version before it', async () => {
+    const offline = () => Promise.reject(new TypeError('offline'))
+    backend({
+      'POST /reservations/': offline,
+      'DELETE /reservations/r-1-0000-0000-0000-000000000000/': offline,
+      'GET /resource/r-apfel/content/': () => new Response('alt'),
+    })
+    const tree = useTreeStore()
+    await tree.load()
+    useLiveStore().connectionLost = true
+    const uploads = useUploadsStore()
+    const apfel = () => tree.get('r-apfel') as ResourceModel
+    expect(await uploads.replace(apfel(), png('apfel.png', 5))).toBe(true)
+    const first = uploads.stagedReplace('r-apfel')!
+    expect(first.base!.sha256).toHaveLength(64)
+
+    vi.mocked(crypto.randomUUID).mockReturnValue('r-2-0000-0000-0000-000000000000')
+    expect(await uploads.replace(apfel(), png('apfel.png', 7))).toBe(true)
+    const second = uploads.stagedReplace('r-apfel')!
+    expect(second.reservationId).toBe('r-2-0000-0000-0000-000000000000')
+    // the server never had the first new version: the second names the version before it
+    expect(second.base).toEqual(first.base)
+    expect(second.size).toBe(7)
+    expect((await uploadQueue().get(first.reservationId))?.state).toBe('cancelled')
+    expect(uploads.records.map((r) => r.reservationId)).toEqual([second.reservationId])
+  })
+
   it('tags the name of a file added while the server is out of reach, also on a network', async () => {
     backend({ 'POST /reservations/': () => Promise.reject(new TypeError('offline')) })
     await useTreeStore().load()

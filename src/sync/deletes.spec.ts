@@ -11,6 +11,7 @@ import {
   memoryDeleteQueue,
   ownDeletes,
   queueDelete,
+  retryDelete,
   runDeletes,
   setDeleteQueue,
   UnknownVersionError,
@@ -39,6 +40,13 @@ function serve(routes: Parameters<typeof createFetchMock>[0]) {
 }
 
 const file = { resourceId: 'f-1', path: 'Kitchen/x.jpg', sha256: HASH, backlinks: ['p-1'] }
+
+/** "Delete anyway", then the runner: what became of the delete. */
+async function deleteAnywayAndRun(key: string): Promise<'deleted' | 'conflict'> {
+  expect(await deleteAnyway(key)).toBe('queued')
+  const run = await runDeletes()
+  return run.deleted > 0 ? 'deleted' : 'conflict'
+}
 
 describe('offline deletes', () => {
   beforeEach(() => {
@@ -77,7 +85,7 @@ describe('offline deletes', () => {
     const [conflict] = await ownDeletes()
     expect(conflict).toMatchObject({ state: 'conflict', conflict: 'changed', currentSha256: OTHER })
 
-    expect(await deleteAnyway(conflict!.key)).toBe('deleted')
+    expect(await deleteAnywayAndRun(conflict!.key)).toBe('deleted')
     const last = mock.requests.filter((r) => r.method === 'DELETE').at(-1)!
     expect(last.headers.get('If-Match')).toBe(`"sha256:${OTHER}"`)
     expect(await ownDeletes()).toEqual([])
@@ -113,15 +121,118 @@ describe('offline deletes', () => {
     expect(await ownDeletes()).toEqual([])
   })
 
-  it('takes the pages linking to it now as confirmed when they were not known', async () => {
+  it('keeps a file deleted offline that a page links to by now, and names the page', async () => {
+    let pages: ReturnType<typeof backlink>[] = []
+    const mock = serve({
+      'GET /resource/f-1/backlinks/': () => json({ backlinks: pages }),
+      'DELETE /resource/f-1/': () => json({}),
+    })
+    // offline the links could not be checked
+    await queueDelete({ ...file, backlinks: null })
+    // someone links it meanwhile
+    pages = [backlink('p-7', 'Garden/beds.md')]
+    expect(await runDeletes()).toEqual({ deleted: 0, outcome: 'finished' })
+    expect(mock.requests.some((r) => r.method === 'DELETE')).toBe(false)
+    const [conflict] = await ownDeletes()
+    expect(conflict).toMatchObject({
+      state: 'conflict',
+      conflict: 'linked',
+      newBacklinks: [{ id: 'p-7', path: 'Garden/beds.md' }],
+    })
+    expect(await deleteAnywayAndRun(conflict!.key)).toBe('deleted')
+  })
+
+  it('deletes a file deleted offline that no page links to', async () => {
+    serve({
+      'GET /resource/f-1/backlinks/': () => json({ backlinks: [] }),
+      'DELETE /resource/f-1/': () => json({}),
+    })
+    await queueDelete({ ...file, backlinks: null })
+    expect(await runDeletes()).toEqual({ deleted: 1, outcome: 'finished' })
+  })
+
+  it('takes the pages of the first look as confirmed for the deletes of own copies', async () => {
     const mock = serve({
       'GET /resource/f-1/backlinks/': () =>
         json({ backlinks: [backlink('p-1', 'Kitchen/index.md')] }),
       'DELETE /resource/f-1/': () => json({}),
     })
-    await queueDelete({ ...file, backlinks: null })
+    await queueDelete({ ...file, backlinks: null, confirmFirstLook: true })
     expect(await runDeletes()).toEqual({ deleted: 1, outcome: 'finished' })
     expect(mock.requests.some((r) => r.method === 'DELETE')).toBe(true)
+  })
+
+  it('keeps the pages of the first look when the version changed meanwhile', async () => {
+    const pages = [backlink('p-1', 'Kitchen/index.md')]
+    let calls = 0
+    serve({
+      'GET /resource/f-1/backlinks/': () => json({ backlinks: pages }),
+      'DELETE /resource/f-1/': () =>
+        ++calls === 1
+          ? json(
+              { code: 'precondition-failed', message: 'changed', details: { sha256: OTHER } },
+              412,
+            )
+          : json({}),
+    })
+    await queueDelete({ ...file, backlinks: null, confirmFirstLook: true })
+    await runDeletes()
+    const [conflict] = await ownDeletes()
+    expect(conflict).toMatchObject({ conflict: 'changed', backlinks: ['p-1'] })
+    expect(conflict!.confirmFirstLook).toBeUndefined()
+    // "Delete anyway" goes at once: the page of the first look is no new one
+    expect(await deleteAnywayAndRun(conflict!.key)).toBe('deleted')
+  })
+
+  it('shows a refused delete with its reason, does not hide the file, and goes on', async () => {
+    let refuse = true
+    serve({
+      'GET /resource/f-1/backlinks/': () => json({ backlinks: [] }),
+      'GET /resource/f-2/backlinks/': () => json({ backlinks: [] }),
+      'DELETE /resource/f-1/': () =>
+        refuse ? json({ code: 'forbidden', message: 'Readers may not delete.' }, 403) : json({}),
+      'DELETE /resource/f-2/': () => json({}),
+    })
+    await queueDelete(file)
+    await queueDelete({ ...file, resourceId: 'f-2', path: 'Kitchen/y.jpg' })
+    expect(await runDeletes()).toEqual({ deleted: 1, outcome: 'finished' })
+    const [refused] = await ownDeletes()
+    expect(refused).toMatchObject({ resourceId: 'f-1', state: 'error' })
+    expect(refused!.message).toContain('Readers may not delete.')
+
+    refuse = false
+    expect(await retryDelete(refused!.key)).toBe('queued')
+    expect(await runDeletes()).toEqual({ deleted: 1, outcome: 'finished' })
+    expect(await ownDeletes()).toEqual([])
+  })
+
+  it('queues "Delete anyway" for the runner instead of sending it', async () => {
+    let calls = 0
+    const mock = serve({
+      'GET /resource/f-1/backlinks/': () => json({ backlinks: [] }),
+      'DELETE /resource/f-1/': () =>
+        ++calls === 1
+          ? json(
+              { code: 'precondition-failed', message: 'changed', details: { sha256: OTHER } },
+              412,
+            )
+          : json({}),
+    })
+    await queueDelete(file)
+    await runDeletes()
+    const [conflict] = await ownDeletes()
+    expect(await deleteAnyway(conflict!.key)).toBe('queued')
+    // a second click changes nothing
+    expect(await deleteAnyway(conflict!.key)).toBe('queued')
+    expect(mock.requests.filter((r) => r.method === 'DELETE')).toHaveLength(1)
+    expect((await ownDeletes())[0]).toMatchObject({ state: 'queued', sha256: OTHER })
+  })
+
+  it('queues one delete per file', async () => {
+    const first = await queueDelete(file)
+    const second = await queueDelete({ ...file, sha256: OTHER })
+    expect(second.key).toBe(first.key)
+    expect(await ownDeletes()).toHaveLength(1)
   })
 
   it('reads the version there now when the server does not say it', async () => {
@@ -141,7 +252,7 @@ describe('offline deletes', () => {
     await runDeletes()
     const [conflict] = await ownDeletes()
     expect(conflict).toMatchObject({ conflict: 'changed', currentSha256: hash })
-    expect(await deleteAnyway(conflict!.key)).toBe('deleted')
+    expect(await deleteAnywayAndRun(conflict!.key)).toBe('deleted')
     const last = mock.requests.filter((r) => r.method === 'DELETE').at(-1)!
     expect(last.headers.get('If-Match')).toBe(`"sha256:${hash}"`)
   })
@@ -170,14 +281,14 @@ describe('offline deletes', () => {
     await runDeletes()
     pages = [...pages, backlink('p-3', 'Cellar.md')]
     const [conflict] = await ownDeletes()
-    expect(await deleteAnyway(conflict!.key)).toBe('conflict')
+    expect(await deleteAnywayAndRun(conflict!.key)).toBe('conflict')
     const [again] = await ownDeletes()
     expect(again).toMatchObject({
       conflict: 'linked',
       newBacklinks: [{ id: 'p-3', path: 'Cellar.md' }],
     })
     expect(mock.requests.some((r) => r.method === 'DELETE')).toBe(false)
-    expect(await deleteAnyway(again!.key)).toBe('deleted')
+    expect(await deleteAnywayAndRun(again!.key)).toBe('deleted')
   })
 
   it('leaves the deletes to the tab that runs them', async () => {

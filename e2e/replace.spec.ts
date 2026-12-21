@@ -317,3 +317,42 @@ test('a file deleted offline that a page links to since stays, with a notice nam
   await expect(page.getByTestId('delete-notice')).toHaveCount(0)
   expect((await folder(name)).resources.map((r) => r.name)).toEqual(['Foto.png'])
 })
+
+test('a file deleted with the dialog opened offline stays when a page links to it by then', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Ungeprueft', testInfo)
+  const section = await newFolder(name)
+  await serverFile(`${name}/Foto.png`, PNG_1)
+
+  await login(page)
+  await page.goto(`/section/${section.id}`)
+  const main = page.locator('main')
+  // seen in this tab: its version is known
+  await main.getByText('Foto.png', { exact: true }).click()
+  const image = page.getByTestId('resource-preview').locator('img').first()
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1)
+  await page.goBack()
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+
+  // offline the links cannot be checked: the dialog says so
+  await goOffline(page)
+  const confirm = page.getByTestId('confirm-button')
+  await menuAction(page, 'Foto.png', 'Delete…', confirm)
+  await expect(page.locator('.v-overlay--active .v-card')).toContainText(
+    'Links could not be checked with the server',
+  )
+  await confirm.click()
+  await expect(main.getByText('Foto.png', { exact: true })).toHaveCount(0)
+
+  // meanwhile another device writes a page that shows it
+  await pageWith('Album', section.id, '![Foto](Foto.png)\n')
+  await page.context().setOffline(false)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+
+  await expect(page.getByTestId('delete-notice-text')).toContainText('Album.md', {
+    timeout: 30_000,
+  })
+  await expect(main.getByText('Foto.png', { exact: true })).toBeVisible()
+  expect((await folder(name)).resources.map((r) => r.name)).toEqual(['Foto.png'])
+})

@@ -6,11 +6,13 @@ import { ApiError } from '@/api'
 import type { TreeItem } from '@/api'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { useBreakWarning, useExternalBacklinks } from '@/components/references/backlinks'
+import { findReferences } from '@/markdown/references'
 import { cachedResourceObjectUrl } from '@/services/resourceUrls'
 import { useDeletesStore } from '@/stores/deletes'
 import { ITEM_LABELS } from '@/services/names'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useNotifyStore } from '@/stores/notify'
+import { usePagesStore } from '@/stores/pages'
 import { useQrStore } from '@/stores/qr'
 import { useTransfersStore } from '@/stores/transfers'
 import { useTreeStore } from '@/stores/tree'
@@ -85,11 +87,15 @@ async function removeOffline(item: TreeItem, pages: string[] | null): Promise<vo
     )
     return
   }
+  const uploads = useUploadsStore()
+  // a new version not on the server yet goes with it: the server still has the one before
+  const staged = uploads.stagedReplace(item.id)
   const loaded = cachedResourceObjectUrl(item)
   let sha256: string
   try {
-    if (!loaded) throw new Error('not loaded')
-    sha256 = await sha256Hex(await (await fetch(await loaded)).blob())
+    if (staged?.base) sha256 = staged.base.sha256
+    else if (!loaded) throw new Error('not loaded')
+    else sha256 = await sha256Hex(await (await fetch(await loaded)).blob())
   } catch (error) {
     console.warn('mkdocseditor: no loaded version of a file to delete offline', error)
     notify.error(
@@ -101,6 +107,7 @@ async function removeOffline(item: TreeItem, pages: string[] | null): Promise<vo
     return
   }
   if (shows(item)) await leave(item)
+  if (staged) await uploads.cancel(staged.reservationId)
   await useDeletesStore().queue({
     resourceId: item.id,
     path: item.path ?? tree.path(item.id),
@@ -110,6 +117,24 @@ async function removeOffline(item: TreeItem, pages: string[] | null): Promise<vo
     backlinks: pages,
   })
   notify.success(`Deleted “${item.name}”: the server hears of it once it can be reached`)
+}
+
+/**
+ * The pages whose text in this browser links to `item`, or null without any page texts here:
+ * offline, the server cannot say.
+ */
+function cachedLinkingPages(item: TreeItem): string[] | null {
+  const pages = usePagesStore().pages
+  if (pages.size === 0) return null
+  const linking: string[] = []
+  for (const [id, page] of pages) {
+    const folder = tree.parentOf(id)
+    if (!folder) continue
+    const links = findReferences(page.text)
+    if (links.some((link) => tree.resolve(folder.id, link.destination)?.id === item.id))
+      linking.push(id)
+  }
+  return linking
 }
 
 /** Goes to the folder of `item`, or the files, before it goes. */
@@ -125,11 +150,17 @@ async function leave(item: TreeItem): Promise<void> {
 async function remove(item: TreeItem | null, force = false): Promise<void> {
   if (!item) return
   if (!force && useUploadsStore().serverUnreachable()) {
-    // links that could not be loaded: the pages linking to it at the first look count as seen
-    const pages = backlinks.value && [...new Set(backlinks.value.map((l) => l.source.id))]
+    // the links the dialog showed, else those of the pages in this browser: on reconnect, every
+    // other page that links to it raises a notice before it goes
+    const pages = backlinks.value
+      ? [...new Set(backlinks.value.map((l) => l.source.id))]
+      : cachedLinkingPages(item)
     await removeOffline(item, pages)
     return
   }
+  // a new version not on the server yet is given up with the file
+  const staged = item.type === 'resource' ? useUploadsStore().stagedReplace(item.id) : undefined
+  if (staged) await useUploadsStore().cancel(staged.reservationId)
   // Leave first: the own editor of the page would count as someone who has it open. Read the
   // parent before, afterwards the tree no longer has the item.
   if (shows(item)) await leave(item)
@@ -163,6 +194,20 @@ const qrWarning = computed(() => {
     ? `Stickers with the QR code ${names} then open no page, until you put the code on another one.`
     : `Stickers with the QR codes ${names} then open no page, until you put the codes on other ones.`
 })
+/**
+ * Offline the server cannot say which pages link to a file: the pages in this browser can, the
+ * others are checked once it can be reached.
+ */
+function offlineLinks(item: TreeItem): string {
+  if (item.type !== 'resource' || backlinks.value || !useUploadsStore().serverUnreachable())
+    return ''
+  const known = cachedLinkingPages(item)
+  const here =
+    known && known.length > 0
+      ? `${known.length === 1 ? '1 page' : `${known.length} pages`} in this browser link to it; those links will break. `
+      : ''
+  return `${here}Links could not be checked with the server: they are checked once it can be reached, and you are asked again if ${here ? 'other pages' : 'pages'} link to it.`
+}
 const title = computed(() => (target.value ? `Delete ${ITEM_LABELS[target.value.type]}?` : ''))
 const text = computed(() => {
   const item = target.value
@@ -171,7 +216,7 @@ const text = computed(() => {
     item.type === 'section'
       ? `The folder “${item.name}” is deleted with everything in it, for everyone.`
       : `“${item.name}” will be deleted for everyone.`
-  return [base, deleteWarning.value, qrWarning.value].filter(Boolean).join(' ')
+  return [base, deleteWarning.value, offlineLinks(item), qrWarning.value].filter(Boolean).join(' ')
 })
 
 function confirm(): void {

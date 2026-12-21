@@ -168,9 +168,11 @@ function update(reservationId: string, change: RecordChange): Promise<StagedUplo
  */
 export async function cleanUpUploads(): Promise<void> {
   const queue = uploadQueue()
+  const owner = currentOwner()
   for (const record of await queue.all()) {
-    if (record.state !== 'done') continue
-    if (record.thenDelete && sameOwner(record.owner, currentOwner())) {
+    // another account's records stay for that account: its notices and copy deletes are its own
+    if (record.state !== 'done' || !sameOwner(record.owner, owner)) continue
+    if (record.thenDelete) {
       await queueCopyDelete(record)
       await queue.patch(record.reservationId, { thenDelete: undefined })
     }
@@ -184,12 +186,14 @@ export async function cleanUpUploads(): Promise<void> {
  */
 function queueCopyDelete(record: StagedUpload): Promise<unknown> {
   const copy = record.thenDelete!
+  // the pages the user saw linking to it, else those of the first look: the choice covers them
   return queueDelete({
     resourceId: copy.id,
     path: copy.path,
     sha256: copy.sha256,
     size: record.size,
-    backlinks: null,
+    backlinks: copy.backlinks ?? null,
+    confirmFirstLook: copy.backlinks === undefined || undefined,
   })
 }
 
@@ -945,7 +949,10 @@ export async function closeReplaceNotice(reservationId: string): Promise<void> {
  * with this one (its hash is the base now), and once that is there, the copy next to it goes.
  * False when the notice is gone or its bytes are not in this browser any more.
  */
-export async function useMineInPages(reservationId: string): Promise<boolean> {
+export async function useMineInPages(
+  reservationId: string,
+  copyBacklinks?: string[],
+): Promise<boolean> {
   const queue = uploadQueue()
   const record = await queue.get(reservationId)
   const kept = record?.keptBoth
@@ -967,6 +974,7 @@ export async function useMineInPages(reservationId: string): Promise<boolean> {
           id: record.finalId,
           path: record.finalPath ?? record.path,
           sha256: record.sha256,
+          ...(copyBacklinks ? { backlinks: copyBacklinks } : {}),
         },
         documents: [],
         received: 0,

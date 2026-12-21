@@ -26,13 +26,23 @@ export interface QueuedDelete {
   size?: number
   modtime?: string
   /**
-   * The pages that linked to the file when the user confirmed, by id. Null when they were not
-   * known then: the pages linking to it at the first look count as confirmed.
+   * The pages that linked to the file when the user confirmed, by id. Null when they could not be
+   * checked then (offline): any page linking to it at the first look keeps it, with a notice.
    */
   backlinks: string[] | null
+  /**
+   * The pages linking to it at the first look count as confirmed: for the deletes of own copies
+   * ("Use mine in the pages", "Discard mine", "Delete it again"), whose links the user's choice
+   * covers.
+   */
+  confirmFirstLook?: boolean
   owner: UploadOwner
-  /** `queued` until it went; `conflict` when the file stayed, with `conflict` saying why. */
-  state: 'queued' | 'conflict'
+  /**
+   * `queued` until it went; `conflict` when the file stayed, with `conflict` saying why; `error`
+   * when the server refused the delete otherwise (`message`): the file stays, with a notice.
+   */
+  state: 'queued' | 'conflict' | 'error'
+  message?: string
   /** `changed`: the file has another version now (`currentSha256`); `linked`: more pages link to it. */
   conflict?: 'changed' | 'linked'
   /** The version there now; absent when the server did not say and it could not be read. */
@@ -125,8 +135,16 @@ export async function ownDeletes(): Promise<QueuedDelete[]> {
 
 /** Queues the delete of a file, with the version the user saw and the pages linking to it then. */
 export async function queueDelete(
-  file: Pick<QueuedDelete, 'resourceId' | 'path' | 'sha256' | 'backlinks' | 'size' | 'modtime'>,
+  file: Pick<
+    QueuedDelete,
+    'resourceId' | 'path' | 'sha256' | 'backlinks' | 'size' | 'modtime' | 'confirmFirstLook'
+  >,
 ): Promise<QueuedDelete> {
+  // a file whose delete is queued already: that one goes
+  const queued = (await ownDeletes()).find(
+    (r) => r.resourceId === file.resourceId && r.state === 'queued',
+  )
+  if (queued) return queued
   const now = Date.now()
   const record: QueuedDelete = {
     ...file,
@@ -141,7 +159,7 @@ export async function queueDelete(
 }
 
 /** What became of one delete. */
-export type Outcome = 'deleted' | 'gone' | 'conflict' | 'offline'
+export type Outcome = 'deleted' | 'gone' | 'conflict' | 'offline' | 'error'
 
 /** The pages that link to a file now, by id with their path; null when the server cannot tell. */
 async function backlinksOf(resourceId: string): Promise<Map<string, string> | null> {
@@ -170,16 +188,20 @@ async function currentHashOf(resourceId: string): Promise<string | undefined> {
  * Sends one delete: first the links (more pages than the user confirmed keep the file), then the
  * delete with the version the user saw (`If-Match`).
  */
-async function sendOne(record: QueuedDelete): Promise<Outcome> {
+async function sendOne(queued: QueuedDelete): Promise<Outcome> {
+  let record = queued
   const id = record.resourceId
   try {
-    let confirmed = record.backlinks
     const now = await backlinksOf(id)
-    if (confirmed === null) {
-      // not known when the user confirmed: the pages of now count as confirmed
-      confirmed = now ? [...now.keys()] : []
-      await deleteQueue().put({ ...record, backlinks: confirmed, updatedAt: Date.now() })
+    let confirmed = record.backlinks
+    if (record.confirmFirstLook) {
+      // the deletes of own copies: the pages of the first look are covered by the user's choice
+      confirmed = [...(confirmed ?? []), ...(now ? now.keys() : [])]
+      record = { ...record, backlinks: confirmed, confirmFirstLook: undefined }
+      await deleteQueue().put({ ...record, updatedAt: Date.now() })
     }
+    // never checked (deleted offline): every page linking to it now is one the user did not see
+    confirmed ??= []
     const added = now ? [...now].filter(([page]) => !confirmed.includes(page)) : []
     if (added.length > 0) {
       await deleteQueue().put({
@@ -215,7 +237,16 @@ async function sendOne(record: QueuedDelete): Promise<Outcome> {
       await deleteQueue().remove(record.key)
       return 'gone'
     }
-    throw error
+    // refused otherwise (no right to, a broken request, a server error): the file stays, with a
+    // notice to try again or keep it; the other deletes go on
+    console.warn('mkdocseditor: the server refused a delete', error)
+    await deleteQueue().put({
+      ...record,
+      state: 'error',
+      message: error.message,
+      updatedAt: Date.now(),
+    })
+    return 'error'
   }
 }
 
@@ -277,20 +308,24 @@ export class UnknownVersionError extends Error {
 }
 
 /**
- * "Delete anyway" for a delete that stayed: the version there now, with the pages of the notice
- * as confirmed. The links are looked at again: pages that link to it since the notice keep it, with
- * a new notice; so does a version that changed again meanwhile.
+ * "Delete anyway" for a delete that stayed: it is queued again with the version there now and the
+ * pages of the notice as confirmed, for the runner (`runDeletes`), which looks at the links again:
+ * pages that link to it since the notice keep it, with a new notice; so does a version that
+ * changed again meanwhile. `missing` when the delete is gone (sent or dropped in another tab).
  */
-export async function deleteAnyway(key: string): Promise<Outcome> {
+export async function deleteAnyway(key: string): Promise<'queued' | 'missing'> {
   const record = (await ownDeletes()).find((r) => r.key === key)
-  if (!record || record.state !== 'conflict') return 'gone'
+  if (!record) return 'missing'
+  // queued already (a second click, or a retry after an error): the runner sends it
+  if (record.state === 'queued') return 'queued'
+  if (record.state === 'error') return retryDelete(key)
   let sha256 = record.sha256
   if (record.conflict === 'changed') {
     const current = record.currentSha256 || (await currentHashOf(record.resourceId))
     if (!current) throw new UnknownVersionError(record.path.split('/').pop() ?? record.path)
     sha256 = current
   }
-  const next: QueuedDelete = {
+  await deleteQueue().put({
     ...record,
     state: 'queued',
     sha256,
@@ -299,9 +334,22 @@ export async function deleteAnyway(key: string): Promise<Outcome> {
     currentSha256: undefined,
     newBacklinks: undefined,
     updatedAt: Date.now(),
-  }
-  await deleteQueue().put(next)
-  return sendOne(next)
+  })
+  return 'queued'
+}
+
+/** "Try again" for a delete the server refused: it is queued again as it was. */
+export async function retryDelete(key: string): Promise<'queued' | 'missing'> {
+  const record = (await ownDeletes()).find((r) => r.key === key)
+  if (!record) return 'missing'
+  if (record.state === 'error')
+    await deleteQueue().put({
+      ...record,
+      state: 'queued',
+      message: undefined,
+      updatedAt: Date.now(),
+    })
+  return 'queued'
 }
 
 /** Keeps the file: the delete is given up. */

@@ -19,7 +19,7 @@ import { deviceLabel } from '@/sync/uploads'
  */
 const uploads = useUploadsStore()
 const tree = useTreeStore()
-const { pagesOf } = useLinkingPages()
+const { pagesOf, pageIdsOf } = useLinkingPages()
 
 const nameOf = (path: string) => path.split('/').pop() ?? path
 
@@ -39,6 +39,8 @@ function who(record: StagedUpload): string {
 function text(record: StagedUpload): string {
   if (record.notice === 'recreated')
     return `“${mine(record)}” had been deleted while you replaced it. Your version is back.`
+  if (!record.keptBoth)
+    return `Your new version was stored as “${mine(record)}”, next to the file that was there.`
   return `${who(record)} changed “${theirs(record)}” while you replaced it, so both versions are kept: yours is “${mine(record)}”.`
 }
 
@@ -47,6 +49,11 @@ function linkingPages(record: StagedUpload): string {
   const pages = record.keptBoth ? pagesOf(record.keptBoth.id) : null
   if (!pages) return 'The pages'
   return pages.length === 1 ? 'The page' : `The ${pages.length} pages`
+}
+
+/** The pages the notice shows linking to the own version, when known. */
+function mineIds(record: StagedUpload): string[] | null {
+  return (record.finalId && pageIdsOf(record.finalId)) || null
 }
 
 /** The file in the tree, for its picture. */
@@ -124,7 +131,7 @@ function resource(id: string | undefined): ResourceModel | undefined {
           title="Use mine in the pages"
           :subtitle="`${linkingPages(record)} linking “${theirs(record)}” show your version; “${mine(record)}” goes.`"
           data-testid="replace-notice-use-mine"
-          @click="uploads.useMine(record.reservationId)"
+          @click="uploads.useMine(record.reservationId, mineIds(record))"
         />
         <v-list-item
           title="Keep both"
@@ -137,16 +144,25 @@ function resource(id: string | undefined): ResourceModel | undefined {
           :subtitle="`“${mine(record)}” is deleted.`"
           base-color="error"
           data-testid="replace-notice-discard"
-          @click="uploads.deleteOwnVersion(record.reservationId)"
+          @click="uploads.deleteOwnVersion(record.reservationId, mineIds(record))"
         />
       </v-list>
     </template>
-    <v-card-actions v-else class="flex-wrap">
+    <div
+      v-if="
+        record.notice !== 'kept-both' && record.finalId && pagesOf(record.finalId) !== undefined
+      "
+      class="px-4 pt-1 text-body-small text-medium-emphasis"
+      data-testid="replace-notice-mine-links"
+    >
+      {{ linkedFromLabel(pagesOf(record.finalId)) }}
+    </div>
+    <v-card-actions v-if="record.notice !== 'kept-both'" class="flex-wrap">
       <v-btn
         size="small"
         color="error"
         data-testid="replace-notice-delete-again"
-        @click="uploads.deleteOwnVersion(record.reservationId)"
+        @click="uploads.deleteOwnVersion(record.reservationId, mineIds(record))"
       >
         Delete it again
       </v-btn>

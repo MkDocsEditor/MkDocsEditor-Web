@@ -79,13 +79,17 @@ export function useBreakWarning(
 }
 
 /**
- * The paths of the pages that link to files, loaded once per file id on first ask, for notices
- * that compare versions. `pagesOf` is undefined while loading and null when the server cannot tell.
+ * The pages that link to files, loaded once per file id on first ask, for notices that compare
+ * versions: `pagesOf` gives their paths, `pageIdsOf` their ids. Both are undefined while loading
+ * and null when the server cannot tell.
  */
-export function useLinkingPages(): { pagesOf(id: string): string[] | null | undefined } {
-  const pages = ref(new Map<string, string[] | null>())
+export function useLinkingPages(): {
+  pagesOf(id: string): string[] | null | undefined
+  pageIdsOf(id: string): string[] | null | undefined
+} {
+  const pages = ref(new Map<string, { id: string; path: string }[] | null>())
   const asked = new Set<string>()
-  function pagesOf(id: string): string[] | null | undefined {
+  function load(id: string): { id: string; path: string }[] | null | undefined {
     if (!asked.has(id)) {
       asked.add(id)
       externalBacklinks('resource', id)
@@ -94,14 +98,24 @@ export function useLinkingPages(): { pagesOf(id: string): string[] | null | unde
           return null
         })
         .then((links) => {
-          const paths = links && [...new Set(links.map((l) => l.source.path))]
-          pages.value = new Map(pages.value).set(id, paths)
+          const found = new Map((links ?? []).map((l) => [l.source.id, l.source.path]))
+          const list = links && [...found].map(([page, path]) => ({ id: page, path }))
+          pages.value = new Map(pages.value).set(id, list)
         })
         .catch((error: unknown) => console.warn('mkdocseditor: linking pages', error))
     }
     return pages.value.has(id) ? pages.value.get(id) : undefined
   }
-  return { pagesOf }
+  return {
+    pagesOf: (id) => {
+      const list = load(id)
+      return list && list.map((p) => p.path)
+    },
+    pageIdsOf: (id) => {
+      const list = load(id)
+      return list && list.map((p) => p.id)
+    },
+  }
 }
 
 /** "Linked from Kitchen/index.md, Garden.md", "No page links to it", or '' while unknown. */

@@ -546,9 +546,11 @@ export const useUploadsStore = defineStore('uploads', () => {
       )
       return false
     }
+    // a replace not on the server yet is taken over: the server only knows the version before it
+    const earlier = stagedReplace(resource.id)
     let base: string
     try {
-      base = await sha256Hex(await currentBytes(resource))
+      base = earlier?.base?.sha256 ?? (await sha256Hex(await currentBytes(resource)))
     } catch (error) {
       notify.error(error, `Could not replace “${resource.name}”`)
       return false
@@ -577,9 +579,24 @@ export const useUploadsStore = defineStore('uploads', () => {
       )
       return false
     }
+    if (earlier) await cancel(earlier.reservationId)
     await refresh()
     void run()
     return true
+  }
+
+  /**
+   * The replace of a file the server does not have yet, if any: the file shows its bytes, but a
+   * delete or another replace has to name the version before it (its `base`).
+   */
+  function stagedReplace(resourceId: string): StagedUpload | undefined {
+    return records.value.find(
+      (r) =>
+        r.mode === 'replace' &&
+        r.replaces === resourceId &&
+        r.base !== undefined &&
+        (r.state === 'staged' || r.state === 'registered' || r.state === 'uploading'),
+    )
   }
 
   /** "Keep both" (already done) and closing a replace notice: the notice and its bytes go. */
@@ -589,10 +606,22 @@ export const useUploadsStore = defineStore('uploads', () => {
     await refresh()
   }
 
-  /** "Use mine in the pages": the version that stayed is replaced with this one. */
-  async function useMine(reservationId: string): Promise<void> {
-    if (!(await useMineInPages(reservationId)))
-      useNotifyStore().push('This version is not in this browser any more.')
+  /**
+   * "Use mine in the pages": the version that stayed is replaced with this one, then this copy
+   * goes; `copyPages` are the pages the notice showed linking to the copy, when known.
+   */
+  async function useMine(reservationId: string, copyPages?: string[] | null): Promise<void> {
+    try {
+      if (!(await useMineInPages(reservationId, copyPages ?? undefined)))
+        useNotifyStore().push('This version is not in this browser any more.')
+    } catch (error) {
+      console.warn('mkdocseditor: could not use the own version in the pages', error)
+      useNotifyStore().error(
+        error,
+        'Could not use your version',
+        () => void useMine(reservationId, copyPages),
+      )
+    }
     await refresh()
     void run()
   }
@@ -601,17 +630,23 @@ export const useUploadsStore = defineStore('uploads', () => {
    * "Discard mine" after keep-both, and "Delete it again" after a replace brought a deleted file
    * back: this version goes, only while it is still the one there.
    */
-  async function deleteOwnVersion(reservationId: string): Promise<void> {
+  async function deleteOwnVersion(reservationId: string, pages?: string[] | null): Promise<void> {
     const record = replaceNotices.value.find((r) => r.reservationId === reservationId)
-    // the pages that link to it when it goes count as confirmed: they are the user's own
-    if (record?.finalId)
-      await useDeletesStore().queue({
-        resourceId: record.finalId,
-        path: record.finalPath ?? record.path,
-        sha256: record.sha256,
-        size: record.size,
-        backlinks: null,
-      })
+    if (!record?.finalId) {
+      useNotifyStore().push(
+        'This browser does not know which file your version became. Delete it in its folder.',
+      )
+      return
+    }
+    // the pages the notice showed, else those of the first look: the user's choice covers them
+    await useDeletesStore().queue({
+      resourceId: record.finalId,
+      path: record.finalPath ?? record.path,
+      sha256: record.sha256,
+      size: record.size,
+      backlinks: pages ?? null,
+      confirmFirstLook: pages ? undefined : true,
+    })
     await keepBoth(reservationId)
   }
 
@@ -674,6 +709,7 @@ export const useUploadsStore = defineStore('uploads', () => {
     useMine,
     deleteOwnVersion,
     serverUnreachable,
+    stagedReplace,
     reservations,
     fetchReservations,
     foreignText,

@@ -61,7 +61,11 @@ export interface StagedUpload {
    * A replace for "Use mine in the pages": once it is there, the copy the earlier replace left
    * next to it goes (a conditional delete of this id and sha256).
    */
-  thenDelete?: { id: string; path: string; sha256: string }
+  /**
+   * The copy an earlier replace left, deleted once this version is there ("Use mine in the
+   * pages"), with the pages that linked to it when the user chose so, when known.
+   */
+  thenDelete?: { id: string; path: string; sha256: string; backlinks?: string[] }
   /**
    * The tab that holds the bytes in memory, when the browser refused to store them (`TAB_ID`):
    * only that tab can send them.
