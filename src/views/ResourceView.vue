@@ -160,6 +160,8 @@ watch(
     previewFailed.value = false
     if (!id || !resource.value) return
     const item = resource.value
+    // another browser has the bytes of a file it still uploads: nothing to show yet
+    if (item.pending?.uploader) return
     try {
       if (showsModel.value && !scad.value) {
         // the model is all there is to show
@@ -246,13 +248,28 @@ async function copyPath(): Promise<void> {
         data-testid="resource-pending"
       >
         {{
-          pending.state === 'rejected'
-            ? 'The server did not take this file. It is kept in this browser until you try again or cancel.'
-            : 'This file is kept in this browser until the server has it. It uploads in the background, also after a reload.'
+          pending.uploader
+            ? pending.state === 'rejected'
+              ? 'The server did not take this file. Only the browser that added it can try again.'
+              : 'Only the browser that added this file has it. It shows here once it is uploaded.'
+            : pending.state === 'rejected'
+              ? 'The server did not take this file. It is kept in this browser until you try again or cancel.'
+              : 'This file is kept in this browser until the server has it. It uploads in the background, also after a reload.'
         }}
       </v-alert>
 
-      <div v-if="pending" class="d-flex flex-wrap ga-2 mb-4">
+      <div v-if="pending?.uploader" class="d-flex flex-wrap ga-2 mb-4">
+        <v-btn :prepend-icon="mdiContentCopy" @click="copyPath">Copy path</v-btn>
+        <v-btn
+          :prepend-icon="mdiFileTreeOutline"
+          :title="`Show in tree (${showInTreeShortcut})`"
+          data-testid="show-in-tree"
+          @click="showInTree(resource.id)"
+        >
+          Show in tree
+        </v-btn>
+      </div>
+      <div v-else-if="pending" class="d-flex flex-wrap ga-2 mb-4">
         <v-btn :prepend-icon="mdiDownload" variant="outlined" @click="download">
           Save file elsewhere
         </v-btn>

@@ -12,6 +12,7 @@ import {
   indexTree,
   linkTargetOf,
   pathOf,
+  linkedPath,
   resolveRelative,
   searchTree,
   withPendingResources,
@@ -22,6 +23,13 @@ import type { SearchHit, TreeIndex } from '@/services/treeIndex'
  * The section/document/resource tree of the wiki: the server's, with the files of this browser
  * that are not on the server yet (`setPending`) in their folders.
  */
+/** The links of a page, for `resolve` (`pageLinks`). */
+export interface PageLinks {
+  documentId: string
+  /** The wiki paths it links to. */
+  linked: ReadonlySet<string>
+}
+
 export const useTreeStore = defineStore('tree', () => {
   /** The tree as the server sent it (or as it was stored). */
   const serverRoot = shallowRef<SectionModel | null>(null)
@@ -108,9 +116,69 @@ export const useTreeStore = defineStore('tree', () => {
     return ancestorsOf(index.value, id)
   }
 
-  function resolve(fromSectionId: string, href: string): TreeItem | undefined {
+  /** A file of this browser the server placed elsewhere than its links say. */
+  interface Placed {
+    id: string
+    reservationId: string
+    /** Where the server put it. */
+    path: string
+    /** The pages this browser wrote its links into. */
+    documentIds: readonly string[]
+  }
+
+  /** Files of this browser the server placed elsewhere, by the path their links were written with. */
+  const requestedPaths = computed(() => {
+    const paths = new Map<string, Placed>()
+    for (const resource of pendingResources.value) {
+      const pending = resource.pending
+      if (pending?.requestedPath)
+        paths.set(pending.requestedPath, {
+          id: resource.id,
+          reservationId: pending.reservationId,
+          path: resource.path ?? '',
+          documentIds: pending.documentIds ?? [],
+        })
+    }
+    return paths
+  })
+  /**
+   * The wiki paths a page links to (`hrefs`, relative to its folder), for `resolve`: links this
+   * browser wrote into it go to its own files the server placed elsewhere until the page links to
+   * their new paths.
+   */
+  function pageLinks(documentId: string, hrefs: Iterable<string>): PageLinks {
+    const linked = new Set<string>()
+    if (requestedPaths.value.size > 0) {
+      const folder = parentOf(documentId)
+      const base = folder ? pathOf(index.value, folder.id) : ''
+      for (const href of hrefs) {
+        const path = linkedPath(base, href)
+        if (path !== null) linked.add(path)
+      }
+    }
+    return { documentId, linked }
+  }
+
+  /**
+   * The item a link of a page in the folder `fromSectionId` points to. `page` (`pageLinks`): a
+   * link this browser wrote into it, to a file the server placed elsewhere, goes to that file
+   * until the server rewrote the page's links, even when another file has the old path.
+   */
+  function resolve(fromSectionId: string, href: string, page?: PageLinks): TreeItem | undefined {
     const from = section(fromSectionId)
-    return from ? resolveRelative(index.value, from, href) : undefined
+    if (!from) return undefined
+    const placed = requestedPaths.value
+    const path = placed.size === 0 ? null : linkedPath(pathOf(index.value, from.id), href)
+    if (path !== null && page) {
+      const own = placed.get(path)
+      if (own && own.documentIds.includes(page.documentId) && !page.linked.has(own.path))
+        return index.value.items.get(own.id)
+    }
+    const found = resolveRelative(index.value, from, href)
+    if (found || path === null) return found
+    // a link to a file of this browser at the path it asked for, before the server rewrote it
+    const file = placed.get(path)
+    return file === undefined ? undefined : index.value.items.get(file.id)
   }
 
   function path(id: string): string {
@@ -153,7 +221,13 @@ export const useTreeStore = defineStore('tree', () => {
   const api = () => useApi()
 
   /** The files of this browser that are not on the server yet, each with its `path`. */
+  /** What `pendingResources` holds: the same files again leave the tree as it is. */
+  let pendingKey = '[]'
+
   function setPending(resources: readonly ResourceModel[]): void {
+    const key = JSON.stringify(resources)
+    if (key === pendingKey) return
+    pendingKey = key
     pendingResources.value = resources
   }
 
@@ -186,6 +260,7 @@ export const useTreeStore = defineStore('tree', () => {
     linkTarget,
     search,
     resolve,
+    pageLinks,
     reset,
     setPending,
     createSection: (parentId: string, name: string) =>

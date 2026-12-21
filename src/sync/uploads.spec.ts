@@ -699,4 +699,77 @@ describe('uploads', () => {
     await cancelUpload('r-1')
     expect(await uploadQueue().get('r-1')).toBeUndefined()
   })
+
+  it('tells when a file arrived although it was cancelled during its last chunk', async () => {
+    const { mock } = fakeServer({
+      put: () => {
+        // the cancel lands after the server took the file, before its answer is handled
+        void uploadQueue().patch('r-1', { state: 'cancelled', cancel: 'owner', sha256: '' })
+        return undefined
+      },
+    })
+    const heard: boolean[] = []
+    const off = onUploads({
+      done: (_record, _resource, _blob, afterCancel) => heard.push(afterCancel),
+    })
+    await stage()
+    expect(await runUploads()).toBe('finished')
+    off()
+    expect(heard).toEqual([true])
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+    // nothing left to cancel on the server
+    expect(mock.requests.filter((r) => r.method === 'DELETE')).toEqual([])
+  })
+
+  it('keeps a cancel through an outage, and drops it only after a month', async () => {
+    const { mock } = fakeServer()
+    await stage()
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: (input, init) =>
+          init?.method === 'DELETE'
+            ? Promise.resolve(json({ message: 'busy' }, 503))
+            : mock.fetchFn(input, init),
+      }),
+    )
+    await cancelUpload('r-1')
+    for (let i = 0; i < 25; i++) await runUploads()
+    // a busy server uses up nothing
+    expect(await uploadQueue().get('r-1')).toMatchObject({ state: 'cancelled', cancelFailures: 0 })
+    await uploadQueue().patch('r-1', { cancelledAt: Date.now() - 31 * 24 * 60 * 60 * 1000 })
+    expect(await runUploads()).toBe('finished')
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
+
+  it('drops a cancel the server refuses twenty times', async () => {
+    const { mock } = fakeServer()
+    await stage()
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: (input, init) =>
+          init?.method === 'DELETE'
+            ? Promise.resolve(json({ message: 'readers may not' }, 403))
+            : mock.fetchFn(input, init),
+      }),
+    )
+    await cancelUpload('r-1')
+    expect(await uploadQueue().get('r-1')).toMatchObject({ cancelFailures: 1 })
+    for (let i = 0; i < 18; i++) await runUploads()
+    expect(await uploadQueue().get('r-1')).toMatchObject({ cancelFailures: 19 })
+    await runUploads()
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
+
+  it('sends a file another tab gave up for lost while this tab still has its bytes', async () => {
+    const { server } = fakeServer()
+    await stage()
+    expect((await uploadQueue().get('r-1'))!.memoryTab).toBe(TAB_ID)
+    // another tab could not tell this one was open
+    await uploadQueue().patch('r-1', { state: 'rejected', reason: 'lost', message: 'gone' })
+    expect(await runUploads()).toBe('finished')
+    expect(server.received.get('r-1')).toBe(10)
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
 })

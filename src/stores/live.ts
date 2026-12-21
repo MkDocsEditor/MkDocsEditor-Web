@@ -28,6 +28,11 @@ export const useLiveStore = defineStore('live', () => {
   const feedAudiencesVersion = ref(0)
   /** Goes up when the search history may have changed, like `pinsVersion`. */
   const searchHistoryVersion = ref(0)
+  /**
+   * Goes up when the files registered for upload may have changed (`GET /reservations/`): on
+   * `reservations-changed`, after a tree change (a file is done) and after every connect.
+   */
+  const reservationsVersion = ref(0)
   let connection: EventsConnection | null = null
   let reloadRunning = false
   let reloadAgain = false
@@ -78,7 +83,10 @@ export const useLiveStore = defineStore('live', () => {
       wsUrl: (path) => api.wsUrl(path),
       createSocket: options.createSocket,
       clientName: `MkDocsEditor-Web/${import.meta.env.VITE_APP_VERSION ?? 'dev'}`,
-      onTreeChanged: () => void reloadTree(),
+      onTreeChanged: () => {
+        reservationsVersion.value++
+        void reloadTree()
+      },
       onPinsChanged: () => pinsVersion.value++,
       onFeedChanged: () => feedVersion.value++,
       onFeedAudiencesChanged: () => {
@@ -86,6 +94,7 @@ export const useLiveStore = defineStore('live', () => {
         feedVersion.value++
       },
       onSearchHistoryChanged: () => searchHistoryVersion.value++,
+      onReservationsChanged: () => reservationsVersion.value++,
       onItemsMoved: itemsMoved,
       onOnline: (documents) => (online.value = documents),
       onAccessRequests: (pending) => (pendingAccessRequests.value = pending),
@@ -96,6 +105,7 @@ export const useLiveStore = defineStore('live', () => {
         feedVersion.value++
         searchHistoryVersion.value++
         feedAudiencesVersion.value++
+        reservationsVersion.value++
       },
       onUnauthorized: options.onUnauthorized,
     })
@@ -121,6 +131,7 @@ export const useLiveStore = defineStore('live', () => {
     feedVersion,
     searchHistoryVersion,
     feedAudiencesVersion,
+    reservationsVersion,
     start,
     stop,
     usersOf,

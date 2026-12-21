@@ -52,8 +52,13 @@ const resolved = computed(() => {
   const broken: TextReference[] = []
   const folder = section.value
   if (!folder) return { used: [], uploading: [], broken }
+  // the same files as the preview: links this browser wrote go to its own files
+  const links = tree.pageLinks(
+    props.documentId,
+    references.value.map((r) => r.destination),
+  )
   for (const reference of references.value) {
-    const target = tree.resolve(folder.id, reference.destination)
+    const target = tree.resolve(folder.id, reference.destination, links)
     if (!target) broken.push(reference)
     else if (target.type === 'resource') {
       const entry = used.get(target.id)

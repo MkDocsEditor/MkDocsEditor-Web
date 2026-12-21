@@ -45,6 +45,7 @@ import type { ChangeRange, ChangeTarget } from '@/markdown/changeRanges'
 import { sectionOf } from '@/markdown/headings'
 import { withQrKeys } from '@/markdown/qrKeys'
 import { pageTitle } from '@/markdown/pageTitle'
+import { findReferences } from '@/markdown/references'
 import type { TextReference } from '@/markdown/references'
 import MarkdownPreview from '@/markdown/MarkdownPreview.vue'
 import '@/markdown/printColors.css'
@@ -602,6 +603,10 @@ async function printDocument(): Promise<void> {
     stop.signal.throwIfAborted()
     const path = tree.path(props.id) || `${page.value.name}.md`
     const folder = parentId.value
+    const links = tree.pageLinks(
+      props.id,
+      findReferences(text.value).map((r) => r.destination),
+    )
     const result = await printPage({
       text: text.value,
       title: title.value,
@@ -613,11 +618,12 @@ async function printDocument(): Promise<void> {
       },
       pagePath: path,
       resolve: (href) => {
-        const item = folder ? tree.resolve(folder, href) : undefined
+        const item = folder ? tree.resolve(folder, href, links) : undefined
         return item?.type === 'resource' ? item : undefined
       },
       itemAt: (itemPath) => tree.byPath(itemPath),
       confirmMissing: askMissing,
+      me: auth.user?.id,
       signal: stop.signal,
     })
     // the frame stays while the dialog may be open (Firefox and Safari return from print() at
@@ -921,6 +927,7 @@ async function share(): Promise<void> {
           ref="preview"
           :text="text"
           :section-id="parentId"
+          :document-id="props.id"
           :anchor="
             mode === 'split' && syncScroll && scrollDriver === 'editor' ? editorAnchor : undefined
           "

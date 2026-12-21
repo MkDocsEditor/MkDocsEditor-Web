@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 
+import UploadNotices from '@/components/resources/UploadNotices.vue'
 import { TAKES_LONG_MS } from '@/composables/useTakesLong'
+import { useUploadsStore } from '@/stores/uploads'
 import { formatSize } from '@/services/icons'
 import { useTransfersStore } from '@/stores/transfers'
 import type { Transfer } from '@/stores/transfers'
@@ -12,6 +14,7 @@ const SHOW_AFTER_MS = 700
 const SENT_SLOW_AFTER_MS = 1500
 
 const transfers = useTransfersStore()
+const uploads = useUploadsStore()
 const now = ref(Date.now())
 const ticker = setInterval(() => (now.value = Date.now()), 500)
 onBeforeUnmount(() => clearInterval(ticker))
@@ -38,7 +41,12 @@ function slow(t: Transfer): boolean {
 </script>
 
 <template>
-  <div v-if="shown.length > 0" class="transfer-indicator" aria-live="polite">
+  <div
+    v-if="shown.length > 0 || uploads.notices.length > 0"
+    class="transfer-indicator"
+    aria-live="polite"
+  >
+    <UploadNotices />
     <v-card v-for="t in shown" :key="t.id" class="mb-2" elevation="3" data-testid="transfer">
       <v-card-text class="py-4">
         <div class="d-flex ga-2 text-body-medium">

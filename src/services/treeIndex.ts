@@ -173,6 +173,32 @@ export function resolveRelative(
   return current
 }
 
+/**
+ * The path in the wiki a relative link of a page in the folder at `folderPath` points to
+ * (`Kitchen/photo.jpg`), without fragment and query; null for web addresses, anchors and links
+ * out of the wiki.
+ */
+export function linkedPath(folderPath: string, href: string): string | null {
+  if (isExternalUrl(href) || href.startsWith('#')) return null
+  const path = href.split(/[?#]/)[0] ?? ''
+  if (path === '') return null
+  const parts = path.startsWith('/') || !folderPath ? [] : folderPath.split('/')
+  for (const raw of path.split('/')) {
+    let segment: string
+    try {
+      segment = decodeURIComponent(raw)
+    } catch {
+      return null
+    }
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      if (parts.length === 0) return null
+      parts.pop()
+    } else parts.push(segment)
+  }
+  return parts.join('/')
+}
+
 export function sortByName<T extends { name: string }>(items: readonly T[]): T[] {
   return sortByText(items, (item) => item.name)
 }

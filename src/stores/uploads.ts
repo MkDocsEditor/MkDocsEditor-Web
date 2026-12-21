@@ -1,8 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 
-import { ApiError, useAuthApi } from '@/api'
-import type { ReservationDocument, ResourceModel } from '@/api'
+import { ApiError, useApi, useAuthApi } from '@/api'
+import type { Reservation, ReservationDocument, ResourceModel } from '@/api'
 import { formatSize } from '@/services/icons'
 import { pendingLabel } from '@/services/pendingUploads'
 import { encodeSegment } from '@/services/linkPath'
@@ -10,20 +10,24 @@ import { plural } from '@/services/names'
 import { forgetLocalUrl, seedResourceUrl, setLocalBytes } from '@/services/resourceUrls'
 import { sanitizeFileName, shrinkImage, stagedName } from '@/services/upload'
 import { useAuthStore } from '@/stores/auth'
+import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
 import { useTransfersStore } from '@/stores/transfers'
 import type { TransferHandle } from '@/stores/transfers'
 import { useTreeStore } from '@/stores/tree'
-import { sameOwner, uploadQueue } from '@/sync/uploadQueue'
+import { onQueueOutdated, sameOwner, uploadQueue } from '@/sync/uploadQueue'
 import type { StagedUpload } from '@/sync/uploadQueue'
 import {
+  adoptReservations,
   cancelUpload,
   cleanUpUploads,
   currentOwner,
   discardUploads,
+  dismissUpload,
   onUploads,
   reopenGate,
   retryUpload,
+  reviveLost,
   runUploads,
   runnerFree,
   stageFile,
@@ -63,6 +67,40 @@ export function pendingResource(record: StagedUpload): ResourceModel {
       received: record.received,
       reason: record.reason,
       message: record.message,
+      ...(record.finalPath && record.finalPath !== record.path
+        ? {
+            requestedPath: record.path,
+            documentIds: record.documents.flatMap((d) => (d.id ? [d.id] : [])),
+          }
+        : {}),
+    },
+  }
+}
+
+/** The states of `GET /reservations/` whose file is not in the tree yet. */
+const PENDING_STATES: Partial<
+  Record<Reservation['state'], 'registered' | 'uploading' | 'rejected'>
+> = { registered: 'registered', receiving: 'uploading', rejected: 'rejected' }
+
+/** A file another browser registered, as the tree shows it until the server has it; or null. */
+export function reservedResource(reservation: Reservation): ResourceModel | null {
+  const state = PENDING_STATES[reservation.state]
+  if (!state) return null
+  return {
+    type: 'resource',
+    id: reservation.id,
+    name: reservation.path.split('/').pop() ?? reservation.path,
+    path: reservation.path,
+    filesize: reservation.size,
+    modtime: reservation.updatedAt,
+    mimeType: reservation.mimeType,
+    pending: {
+      reservationId: reservation.reservationId,
+      state,
+      received: reservation.received,
+      reason: reservation.reason,
+      message: reservation.message,
+      uploader: { ...reservation.uploader, device: reservation.device || undefined },
     },
   }
 }
@@ -96,8 +134,85 @@ export const useUploadsStore = defineStore('uploads', () => {
   /** Whether the confirmation for dropping the files of other accounts shows. */
   const discarding = ref(false)
 
-  const resources = computed(() => records.value.map(pendingResource))
+  /** `GET /reservations/`: the files registered by every browser, this one's too. */
+  const reservations = shallowRef<Reservation[]>([])
+  let fetching: Promise<void> | null = null
+  let fetchAgain = false
+  /** What the list showed last: a fetch that changes nothing leaves the tree alone. */
+  let reservationsKey = ''
+
+  const resources = computed(() => {
+    const own = records.value.map(pendingResource)
+    // the signed-in account's files of this browser show from the queue; every other file the
+    // server knows, also one another account left in this browser, shows from the server's list
+    const here = new Set(records.value.map((r) => r.reservationId))
+    const others = reservations.value
+      .filter((r) => !here.has(r.reservationId))
+      .map(reservedResource)
+      .filter((r): r is ResourceModel => r !== null)
+    return [...own, ...others]
+  })
   watch(resources, (next) => tree.setPending(next))
+
+  /** A busy wiki changes its tree many times a second: the list is fetched at most this often. */
+  const FETCH_EVERY_MS = 1_000
+  let lastFetchAt = 0
+  let fetchTimer: ReturnType<typeof setTimeout> | undefined
+
+  /** Fetches the list soon: at once, or once `FETCH_EVERY_MS` passed since the last fetch. */
+  function scheduleFetch(): void {
+    if (fetchTimer !== undefined) return
+    const wait = lastFetchAt + FETCH_EVERY_MS - Date.now()
+    if (wait <= 0) {
+      void fetchReservations()
+      return
+    }
+    fetchTimer = setTimeout(() => {
+      fetchTimer = undefined
+      void fetchReservations()
+    }, wait)
+  }
+
+  /** Fetches the registered files again; a call while it runs makes it run once more. */
+  function fetchReservations(): Promise<void> {
+    if (fetching) {
+      fetchAgain = true
+      return fetching
+    }
+    fetching = (async () => {
+      do {
+        fetchAgain = false
+        lastFetchAt = Date.now()
+        try {
+          const list = await useApi().getReservations()
+          // only what the tree shows: finished files change nothing, and this browser's own
+          // files show their progress from the queue
+          const key = list
+            .filter((r) => PENDING_STATES[r.state])
+            .map((r) =>
+              (byReservation(r.reservationId)
+                ? [r.reservationId, r.id, r.path]
+                : [r.reservationId, r.id, r.state, r.received, r.path, r.reason ?? '']
+              ).join('\u0000'),
+            )
+            .join('\n')
+          if (key !== reservationsKey) {
+            reservationsKey = key
+            reservations.value = list
+          }
+          // a move changed the path of a file of this browser
+          if (await adoptReservations(list)) await refresh()
+        } catch (error) {
+          // a server without reservations has none; offline, the last list stays
+          if (error instanceof ApiError && error.status === 404) {
+            reservationsKey = ''
+            reservations.value = []
+          } else console.warn('mkdocseditor: could not fetch the files waiting for upload', error)
+        }
+      } while (fetchAgain)
+    })().finally(() => (fetching = null))
+    return fetching
+  }
 
   /** Reads the queue again; resolves with whether it has new files to send. */
   async function refresh(): Promise<boolean> {
@@ -136,28 +251,54 @@ export const useUploadsStore = defineStore('uploads', () => {
         }),
     )
     onUploads({
-      done(record, resource, blob) {
+      done(record, resource, blob, afterCancel) {
         // the preview switches to the server's file without downloading it again
         if (resource && blob) seedResourceUrl(resource, blob)
         forgetLocalUrl(record.reservationId)
+        if (afterCancel)
+          useNotifyStore().push(
+            `“${resource?.name ?? pendingResource(record).name}” reached the server before the cancel. Delete it there if you do not need it.`,
+          )
         void tree.load().catch((error: unknown) => {
           console.warn('mkdocseditor: could not load the tree after an upload', error)
         })
       },
     })
+    // a newer version of the app in another tab: this one cannot keep files any more
+    let toldOutdated = false
+    onQueueOutdated(() => {
+      if (toldOutdated) return
+      toldOutdated = true
+      useNotifyStore().push(
+        'A newer version of the wiki is open in another tab. Reload this tab to keep adding files.',
+      )
+    })
     window.addEventListener('online', () => void run())
+    // back to this tab: what another tab gave up for lost while this one slept goes on
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void run()
+    })
     // another account: its files, and the gate asks the server again
     watch(
       () => useAuthStore().user?.id,
       () => {
         reopenGate()
+        reservationsKey = ''
+        reservations.value = []
         void refresh().then(run)
+        void fetchReservations()
       },
+    )
+    // `reservations-changed`, a tree change, a new connection; a busy wiki sends many
+    watch(
+      () => useLiveStore().reservationsVersion,
+      () => scheduleFetch(),
     )
     void cleanUpUploads()
       .catch((error: unknown) => console.warn('mkdocseditor: could not clean up uploads', error))
       .then(refresh)
       .then(run)
+    void fetchReservations()
   }
 
   /** Says once that the server refused to register the new files at all. */
@@ -179,6 +320,8 @@ export const useUploadsStore = defineStore('uploads', () => {
     running = (async () => {
       do {
         again = false
+        // files of this tab another tab gave up for lost
+        await reviveLost()
         await refresh()
         const cancels = (await uploadQueue().all()).some((r) => r.state === 'cancelled')
         if (!cancels && !records.value.some((r) => r.state !== 'rejected')) return
@@ -206,6 +349,18 @@ export const useUploadsStore = defineStore('uploads', () => {
       } while (again)
     })().finally(() => (running = null))
     return running
+  }
+
+  /**
+   * Whether the server cannot be reached now: the browser is offline, the live connection broke,
+   * or the tree came from the stored copy. `navigator.onLine` alone says yes on a network
+   * without the server (the wiki is often only reachable at home).
+   */
+  function serverUnreachable(): boolean {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return true
+    if (useLiveStore().connectionLost) return true
+    const failure = tree.error
+    return failure instanceof ApiError && (failure.isNetworkError || failure.status >= 500)
   }
 
   /**
@@ -244,7 +399,7 @@ export const useUploadsStore = defineStore('uploads', () => {
     const section = tree.section(sectionId)
     if (!section) throw new Error('Folder not found')
     const folderPath = tree.path(sectionId)
-    const offline = typeof navigator !== 'undefined' && !navigator.onLine
+    const offline = serverUnreachable()
     const limit = await maxUploadBytes()
     const notify = useNotifyStore()
     const created: ResourceModel[] = []
@@ -333,6 +488,16 @@ export const useUploadsStore = defineStore('uploads', () => {
     await refresh()
   }
 
+  /** The files the server refused whose notice is open, oldest first. */
+  const notices = computed(() =>
+    records.value.filter((r) => r.state === 'rejected' && !r.dismissed),
+  )
+
+  async function dismiss(reservationId: string): Promise<void> {
+    await dismissUpload(reservationId)
+    await refresh()
+  }
+
   /** Drops the files of other accounts on this server: they are lost for them. */
   async function discardForeign(): Promise<void> {
     await discardUploads(foreign.value)
@@ -363,6 +528,8 @@ export const useUploadsStore = defineStore('uploads', () => {
   return {
     records,
     foreign,
+    reservations,
+    fetchReservations,
     foreignText,
     otherServers,
     otherServersText,
@@ -376,6 +543,8 @@ export const useUploadsStore = defineStore('uploads', () => {
     stage,
     retry,
     cancel,
+    notices,
+    dismiss,
     discardForeign,
     refresh,
   }

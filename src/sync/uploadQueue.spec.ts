@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installLocks } from '@/test/locks'
 
 import { idbDatabase } from './idb'
-import { TAB_ID, indexedDbUploadQueue, tabAlive } from './uploadQueue'
+import { RetiredGoneError, TAB_ID, indexedDbUploadQueue, tabAlive } from './uploadQueue'
 import type { StagedUpload } from './uploadQueue'
 
 // jsdom's Blob does not survive structured cloning; Node's does, as in a browser
@@ -69,6 +69,23 @@ describe('upload queue in IndexedDB', () => {
     expect((await queue.all()).map((r) => r.reservationId)).toEqual(['r-3'])
   })
 
+  it('replaces a record by a staged copy in one go, unless it was given up meanwhile', async () => {
+    const queue = indexedDbUploadQueue()
+    await queue.stage(record('r-1'), bytes(3))
+    await queue.stage(record('r-2'), bytes(3), { retire: { reservationId: 'r-1' } })
+    expect((await queue.all()).map((r) => r.reservationId)).toEqual(['r-2'])
+    await queue.stage(record('r-3'), bytes(3), {
+      retire: { reservationId: 'r-2', tombstone: { state: 'cancelled', sha256: '' } },
+    })
+    expect(await queue.get('r-2')).toMatchObject({ state: 'cancelled', sha256: '' })
+    expect(await queue.blob('sha-a')).toBeDefined()
+    // r-2 is a tombstone now: a copy of it must not bring it back
+    await expect(
+      queue.stage(record('r-4'), bytes(3), { retire: { reservationId: 'r-2' } }),
+    ).rejects.toBeInstanceOf(RetiredGoneError)
+    expect(await queue.get('r-4')).toBeUndefined()
+  })
+
   it('changes nothing for a record that is gone, or a change that declines', async () => {
     const queue = indexedDbUploadQueue()
     expect(await queue.patch('r-1', { state: 'registered' })).toBeUndefined()
@@ -108,7 +125,9 @@ describe('upload queue in IndexedDB', () => {
 
     it('refuses the file when it may not stay in memory (offline)', async () => {
       const queue = indexedDbUploadQueue()
-      await expect(queue.stage(record('r-1'), bytes(3), false)).rejects.toThrow('full')
+      await expect(queue.stage(record('r-1'), bytes(3), { allowMemory: false })).rejects.toThrow(
+        'full',
+      )
       expect(await queue.all()).toEqual([])
     })
   })
@@ -127,6 +146,39 @@ describe('upload queue in IndexedDB', () => {
   })
 })
 
+describe('upload queue of an older version', () => {
+  beforeEach(() => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('gets the index of hashes, keeping its files', async () => {
+    // the first build: version 1 without the index
+    const old = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open('mkdocseditor-uploads', 1)
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('queue', { keyPath: 'reservationId' })
+        request.result.createObjectStore('blobs')
+      }
+      request.onsuccess = () => resolve(request.result)
+    })
+    await new Promise<void>((resolve) => {
+      const transaction = old.transaction(['queue', 'blobs'], 'readwrite')
+      transaction.objectStore('queue').put(record('r-1'))
+      transaction.objectStore('blobs').put(bytes(3), 'sha-a')
+      transaction.oncomplete = () => resolve()
+    })
+    old.close()
+    const queue = indexedDbUploadQueue()
+    expect((await queue.all()).map((r) => r.reservationId)).toEqual(['r-1'])
+    await queue.stage(record('r-2'), bytes(3))
+    await queue.remove('r-1')
+    expect(await queue.blob('sha-a')).toBeDefined()
+    await queue.remove('r-2')
+    expect(await queue.blob('sha-a')).toBeUndefined()
+  })
+})
+
 describe('IndexedDB connection', () => {
   beforeEach(() => {
     vi.stubGlobal('indexedDB', new IDBFactory())
@@ -136,6 +188,19 @@ describe('IndexedDB connection', () => {
   const upgrade = (database: IDBDatabase) => {
     if (!database.objectStoreNames.contains('s')) database.createObjectStore('s')
   }
+
+  it('says when a newer version of the app upgraded it', async () => {
+    const newer = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open('db', 3)
+      request.onupgradeneeded = () => upgrade(request.result)
+      request.onsuccess = () => resolve(request.result)
+    })
+    newer.close()
+    const outdated = vi.fn()
+    const { transact } = idbDatabase('db', 2, upgrade, undefined, outdated)
+    await expect(transact('s', 'readonly', (store) => store.get('k'))).rejects.toThrow()
+    expect(outdated).toHaveBeenCalledOnce()
+  })
 
   it('lets go when another tab wants a newer version', async () => {
     const { transact } = idbDatabase('db', 1, upgrade)
@@ -171,8 +236,13 @@ describe('IndexedDB connection', () => {
 describe('tabAlive', () => {
   it('knows this tab, and other tabs by their lock', async () => {
     expect(await tabAlive(TAB_ID)).toBe(true)
-    // without navigator.locks it cannot tell, and assumes so
+    // without navigator.locks: by how recently it said so in localStorage
+    expect(await tabAlive('other')).toBe(false)
+    localStorage.setItem('mkdocseditor-tab-other', String(Date.now() - 10_000))
     expect(await tabAlive('other')).toBe(true)
+    localStorage.setItem('mkdocseditor-tab-other', String(Date.now() - 4 * 60_000))
+    expect(await tabAlive('other')).toBe(false)
+    localStorage.clear()
     const { locks, uninstall } = installLocks()
     try {
       expect(await tabAlive('other')).toBe(false)

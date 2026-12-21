@@ -47,8 +47,10 @@ describe('connectEvents', () => {
     const onConnectionChanged = vi.fn()
     const onPinsChanged = vi.fn()
     const onFeedChanged = vi.fn()
+    const onReservationsChanged = vi.fn()
     const connection = connectEvents({
       onItemsMoved,
+      onReservationsChanged,
       onPinsChanged,
       onFeedChanged,
       onConnectionChanged,
@@ -73,6 +75,7 @@ describe('connectEvents', () => {
       onConnectionChanged,
       onPinsChanged,
       onFeedChanged,
+      onReservationsChanged,
       connection,
       wsTicket,
     }
@@ -95,14 +98,16 @@ describe('connectEvents', () => {
     expect(onConnectionChanged.mock.calls).toEqual([[true], [false]])
   })
 
-  it('passes changes of pins and of the feed on', async () => {
-    const { sockets, onPinsChanged, onFeedChanged } = setup()
+  it('passes changes of pins, of the feed and of the files waiting for upload on', async () => {
+    const { sockets, onPinsChanged, onFeedChanged, onReservationsChanged } = setup()
     await vi.advanceTimersByTimeAsync(0)
     sockets[0]!.open()
     sockets[0]!.receive({ type: 'pins-changed' })
     sockets[0]!.receive({ type: 'feed-changed' })
+    sockets[0]!.receive({ type: 'reservations-changed' })
     expect(onPinsChanged).toHaveBeenCalledTimes(1)
     expect(onFeedChanged).toHaveBeenCalledTimes(1)
+    expect(onReservationsChanged).toHaveBeenCalledTimes(1)
   })
 
   it('passes moved items on', async () => {

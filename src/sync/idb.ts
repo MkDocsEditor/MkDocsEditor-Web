@@ -28,25 +28,29 @@ export interface IdbDatabase {
 }
 
 /**
- * Opens an IndexedDB database on first use, at `version`. `upgrade` creates its stores. The result
+ * Opens an IndexedDB database on first use, at `version`. `upgrade` creates its stores, or
+ * changes those of `oldVersion` in the upgrade's `transaction`. The result
  * of a request resolves once its transaction is committed: a full disk only fails at that point.
  *
  * The connection closes when another tab wants a newer version (`versionchange`), so that tab is
  * not kept waiting; the next request opens it again. `onBlocked` hears when this tab waits for
- * older tabs to let go of the database.
+ * older tabs to let go of the database, `onOutdated` when a newer version of the app upgraded it
+ * (this tab must be reloaded).
  */
 export function idbDatabase(
   databaseName: string,
   version: number,
-  upgrade: (database: IDBDatabase, oldVersion: number) => void,
+  upgrade: (database: IDBDatabase, oldVersion: number, transaction: IDBTransaction) => void,
   onBlocked: () => void = () =>
     console.warn(`mkdocseditor: ${databaseName} waits for other tabs to close it`),
+  onOutdated: () => void = () => undefined,
 ): IdbDatabase {
   let database: Promise<IDBDatabase> | null = null
   const open = () =>
     (database ??= new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(databaseName, version)
-      request.onupgradeneeded = (event) => upgrade(request.result, event.oldVersion)
+      request.onupgradeneeded = (event) =>
+        upgrade(request.result, event.oldVersion, request.transaction!)
       request.onblocked = onBlocked
       request.onsuccess = () => {
         const opened = request.result
@@ -61,6 +65,8 @@ export function idbDatabase(
       }
       request.onerror = () => {
         database = null
+        // a newer version of the app upgraded the database in another tab
+        if (request.error?.name === 'VersionError') onOutdated()
         reject(request.error)
       }
     }))

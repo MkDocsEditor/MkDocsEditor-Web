@@ -7,11 +7,13 @@ import type { ResourceModel } from '@/api'
 import CopySvgButton from '@/components/resources/CopySvgButton.vue'
 import ModelPreview from '@/components/resources/ModelPreview.vue'
 import { useDebounced } from '@/composables/useDebounced'
+import { findReferences } from '@/markdown/references'
 import { isSvg } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
 import { pendingLabel, placeholderUrl } from '@/services/pendingUploads'
 import { resourceObjectUrl } from '@/services/resourceUrls'
+import { useAuthStore } from '@/stores/auth'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 
@@ -25,6 +27,8 @@ const props = defineProps<{
   text: string
   /** Folder of the document, for relative links and images. */
   sectionId?: string
+  /** The page itself: its links to files of this browser the server placed elsewhere. */
+  documentId?: string
   /** Where the editor is (split mode, while it drives); the preview shows the same place. */
   anchor?: ScrollAnchor
 }>()
@@ -66,8 +70,18 @@ function holdImages(rendered: string): string {
   return template.innerHTML
 }
 
+/** The page's links, for its links to files of this browser the server placed elsewhere. */
+const pageLinks = computed(() =>
+  props.documentId
+    ? tree.pageLinks(
+        props.documentId,
+        findReferences(debounced.value).map((r) => r.destination),
+      )
+    : undefined,
+)
+
 function resolve(href: string) {
-  return props.sectionId ? tree.resolve(props.sectionId, href) : undefined
+  return props.sectionId ? tree.resolve(props.sectionId, href, pageLinks.value) : undefined
 }
 
 /** A 3D model in place of an image of the text: where it goes, and which file it shows. */
@@ -192,15 +206,22 @@ async function loadImages(): Promise<void> {
       continue
     }
     delete img.dataset.keepUntil
-    if (item.pending && isModel(item)) {
-      const label = pendingLabel(item.pending, item.filesize)
+    if (item.pending && (item.pending.uploader || isModel(item))) {
+      // another browser still uploads it, or a model of this one has no viewer yet: a box says so
+      const label = pendingLabel(item.pending, item.filesize, undefined, useAuthStore().user?.id)
       const pendingKey = `${item.id} pending ${label}`
       if (img.dataset.resourceKey === pendingKey) continue
       img.dataset.resourceKey = pendingKey
       img.dataset.resourceId = item.id
       img.classList.remove('preview-image-missing')
+      img.classList.add('preview-image-pending')
+      img.title = label
       img.src = placeholderUrl(img.alt || item.name, label)
       continue
+    }
+    if (img.classList.contains('preview-image-pending')) {
+      img.classList.remove('preview-image-pending')
+      img.removeAttribute('title')
     }
     const key = `${item.id} ${item.modtime} ${item.filesize}`
     // a failed image is asked for again: the server may be back
