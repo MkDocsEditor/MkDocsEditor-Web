@@ -501,6 +501,15 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     return A.view(old, [...heads]).content
   }
 
+  /**
+   * Leaves the record without an owner where it is (its text is not kept aside for good) and
+   * stores the current copy as the account's own.
+   */
+  function leaveRecord(): void {
+    copy.leaveUnowned()
+    if (!closed) copy.schedule()
+  }
+
   /** The message of the status: what happened to set-aside edits, and the read-only hint. */
   function statusMessage(): string | undefined {
     const parts = [keptMessage, readOnly ? READ_ONLY_MESSAGE : undefined].filter(Boolean)
@@ -543,6 +552,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     for (const actor of message.actors ?? []) authors.rememberUser(actor)
 
     const before = text()
+    /** The set-aside copy of a record without an owner, which stays until that copy is safe. */
+    let keptUnowned: Promise<boolean | null> | null = null
     if (doc && epoch === serverEpoch) {
       // Same lineage: keep our copy (with offline edits) and let the sync loop merge.
     } else {
@@ -585,6 +596,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       discardLocalEdits = false
       emit(diffText(before, text()))
       if (kept) tellKept(UNMERGED, kept)
+      if (kept && copy.isUnowned) keptUnowned = kept
     }
 
     syncState = A.initSyncState()
@@ -598,8 +610,18 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     updateUnsynced()
     markReady()
     flush()
-    if (copy.isUnowned) void copy.keepUnowned()
-    else copy.schedule()
+    if (copy.isUnowned) {
+      if (keptUnowned) {
+        // the record without an owner only goes once its text is kept aside for good
+        const record = keptUnowned
+        void record.then(
+          (durable) => (durable === true ? copy.keepUnowned() : leaveRecord()),
+          leaveRecord,
+        )
+      } else {
+        void copy.keepUnowned()
+      }
+    } else copy.schedule()
     presence.resolve()
     authors.publish()
     authors.refresh()

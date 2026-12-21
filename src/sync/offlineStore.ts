@@ -185,6 +185,16 @@ export function indexedDbStore(): OfflineStore {
   )
   const fallback = memoryStore()
 
+  async function keys(): Promise<string[]> {
+    try {
+      const stored = (await withStore('readonly', (s) => s.getAllKeys())) as string[]
+      return [...new Set([...stored, ...(await fallback.keys())])]
+    } catch (error) {
+      console.warn('mkdocseditor: could not list the local copies, using memory', error)
+      return fallback.keys()
+    }
+  }
+
   return {
     async get(id) {
       // a write that failed went to memory, also while reading works
@@ -217,18 +227,8 @@ export function indexedDbStore(): OfflineStore {
         throw error
       }
     },
-    async keys() {
-      try {
-        const keys = (await withStore('readonly', (s) => s.getAllKeys())) as string[]
-        return [...new Set([...keys, ...(await fallback.keys())])]
-      } catch (error) {
-        console.warn('mkdocseditor: could not list the local copies, using memory', error)
-        return fallback.keys()
-      }
-    },
-    async keptKeys() {
-      return (await this.keys()).filter((key) => key.startsWith(REFUSED_PREFIX))
-    },
+    keys,
+    keptKeys: async () => (await keys()).filter((key) => key.startsWith(REFUSED_PREFIX)),
     async claim(id) {
       const locks = (globalThis.navigator as Navigator | undefined)?.locks
       if (!locks) return fallback.claim(id)

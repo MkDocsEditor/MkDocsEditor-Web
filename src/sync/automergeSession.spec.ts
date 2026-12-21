@@ -1127,29 +1127,46 @@ describe('Automerge session: records without an owner', () => {
     expect((await raw.get('doc-1'))!.actorId).toBe(record.actorId)
   })
 
-  it('keeps a record without server heads aside for its account when a new epoch cannot take its edits', async () => {
-    const server = new FakeSyncServer(A, 'Hallo\n')
-    const raw = memoryStore()
-    const record = await olderRecord(server, raw)
-    await raw.put({ ...record, serverHeads: [] })
-    server.restartWithNewEpoch('Hallo\nVon Git.\n')
-    server.offline = false
+  for (const durable of [true, false]) {
+    it(`keeps a record without server heads aside for its account when a new epoch cannot take its edits (${durable ? 'stored' : 'only in memory'})`, async () => {
+      const server = new FakeSyncServer(A, 'Hallo\n')
+      const memory = memoryStore()
+      const raw: OfflineStore = {
+        ...memory,
+        put: async (copy) => {
+          await memory.put(copy)
+          return durable
+        },
+      }
+      const record = await olderRecord(server, raw)
+      await raw.put({ ...record, serverHeads: [] })
+      server.restartWithNewEpoch('Hallo\nVon Git.\n')
+      server.offline = false
 
-    const anna = open(server, 'anna', raw)
-    await vi.waitFor(() => expect(anna.status.value.connection).toBe('online'))
-    expect(anna.getText()).toBe('Hallo\nVon Git.\n')
-    await vi.waitFor(() => expect(anna.status.value.keptVersion).toBe(1))
-    // the store is in memory: the message says so
-    expect(anna.status.value.message).toMatch(/could not be merged.*only kept until this tab/)
-    await vi.waitFor(async () =>
-      expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe('Hallo\nVon Git.\n'),
-    )
-    // the record became a kept copy of the account, which the page lists
-    await vi.waitFor(async () => expect(await raw.get('doc-1')).toBeUndefined())
-    const kept = await keptCopies(raw, 'anna', 'doc-1')
-    expect(kept.map((c) => c.actorId)).toEqual([record.actorId])
-    expect(A.load<{ content: string }>(kept[0]!.bytes).content).toBe('Hallo\nvon Anna\n')
-  })
+      const anna = open(server, 'anna', raw)
+      await vi.waitFor(() => expect(anna.status.value.connection).toBe('online'))
+      expect(anna.getText()).toBe('Hallo\nVon Git.\n')
+      await vi.waitFor(() => expect(anna.status.value.keptVersion).toBe(1))
+      expect(anna.status.value.message).toMatch(
+        durable
+          ? /could not be merged.*kept in this browser/
+          : /could not be merged.*only kept until this tab/,
+      )
+      await vi.waitFor(async () =>
+        expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe('Hallo\nVon Git.\n'),
+      )
+      // a kept copy of the account, which the page lists
+      const kept = await keptCopies(raw, 'anna', 'doc-1')
+      expect(kept.map((c) => c.actorId)).toEqual([record.actorId])
+      expect(A.load<{ content: string }>(kept[0]!.bytes).content).toBe('Hallo\nvon Anna\n')
+      // the record goes only when its kept copy outlives the tab; else it stays where it is
+      await new Promise((r) => setTimeout(r, 20))
+      await vi.waitFor(async () => {
+        const left = await raw.get('doc-1')
+        expect(left && content(left)).toBe(durable ? undefined : 'Hallo\nvon Anna\n')
+      })
+    })
+  }
 
   it('follows a rename and still ends up with its owner', async () => {
     const server = new FakeSyncServer(A, 'Hallo\n')

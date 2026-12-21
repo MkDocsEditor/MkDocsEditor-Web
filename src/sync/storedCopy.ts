@@ -155,9 +155,14 @@ export function createStoredCopy(options: StoredCopyOptions) {
       const oldId = storedId
       storedId = newId
       await persist()
-      await options.store.delete(oldId)
-      // its copies set aside move along, or "Kept copies" would not find them any more
-      await moveKeptCopies(options.store, oldId, newId)
+      try {
+        await options.store.delete(oldId)
+        // its copies set aside move along, or "Kept copies" would not find them any more
+        await moveKeptCopies(options.store, oldId, newId)
+      } catch (error) {
+        // the copy is under the new id already: the claims follow it all the same
+        console.warn(`mkdocseditor: could not clean up the local copies of ${oldId}`, error)
+      }
       if (closed) {
         claim()
         return
