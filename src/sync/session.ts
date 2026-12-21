@@ -131,6 +131,11 @@ export interface SessionStatus {
   unsynced: boolean
   /** Human readable reason for `closed`, `offline` or a read-only state. */
   message?: string
+  /**
+   * Why a `closed` session will not connect again, where the server decided it: the page is gone,
+   * its changes are too large, or the server does not take this connection.
+   */
+  failure?: 'deleted' | 'too-large' | 'refused'
   /** Counts the copies this session set aside ("Kept copies"); changes with every one. */
   keptVersion?: number
 }
@@ -186,6 +191,8 @@ export interface DocumentSession {
   ): () => void
   /** Closes the connection. Unsynced edits stay persisted by implementations that support it. */
   close(): void
+  /** Resolves once the closed session wrote its stored copy and gave it up. */
+  readonly released?: Promise<void>
 }
 
 /** Applies a list of sequential changes to a string. */

@@ -26,15 +26,19 @@ import {
 import type { DiscardOutcome } from '@/sync/localPages'
 import { landedElsewhere, pageQueue } from '@/sync/pageQueue'
 import type { StagedPage } from '@/sync/pageQueue'
-import { sendUnsent } from '@/sync/unsentPages'
+import { retryStuck, sendUnsent, unsentDueIn } from '@/sync/unsentPages'
 import { registerStaged, registerUntilAnswered, reopenGate } from '@/sync/uploads'
 
 /** After a registration that could not reach the server, the next one starts this much later. */
 const RETRY_MS = 60_000
 /** Pages and folders that got a new reservation id go again at once, this often in a run. */
 const MAX_RENEWALS = 5
-/** How soon to look again whether an open page sent its text, or was closed before it did. */
-const UNSENT_BUSY_MS = 2_000
+
+/** The name of an item of this browser, as it is on the server or as it was asked for. */
+export function nameOf(record: StagedPage): string {
+  const path = record.finalPath ?? record.path
+  return (path.split('/').pop() ?? path).replace(/\.md$/i, '')
+}
 
 /** The item of a record, as the tree shows it. */
 export function treeItemOf(record: StagedPage): LocalTreeItem {
@@ -98,38 +102,37 @@ export const useLocalPagesStore = defineStore('localPages', () => {
           .map((r) => r.reservationId),
       ]),
   )
+  /** Pages whose latest text the server will not take, with their notice open. */
+  const stuck = computed(() => records.value.filter((r) => r.unsent && r.stuck && !r.stuckClosed))
+
   let sending = false
   let sendTimer: ReturnType<typeof setTimeout> | undefined
-  /** The pages of the last attempt: another one does not wait for its timer. */
-  let tried: ReadonlySet<string> = new Set()
 
-  /** Sends the text of closed pages in `unsent`; `now` also when a later attempt is planned. */
+  /** Sends the text of closed pages that is due; `now` also what is planned for later. */
   function sendLaterText(now = false): void {
-    if (!started || sending || unsent.value.size === 0) return
-    if (sendTimer !== undefined && !now && [...unsent.value].every((id) => tried.has(id))) return
-    // the connection coming back calls again
-    if (!navigator.onLine || useLiveStore().connectionLost) return
+    if (!started || sending) return
     clearTimeout(sendTimer)
-    sendTimer = undefined
+    const wait = unsentDueIn(records.value)
+    // the connection coming back calls again
+    if (wait === null || !navigator.onLine || useLiveStore().connectionLost) return
+    if (wait > 0 && !now) {
+      sendTimer = setTimeout(() => sendLaterText(), wait)
+      return
+    }
     sending = true
-    tried = unsent.value
-    void sendUnsent()
+    void sendUnsent({
+      now,
+      onKept: (record) =>
+        useNotifyStore().push(
+          `The server did not take the latest text of “${nameOf(record)}”. It is kept in this browser: open the page, under “Kept copies”.`,
+          'warning',
+        ),
+    })
       .catch((error: unknown) => {
         console.warn('mkdocseditor: could not send the text of new pages', error)
-        return 'failed' as const
       })
-      .then((left) => {
-        sending = false
-        if (left !== 'none')
-          sendTimer = setTimeout(
-            () => {
-              sendTimer = undefined
-              sendLaterText()
-            },
-            left === 'busy' ? UNSENT_BUSY_MS : RETRY_MS,
-          )
-        return refresh()
-      })
+      .finally(() => (sending = false))
+      .then(refresh)
       .catch((error: unknown) => console.warn('mkdocseditor: could not read the new pages', error))
   }
 
@@ -281,14 +284,26 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     void run()
   }
 
-  /** Saves the text of a refused page as a file. */
+  /** "Try again" for a page whose latest text the server did not take. */
+  async function sendStuck(id: string): Promise<void> {
+    await retryStuck(id)
+    await refresh()
+  }
+
+  /** Closes the notice of such a page: it stays marked, and its text in this browser. */
+  async function closeStuck(id: string): Promise<void> {
+    await pageQueue().patch(id, { stuckClosed: true })
+    await refresh()
+  }
+
+  /** Saves the text of a refused page, or of one the server lacks the latest text of, as a file. */
   async function saveAsFile(record: StagedPage): Promise<void> {
     const text = await localPageText(record.reservationId)
     if (text === null) {
       useNotifyStore().error(new Error('The page is not in this browser any more.'))
       return
     }
-    downloadText(record.path.split('/').pop() ?? record.path, text)
+    downloadText(`${nameOf(record)}.md`, text)
   }
 
   /**
@@ -319,6 +334,9 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     notices,
     keptBoth,
     incomplete,
+    stuck,
+    sendStuck,
+    closeStuck,
     record,
     currentId,
     saveAsFile,

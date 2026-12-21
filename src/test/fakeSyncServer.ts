@@ -135,7 +135,7 @@ export class FakeSyncServer {
       wsUrl: (path) => `ws://fake${path}`,
       getAuthorship: async () => null,
       getDocument: async (id) => {
-        if (this.deleted) throw new ApiError('not found', 404)
+        if (this.deleted) throw new ApiError('not found', 404, 'not-found')
         return { id }
       },
     }

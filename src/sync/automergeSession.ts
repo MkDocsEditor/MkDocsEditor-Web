@@ -64,6 +64,8 @@ export interface AutomergeSessionOptions {
   clientName?: string
   /** The features of the server, for `presence-indexes`; none without. */
   features?: Promise<readonly string[]>
+  /** Waited for before the stored copy is opened: a session in the background gives it up. */
+  startAfter?: Promise<void>
   /** Waited for before every connect, after a rename: the uploads' gate. */
   beforeConnect?: () => Promise<void>
   /** The session's actor in the page changed (a new epoch): files linked from it register again. */
@@ -84,8 +86,11 @@ export interface LocalPageHooks {
   onChange(listener: () => void): () => void
   /** The copy is under the page's new id now: the record and what names the page follow. */
   completeRenew(oldId: string): Promise<void>
-  /** The session stored its copy: a tab that only reads the page follows. */
-  saved(): void
+  /**
+   * The session stored its copy: a tab that only reads the page follows. `durable`: the copy
+   * outlives this tab.
+   */
+  saved(id: string, durable: boolean): void
   /** The session wrote the server's answer into its stored copy. */
   applied(id: string): Promise<void>
   /** The server has all of the page since then. */
@@ -233,12 +238,13 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     documentId: () => documentId,
     snapshot: () => (copy.isUnowned ? null : currentSnapshot()),
     onLateClaim: (existing) => {
-      const taken = !existing || mergeStoredCopy(existing)
+      const taken = !existing || (doc ? mergeStoredCopy(existing) : adoptLate(existing))
       if (taken) checkLocal?.()
       return taken
     },
-    onPersisted: () => {
-      if (isPlaceholderEpoch(epoch)) options.localPages?.saved()
+    waiting: () => doc === null,
+    onPersisted: (durable) => {
+      if (isPlaceholderEpoch(epoch) || adopting) options.localPages?.saved(documentId, durable)
     },
   })
   const connection = createConnection({
@@ -380,8 +386,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     try {
       await options.api.getDocument(documentId)
     } catch (error) {
-      if (!closed && error instanceof ApiError && error.status === 404 && !error.movedTo) {
-        fail(doc ? DELETED_MESSAGE : 'This page does not exist any more.')
+      if (!closed && error instanceof ApiError && error.isGone) {
+        fail(doc ? DELETED_MESSAGE : 'This page does not exist any more.', 'deleted')
       }
     }
   }
@@ -400,8 +406,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     discardLocalEdits = true
   }
 
-  function fail(message: string): void {
-    setStatus({ connection: 'closed', readOnly: true, message })
+  function fail(message: string, failure?: SessionStatus['failure']): void {
+    setStatus({ connection: 'closed', readOnly: true, message, failure })
     shutdown(false)
     if (!isReady) rejectReady(new Error(message))
   }
@@ -414,7 +420,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         // A changed role also closes with 4003, and the next connection applies it. A second
         // refusal in a row means that the server really does not want this connection.
         if (refused) {
-          fail('The server refused this connection.')
+          fail('The server refused this connection.', 'refused')
           return
         }
         refused = true
@@ -422,10 +428,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         connection.scheduleReconnect()
         return
       case CLOSE_DELETED:
-        fail(DELETED_MESSAGE)
+        fail(DELETED_MESSAGE, 'deleted')
         return
       case CLOSE_PROTOCOL_ERROR:
-        fail('Connection error (protocol). Please reload the page.')
+        fail('Connection error (protocol). Please reload the page.', 'refused')
         return
       case CLOSE_RATE_LIMITED:
         // the server takes the changes again later: no attempt before then, not even on a key
@@ -433,7 +439,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         return
       case CLOSE_TOO_LARGE:
         // no reconnect: it would send the same changes again; they stay in the stored copy
-        fail(TOO_LARGE_MESSAGE)
+        fail(TOO_LARGE_MESSAGE, 'too-large')
         return
       case CLOSE_RENAMED:
         // reconnect with the new id
@@ -539,6 +545,33 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     updateUnsynced()
     scheduleFlush()
     return true
+  }
+
+  /**
+   * The stored copy, which another session held when this one started, came before the server's
+   * text: the page starts with it. The hello of a connection under way did not name its epoch and
+   * actor, so that starts over.
+   */
+  function adoptLate(existing: StoredCopy): boolean {
+    if (closed || discardLocalEdits || isPlaceholderEpoch(existing.epoch)) return false
+    adoptStoredCopy(existing)
+    noteUnsent()
+    connection.restart()
+    return true
+  }
+
+  /** The page has text the server did not have when it was adopted: its record hears when it has. */
+  function noteUnsent(): void {
+    options.localPages
+      ?.record(documentId)
+      .then((record) => {
+        if (closed || !record?.unsent) return
+        adopting = true
+        updateUnsynced()
+      })
+      .catch((error: unknown) => {
+        console.warn('mkdocseditor: could not read the record of a page', error)
+      })
   }
 
   /** Editing works offline on a persisted copy; the server merges it after the reconnect. */
@@ -906,11 +939,13 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       console.error(error)
       return
     }
+    await options.startAfter
     if (closed) return
     try {
       const stored = await copy.open(documentId)
       if (stored && !closed) {
         adoptStoredCopy(stored)
+        if (!isPlaceholderEpoch(epoch)) noteUnsent()
       } else if (!stored && !copy.claimed && !closed) {
         // another tab holds the copy: a page the server does not have yet is only there
         const other = await options.store.get(documentId)
@@ -921,6 +956,9 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           readOnly = true
           setStatus({ readOnly: true, message: OTHER_TAB_MESSAGE })
         }
+        // the holder may give it up soon (a session in the background): without the server, the
+        // text is only there
+        if (!doc) copy.schedule()
       }
     } catch (error) {
       console.error('mkdocseditor: could not load the local copy', error)
@@ -943,6 +981,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     authorship: authors.authorship,
     me,
     ready,
+    released: copy.released,
     getText: text,
     sharedRevision: () => (serverHeads.length > 0 ? [...serverHeads].sort().join('.') : null),
     linkSource: () => (epoch ? { documentId, actorId, epoch } : null),

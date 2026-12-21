@@ -102,13 +102,9 @@ export async function ownPages(): Promise<StagedPage[]> {
 }
 
 /**
- * The pages the server adopted that may have text only here: typed since the registration, or its
- * answer is not in the stored copy yet (the page was just closing).
+ * Whether the server adopted a page that may have text only here: typed since the registration, or
+ * its answer is not in the stored copy yet (the page was just closing).
  */
-export async function unsentPages(): Promise<StagedPage[]> {
-  return (await ownPages()).filter(isUnsent)
-}
-
 export function isUnsent(record: StagedPage): boolean {
   if (answerOf(record) === null || record.discarded) return false
   return record.unsent === true || !record.applied
@@ -265,8 +261,20 @@ async function linkingPages(
   return found
 }
 
-/** Whether the text of a page is only in the memory of another tab that is still open. */
-async function inOtherTab(record: StagedPage): Promise<boolean> {
+/**
+ * Notes whether the browser stored the latest text of a page of this browser, or only this tab has
+ * it in memory.
+ */
+export async function noteStored(id: string, durable: boolean): Promise<void> {
+  if (!durable) holdTabLock()
+  await update(id, (r) => {
+    const memoryTab = durable ? undefined : TAB_ID
+    return r.memoryTab === memoryTab ? null : { memoryTab }
+  })
+}
+
+/** Whether the latest text of a page is only in the memory of another tab that is still open. */
+export async function inOtherTab(record: StagedPage): Promise<boolean> {
   const tab = record.memoryTab
   return tab !== undefined && tab !== TAB_ID && (await tabAlive(tab))
 }
@@ -279,6 +287,8 @@ async function prepare(
 ): Promise<Prepared | null> {
   const base = { reservationId: record.reservationId, type: record.type, path: record.path }
   if (record.type === 'section') return { record, item: base, bytes: 1024 }
+  // the text is in the memory of another tab, which registers it
+  if (await inOtherTab(record)) return null
   let copy: StoredCopy | undefined
   try {
     copy = await store.get(record.reservationId, true)
@@ -288,8 +298,6 @@ async function prepare(
     return null
   }
   if (!copy) {
-    // the text is in the memory of another tab, which registers it
-    if (await inOtherTab(record)) return null
     await update(record.reservationId, (r) =>
       r.state === 'staged'
         ? {
@@ -477,6 +485,8 @@ export async function applyStoredAnswer(
 ): Promise<boolean> {
   const answer = answerOf(record)
   if (!answer || record.applied) return false
+  // the tab that has the text applies the answer to it
+  if (await inOtherTab(record)) return false
   const release = await store.claim(record.reservationId)
   if (!release) return false
   try {
@@ -491,7 +501,7 @@ export async function applyStoredAnswer(
         serverHeadsUnusable: !usable || undefined,
         savedAt: Date.now(),
       }
-      await store.put(copy)
+      await noteStored(record.reservationId, await store.put(copy))
     }
     const unsent = copy !== undefined && !(await copySynced(copy))
     await update(record.reservationId, { applied: true, unsent: unsent || undefined })
@@ -555,6 +565,8 @@ export async function finishRenew(
   if (!record?.renewTo) return false
   const newId = record.renewTo
   if (record.type === 'document') {
+    // the tab that has the text moves it
+    if (await inOtherTab(record)) return false
     const release = await store.claim(reservationId)
     if (!release) return false
     try {
@@ -562,7 +574,6 @@ export async function finishRenew(
       // also without a copy: a move cut short after the copy went goes on here
       await moveKeptCopies(store, reservationId, newId)
       const copy = await store.get(reservationId, true)
-      if (!copy && (await inOtherTab(record))) return false
       if (copy) {
         // written under the new id before the old record goes: a crash leaves two, never none
         await store.put({

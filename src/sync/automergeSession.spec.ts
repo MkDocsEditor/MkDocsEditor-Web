@@ -754,6 +754,28 @@ describe('Automerge session: answers of the server', () => {
     expect(anna.session.getText()).toBe('weg')
   })
 
+  it('keeps reconnecting when a proxy answers 404 while the backend restarts', async () => {
+    const server = new FakeSyncServer(A, 'da')
+    const api = server.api('anna')
+    // no code of the backend
+    const getDocument = vi.fn(() => Promise.reject(new ApiError('404 page not found', 404)))
+    const session = createAutomergeSession({
+      documentId: server.documentId,
+      automerge: A,
+      api: { ...api, getDocument },
+      store: memoryStore(),
+      createSocket: server.socketFactory,
+      timing,
+    })
+    sessions.push(session)
+    await vi.waitFor(() => expect(session.status.value.connection).toBe('online'))
+    server.deleted = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(getDocument).toHaveBeenCalled())
+    server.deleted = false
+    await vi.waitFor(() => expect(session.status.value.connection).toBe('online'))
+  })
+
   it('keeps reconnecting when the upgrade fails but the page exists', async () => {
     const server = new FakeSyncServer(A, 'da')
     const api = server.api('anna')

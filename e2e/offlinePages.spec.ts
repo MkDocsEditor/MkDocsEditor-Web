@@ -437,6 +437,36 @@ for (const reload of [false, true]) {
   })
 }
 
+test('a page opened while its text is sent in the background shows that text at once', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Gleichzeitig', testInfo)
+  const section = await newFolder(name)
+  await login(page)
+  const restore = await cutRegistrations(page, 'lose-answer')
+  await page.goto(`/section/${section.id}`)
+  const id = await createPage(page, 'Seite')
+  await expect.poll(async () => (await folder(name))!.documents.map((d) => d.id)).toEqual([id])
+  await typeAt(page, 'end', 'Danach.')
+  await expect.poll(() => storedCopyText(page, id)).toContain('Danach.')
+  await page.goBack()
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+
+  // the session in the background gets no answer
+  const tickets = '**/api/auth/ws-ticket/'
+  const asked = page.waitForRequest(tickets)
+  await page.context().route(tickets, () => undefined)
+  await restore()
+  await asked
+  await openEntry(page, 'Seite')
+  await expect.poll(() => editorText(page), { timeout: 5_000 }).toContain('Danach.')
+
+  await page.context().unroute(tickets)
+  await expect.poll(() => documentContent(id), { timeout: 40_000 }).toContain('Danach.')
+  expect((await documentContent(id)).match(/Danach\./g)).toHaveLength(1)
+  await expect(state(page)).toHaveAttribute('title', 'Saved')
+})
+
 test('text typed while the answer is on its way arrives although the page is closed', async ({
   page,
 }, testInfo) => {

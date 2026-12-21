@@ -4,14 +4,17 @@ import { serverFeatures } from '@/services/serverFeatures'
 import { loadAutomerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import { localCopies } from './localCopies'
-import { completeRenew, headsUsable } from './localPages'
-import { pageQueue } from './pageQueue'
+import { endBackground } from './backgroundSessions'
+import { completeRenew, headsUsable, noteStored } from './localPages'
+import { SENT, pageQueue } from './pageQueue'
 import { pageActorChanged, uploadGate } from './uploads'
 import type { DocumentSession } from './session'
 
 export interface SessionOptions {
   /** The server renamed the document (or a folder above it); the session follows by itself. */
   onRenamed?: (newDocumentId: string) => void
+  /** A session without a view, which ends when the page is opened (`backgroundSessions.ts`). */
+  background?: boolean
 }
 
 /**
@@ -47,17 +50,23 @@ export function createDocumentSession(
     onRenamed: options.onRenamed,
     clientName: `MkDocsEditor-Web/${import.meta.env.VITE_APP_VERSION ?? 'dev'}`,
     features: serverFeatures(),
+    startAfter: options.background ? undefined : endBackground(documentId),
     beforeConnect: () => uploadGate(),
     localPages: {
       record: (id) => pageQueue().get(id),
       onChange: (listener) => pageQueue().onChange(listener),
       completeRenew,
-      saved: () => pageQueue().copySaved(),
+      saved: (id, durable) => {
+        pageQueue().copySaved()
+        noteStored(id, durable).catch((error: unknown) => {
+          console.warn('mkdocseditor: could not note where a new page is stored', error)
+        })
+      },
       applied: async (id) => {
         await pageQueue().patch(id, { applied: true, unsent: true })
       },
       synced: async (id) => {
-        await pageQueue().patch(id, (r) => (r.unsent ? { unsent: undefined } : null))
+        await pageQueue().patch(id, (r) => (r.unsent ? SENT : null))
       },
       headsUsable,
     },

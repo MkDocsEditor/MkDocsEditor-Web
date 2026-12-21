@@ -32,6 +32,7 @@ const noticeCount = computed(
     uploads.replaceNotices.length +
     deletes.notices.length +
     localPages.notices.length +
+    localPages.stuck.length +
     localPages.keptBoth.length,
 )
 const now = ref(Date.now())

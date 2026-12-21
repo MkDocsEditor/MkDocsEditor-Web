@@ -62,6 +62,14 @@ export class ApiError extends Error {
     return this.status === 404 && moved && typeof moved.id === 'string' ? moved : null
   }
 
+  /**
+   * The backend says that it does not have the item. A 404 without its code comes from somewhere
+   * else, a reverse proxy while the backend restarts for example, and says nothing about the item.
+   */
+  get isGone(): boolean {
+    return this.status === 404 && this.code === 'not-found' && !this.movedTo
+  }
+
   get isUnauthorized(): boolean {
     return this.status === 401
   }

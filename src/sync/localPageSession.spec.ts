@@ -14,16 +14,19 @@ import {
   completeRenew,
   createLocalPage,
   headsUsable,
+  isUnsent,
+  noteStored,
+  ownPages,
   renew,
   retryPage,
-  unsentPages,
 } from './localPages'
 import { memoryStore } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
-import { isPlaceholderEpoch, memoryPageQueue, pageQueue, setPageQueue } from './pageQueue'
+import { SENT, isPlaceholderEpoch, memoryPageQueue, pageQueue, setPageQueue } from './pageQueue'
 import { memoryUploadQueue, setUploadQueue } from './uploadQueue'
 import type { DocumentSession } from './session'
-import { sendUnsent } from './unsentPages'
+import { endBackground } from './backgroundSessions'
+import { retryStuck, sendUnsent, unsentDueIn } from './unsentPages'
 
 let A: typeof Automerge
 beforeAll(async () => {
@@ -49,17 +52,21 @@ const hooks: LocalPageHooks = {
   record: (id) => pageQueue().get(id),
   onChange: (listener) => pageQueue().onChange(listener),
   completeRenew,
-  saved: () => pageQueue().copySaved(),
+  saved: (id, durable) => {
+    pageQueue().copySaved()
+    void noteStored(id, durable)
+  },
   applied: async (id) => {
     await pageQueue().patch(id, { applied: true, unsent: true })
   },
   synced: async (id) => {
-    await pageQueue().patch(id, { unsent: undefined })
+    await pageQueue().patch(id, (r) => (r.unsent ? SENT : null))
   },
   headsUsable,
 }
 
 const sessions: DocumentSession[] = []
+const unsentPages = async () => (await ownPages()).filter(isUnsent)
 
 /** A session of a page of this browser, with the sockets it opened. */
 function open(
@@ -304,7 +311,7 @@ describe('a page of this browser the server does not have yet', () => {
       await cleanUpPages(store)
       expect((await unsentPages()).map((r) => r.reservationId)).toEqual([id])
       expect(server.text).not.toContain('Spaeter')
-      expect(await sendUnsent(store, (page) => open(server, store, page).session)).toBe('none')
+      await sendUnsent({ store, openSession: (page) => open(server, store, page).session })
       expect(server.text.match(/Spaeter/g)).toHaveLength(1)
       expect(await unsentPages()).toEqual([])
     })
@@ -312,11 +319,17 @@ describe('a page of this browser the server does not have yet', () => {
     it('is left to an open page, and sent once that closed', async () => {
       const { id, server } = await closedPage()
       const release = (await store.claim(id))!
-      const send = () => sendUnsent(store, (page) => open(server, store, page).session)
-      expect(await send()).toBe('busy')
+      const send = () =>
+        sendUnsent({
+          store,
+          openSession: (page) => open(server, store, page).session,
+          now: true,
+        })
+      await send()
       expect(await unsentPages()).toHaveLength(1)
       release()
-      expect(await send()).toBe('none')
+      await send()
+      expect(await unsentPages()).toEqual([])
       expect(server.text).toContain('Spaeter')
     })
 
@@ -334,20 +347,206 @@ describe('a page of this browser the server does not have yet', () => {
       session.close()
       expect(await unsentPages()).toHaveLength(1)
       server.offline = false
-      await vi.waitFor(async () =>
-        expect(await sendUnsent(store, (page) => open(server, store, page).session)).toBe('none'),
-      )
+      await session.released
+      await sendUnsent({ store, openSession: (page) => open(server, store, page).session })
+      expect(await unsentPages()).toEqual([])
       expect(server.text.match(/Spaeter/g)).toHaveLength(1)
+    })
+
+    it('ends for an editor that opens the page, which shows the text without the server', async () => {
+      const { id, server } = await closedPage()
+      const hanging = { ...server.api('anna'), wsTicket: () => new Promise<never>(() => undefined) }
+      const openHanging = (startAfter?: Promise<void>) => {
+        const session = createAutomergeSession({
+          documentId: id,
+          automerge: A,
+          api: hanging,
+          store,
+          timing,
+          localPages: hooks,
+          startAfter,
+        })
+        sessions.push(session)
+        return session
+      }
+      const sending = sendUnsent({ store, openSession: () => openHanging() })
+      await vi.waitFor(() => expect(sessions.at(-1)?.getText()).toContain('Spaeter'))
+      const editor = openHanging(endBackground(id))
+      await editor.ready
+      expect(editor.getText()).toContain('Spaeter')
+      await sending
+      expect(await unsentPages()).toHaveLength(1)
+      // it is the editor's now: soon again, not after the pause of a failure
+      const due = unsentDueIn(await unsentPages())!
+      expect(due).toBeLessThanOrEqual(2_000)
+    })
+
+    it('is asked for only once the session in the background gave it up', async () => {
+      const { id, server } = await closedPage()
+      await cleanUpPages(store)
+      const claim = vi.spyOn(store, 'claim')
+      let givenUp!: () => void
+      const session = createAutomergeSession({
+        documentId: id,
+        automerge: A,
+        api: server.api('anna'),
+        store,
+        createSocket: server.socketFactory,
+        timing,
+        localPages: hooks,
+        startAfter: new Promise((resolve) => (givenUp = resolve)),
+      })
+      sessions.push(session)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(claim).not.toHaveBeenCalled()
+      givenUp()
+      await session.ready
+      expect(session.getText()).toContain('Spaeter')
+    })
+
+    it('shows the text of a copy another session gives up late, and connects with it', async () => {
+      const { id, server } = await closedPage()
+      await cleanUpPages(store)
+      const release = (await store.claim(id))!
+      const api = server.api('anna')
+      let tickets = 0
+      const sockets: FakeSocket[] = []
+      const session = createAutomergeSession({
+        documentId: id,
+        automerge: A,
+        // the first request never gets an answer
+        api: {
+          ...api,
+          wsTicket: () => (tickets++ === 0 ? new Promise<never>(() => undefined) : api.wsTicket()),
+        },
+        store,
+        createSocket: () => {
+          sockets.push(server.socketFactory())
+          return sockets.at(-1)!
+        },
+        timing,
+        localPages: hooks,
+      })
+      sessions.push(session)
+      await vi.waitFor(() => expect(tickets).toBe(1))
+      release()
+      await vi.waitFor(() => expect(session.getText()).toContain('Spaeter'), { timeout: 3_000 })
+      await vi.waitFor(() => expect(server.text).toContain('Spaeter'))
+      expect(sockets[0]!.sent[0]).toMatchObject({
+        epoch: 'epoch-new',
+        actorId: (await store.get(id))!.actorId,
+      })
+      await vi.waitFor(async () => expect(await unsentPages()).toEqual([]))
+    })
+
+    it('waits longer after a failure, also while another page is open', async () => {
+      const { id: failing } = await closedPage()
+      const { id: opened } = await closedPage()
+      const release = (await store.claim(opened))!
+      const tried: string[] = []
+      const send = () =>
+        sendUnsent({
+          store,
+          openSession: (page) => {
+            tried.push(page)
+            throw new Error('no session')
+          },
+        })
+      await send()
+      const due = async (id: string) =>
+        unsentDueIn((await unsentPages()).filter((r) => r.reservationId === id))
+      expect(await due(opened)).toBeLessThanOrEqual(2_000)
+      expect(await due(failing)).toBeGreaterThan(30_000)
+      await send()
+      expect(tried).toEqual([failing])
+      release()
+    })
+
+    it.each([
+      ['read-only', (server: FakeSyncServer) => server.readOnlyUsers.add('anna')],
+      [
+        'too-large',
+        (server: FakeSyncServer) => {
+          const connect = server.socketFactory
+          server.socketFactory = () => {
+            const socket = connect()
+            setTimeout(() => socket.serverClose(1009), 5)
+            return socket
+          }
+        },
+      ],
+    ])('gives up on text the server never takes (%s), until asked again', async (why, refuse) => {
+      const { id, server } = await closedPage()
+      const connect = server.socketFactory
+      refuse(server)
+      let attempts = 0
+      const send = () =>
+        sendUnsent({
+          store,
+          now: true,
+          openSession: (page) => {
+            attempts++
+            return open(server, store, page).session
+          },
+        })
+      await send()
+      const [record] = await unsentPages()
+      expect(record).toMatchObject({ stuck: why })
+      expect(unsentDueIn([record!])).toBeNull()
+      await send()
+      expect(attempts).toBe(1)
+
+      server.readOnlyUsers.clear()
+      server.socketFactory = connect
+      await retryStuck(id)
+      await send()
+      expect(await unsentPages()).toEqual([])
+      expect((await pageQueue().get(id))!.stuck).toBeUndefined()
+      expect(server.text).toContain('Spaeter')
+    })
+
+    it('leaves text in the memory of another tab to that tab', async () => {
+      const { id, server } = await closedPage()
+      localStorage.setItem('mkdocseditor-tab-other', String(Date.now()))
+      await pageQueue().patch(id, { memoryTab: 'other' })
+      // what this tab sees: no copy
+      const here = memoryStore()
+      const sent = () =>
+        sendUnsent({
+          store: here,
+          now: true,
+          openSession: (page) => open(server, here, page).session,
+        })
+      await cleanUpPages(here)
+      await sent()
+      expect((await pageQueue().get(id))!.applied).toBeUndefined()
+      // the other tab applied the answer, and has not sent the later text yet
+      await pageQueue().patch(id, { applied: true, unsent: true })
+      await sent()
+      expect(await unsentPages()).toHaveLength(1)
+      localStorage.removeItem('mkdocseditor-tab-other')
+    })
+
+    it('does not take the 404 of a proxy for a deleted page', async () => {
+      const { id, server } = await closedPage()
+      const mock = createFetchMock({
+        [`GET /document/${id}/`]: () => new Response('<h1>404</h1>', { status: 404 }),
+      })
+      setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+      server.deleted = true
+      await sendUnsent({ store, openSession: (page) => open(server, store, page).session })
+      expect((await pageQueue().get(id))!.state).toBe('done')
+      expect(await unsentPages()).toHaveLength(1)
     })
 
     it('becomes a refused page when the page was deleted on the server', async () => {
       const { id, server } = await closedPage()
       const mock = createFetchMock({
-        [`GET /document/${id}/`]: () => json({ message: 'gone' }, 404),
+        [`GET /document/${id}/`]: () => json({ message: 'gone', code: 'not-found' }, 404),
       })
       setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
       server.deleted = true
-      expect(await sendUnsent(store, (page) => open(server, store, page).session)).toBe('none')
+      await sendUnsent({ store, openSession: (page) => open(server, store, page).session })
       expect(await pageQueue().get(id)).toMatchObject({ state: 'rejected', reason: 'page-deleted' })
       // created again, with the text
       await retryPage(id, store)
