@@ -42,25 +42,25 @@ export const useLocalPagesStore = defineStore('localPages', () => {
   let retryTimer: ReturnType<typeof setTimeout> | undefined
 
   /** Refused pages and folders whose notice is not closed. */
-  const notices = computed(() => records.value.filter((r) => r.state === 'rejected' && !r.dismissed))
+  const notices = computed(() =>
+    records.value.filter((r) => r.state === 'rejected' && !r.dismissed),
+  )
 
   watch(records, (next) =>
     tree.setLocal(
       next
         .filter((r) => !r.discarded)
-        .map(
-          (r): LocalTreeItem => ({
-            type: r.type,
-            id: r.finalId ?? r.reservationId,
-            path: (r.state === 'done' ? r.finalPath : undefined) ?? r.path,
-            local: {
-              reservationId: r.reservationId,
-              state: r.state,
-              ...(r.reason ? { reason: r.reason } : {}),
-              ...(r.message ? { message: r.message } : {}),
-            },
-          }),
-        ),
+        .map((r): LocalTreeItem => ({
+          type: r.type,
+          id: r.finalId ?? r.reservationId,
+          path: (r.state === 'done' ? r.finalPath : undefined) ?? r.path,
+          local: {
+            reservationId: r.reservationId,
+            state: r.state,
+            ...(r.reason ? { reason: r.reason } : {}),
+            ...(r.message ? { message: r.message } : {}),
+          },
+        })),
     ),
   )
 

@@ -134,7 +134,7 @@ describe('pages created in this browser', () => {
 
   it('registers again under a new id when the server knows the id; the copy and links follow', async () => {
     let first = true
-    const calls = serve((item) => {
+    const calls = serve(() => {
       if (!first) return {}
       first = false
       return { state: 'rejected', reason: 'id-exists', path: undefined, id: undefined }

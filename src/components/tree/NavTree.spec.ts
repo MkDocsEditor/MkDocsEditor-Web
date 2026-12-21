@@ -9,6 +9,7 @@ import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { createFetchMock, json, reservationsRoute } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
+import { memoryPageQueue, setPageQueue } from '@/sync/pageQueue'
 import { mountWithPlugins } from '@/test/mount'
 
 import CreateDialogs from './CreateDialogs.vue'
@@ -46,6 +47,8 @@ describe('NavTree', () => {
 
 /** The tree with the dialogs of the app shell, on a fake server. */
 async function treeWithDialogs(extraRoutes: Parameters<typeof createFetchMock>[0] = {}) {
+  // pages created in one test stay out of the next
+  setPageQueue(memoryPageQueue())
   const mock = createFetchMock({ 'GET /section/': () => json(sampleTree()), ...extraRoutes })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
   const WithDialogs = defineComponent({
@@ -82,42 +85,39 @@ describe('NavTree context menu of a folder', () => {
     document.body.innerHTML = ''
   })
 
-  it('creates a page in the folder and opens it', async () => {
-    const { wrapper, router, requests } = await treeWithDialogs({
-      'POST /document/': () =>
-        json({ type: 'document', id: 'd-new', name: 'Rom', filesize: 0, modtime: '' }),
-    })
+  it('creates a page in the folder in this browser and opens it', async () => {
+    const reservations = reservationsRoute()
+    const { wrapper, router } = await treeWithDialogs(reservations.routes)
     await pick(wrapper, 's-urlaub', 'item-new-document')
     expect(document.body.textContent).toContain('New page')
     await enterName('Rom.md')
-    const post = requests.find((r) => r.method === 'POST')
-    expect(JSON.parse(post?.body as string)).toEqual({ parent: 's-urlaub', name: 'Rom' })
-    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/document/d-new'))
+    await vi.waitFor(() =>
+      expect(router.currentRoute.value.fullPath).toMatch(/^\/document\/[0-9a-f-]{36}$/),
+    )
+    const id = String(router.currentRoute.value.params.id)
     // the editor puts the cursor where the text of the new page begins
-    expect(takeCreated('d-new')).toBe(true)
+    expect(takeCreated(id)).toBe(true)
+    await vi.waitFor(() =>
+      expect(reservations.items).toContainEqual(
+        expect.objectContaining({ reservationId: id, type: 'document', path: 'Urlaub/Rom.md' }),
+      ),
+    )
     wrapper.unmount()
   })
 
-  it('creates a folder in the folder', async () => {
-    const { wrapper, requests } = await treeWithDialogs({
-      'POST /section/': () =>
-        json({
-          type: 'section',
-          id: 's-new',
-          name: 'Rom',
-          documents: [],
-          subsections: [],
-          resources: [],
-        }),
-    })
+  it('creates a folder in the folder in this browser', async () => {
+    const reservations = reservationsRoute()
+    const { wrapper } = await treeWithDialogs(reservations.routes)
     await pick(wrapper, 's-urlaub', 'item-new-section')
     expect(document.body.textContent).toContain('New folder')
     await enterName('Rom')
-    const post = requests.find((r) => r.method === 'POST')
-    expect(post?.url).toContain('/section/')
-    expect(JSON.parse(post?.body as string)).toEqual({ parent: 's-urlaub', name: 'Rom' })
     await vi.waitFor(() =>
       expect(useNotifyStore().queue.map((n) => n.text)).toContain('Created folder “Rom”'),
+    )
+    await vi.waitFor(() =>
+      expect(reservations.items).toContainEqual(
+        expect.objectContaining({ type: 'section', path: 'Urlaub/Rom' }),
+      ),
     )
     wrapper.unmount()
   })

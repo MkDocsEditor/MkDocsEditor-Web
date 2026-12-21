@@ -406,8 +406,7 @@ export async function uploadGate(timeoutMs = GATE_TIMEOUT_MS): Promise<void> {
   let staged: number
   try {
     staged =
-      (await stagedPages()).length +
-      (await ownUploads()).filter((r) => r.state === 'staged').length
+      (await stagedPages()).length + (await ownUploads()).filter((r) => r.state === 'staged').length
   } catch (error) {
     console.warn('mkdocseditor: could not read the upload queue', error)
     return

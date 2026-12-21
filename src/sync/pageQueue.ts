@@ -65,8 +65,7 @@ export function isPlaceholderEpoch(epoch: string | null | undefined): boolean {
 const PLACEHOLDER_PREFIX = 'local:'
 
 /** A change of a record: fields to set, or a function of the current record (null: none). */
-export type PageChange =
-  Partial<StagedPage> | ((record: StagedPage) => Partial<StagedPage> | null)
+export type PageChange = Partial<StagedPage> | ((record: StagedPage) => Partial<StagedPage> | null)
 
 export interface PageQueue {
   all(): Promise<StagedPage[]>

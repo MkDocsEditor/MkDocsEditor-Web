@@ -8,6 +8,7 @@ import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { createFetchMock, json, reservationsRoute } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
+import { memoryPageQueue, setPageQueue } from '@/sync/pageQueue'
 import { mountWithPlugins } from '@/test/mount'
 
 import CreateDialogs from '@/components/tree/CreateDialogs.vue'
@@ -15,6 +16,8 @@ import CreateDialogs from '@/components/tree/CreateDialogs.vue'
 import SectionView from './SectionView.vue'
 
 async function setup(id?: string, extraRoutes: Parameters<typeof createFetchMock>[0] = {}) {
+  // pages created in one test stay out of the next
+  setPageQueue(memoryPageQueue())
   const mock = createFetchMock({ 'GET /section/': () => json(sampleTree()), ...extraRoutes })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
   // the name dialog lives in the app shell
@@ -82,55 +85,63 @@ describe('SectionView', () => {
     wrapper.unmount()
   })
 
-  it('keeps the name dialog open and says why when creating fails', async () => {
-    let status = 409
-    const { wrapper, router } = await setup('s-urlaub', {
-      'POST /document/': () =>
-        status === 200
-          ? json({ type: 'document', id: 'd-new', name: 'Rom', filesize: 0, modtime: '' })
-          : json({ message: 'Rom already exists' }, status),
-    })
+  /** Opens "New page" and types `name`; returns the confirm action. */
+  async function newPage(wrapper: Awaited<ReturnType<typeof setup>>['wrapper'], name: string) {
     await wrapper.find('[data-testid="create-fab"]').trigger('click')
     await flushPromises()
     ;(document.querySelector('[data-testid="create-document"]') as HTMLElement).click()
     await flushPromises()
     const input = document.querySelector('[data-testid="name-input"] input') as HTMLInputElement
-    input.value = 'Rom'
-    input.dispatchEvent(new Event('input'))
-    await flushPromises()
-    const confirm = () =>
-      (document.querySelector('[data-testid="name-confirm"]') as HTMLElement).click()
+    const type = async (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      await flushPromises()
+    }
+    await type(name)
+    return {
+      type,
+      confirm: () =>
+        (document.querySelector('[data-testid="name-confirm"]') as HTMLElement).click(),
+    }
+  }
 
-    confirm()
-    await flushPromises()
+  it('keeps the name dialog open and says why when the name is taken', async () => {
+    const { wrapper, router } = await setup('s-kuchen', reservationsRoute().routes)
+    const dialog = await newPage(wrapper, 'apfelkuchen')
+    dialog.confirm()
     await vi.waitFor(() => expect(document.body.textContent).toContain('This name already exists.'))
     expect(document.querySelector('[data-testid="name-input"]')).not.toBeNull()
     expect(useNotifyStore().queue).toEqual([])
 
-    status = 200
-    confirm()
-    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/document/d-new'))
+    await dialog.type('Zwetschgenkuchen')
+    dialog.confirm()
+    await vi.waitFor(() =>
+      expect(router.currentRoute.value.fullPath).toMatch(/^\/document\/[0-9a-f-]{36}$/),
+    )
     wrapper.unmount()
   })
 
-  it('creates a page and opens it', async () => {
-    const { wrapper, router, requests } = await setup('s-urlaub', {
-      'POST /document/': () =>
-        json({ type: 'document', id: 'd-new', name: 'Italien', filesize: 0, modtime: '' }),
+  it('creates a page in this browser, opens it and registers it', async () => {
+    const reservations = reservationsRoute()
+    const { wrapper, router, requests } = await setup('s-urlaub', reservations.routes)
+    const dialog = await newPage(wrapper, 'Italien.md')
+    dialog.confirm()
+    await vi.waitFor(() =>
+      expect(router.currentRoute.value.fullPath).toMatch(/^\/document\/[0-9a-f-]{36}$/),
+    )
+    const id = String(router.currentRoute.value.params.id)
+    // in the folder at once, before the server has it
+    expect(useTreeStore().document(id)).toMatchObject({
+      name: 'Italien',
+      path: 'Urlaub/Italien.md',
     })
-    await wrapper.find('[data-testid="create-fab"]').trigger('click')
-    await flushPromises()
-    ;(document.querySelector('[data-testid="create-document"]') as HTMLElement).click()
-    await flushPromises()
-    const input = document.querySelector('[data-testid="name-input"] input') as HTMLInputElement
-    input.value = 'Italien.md'
-    input.dispatchEvent(new Event('input'))
-    await flushPromises()
-    ;(document.querySelector('[data-testid="name-confirm"]') as HTMLElement).click()
-    await flushPromises()
-    const post = requests.find((r) => r.method === 'POST')
-    expect(JSON.parse(post?.body as string)).toEqual({ parent: 's-urlaub', name: 'Italien' })
-    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/document/d-new'))
+    expect(useTreeStore().document(id)?.local).toBeDefined()
+    await vi.waitFor(() =>
+      expect(reservations.items).toContainEqual(
+        expect.objectContaining({ reservationId: id, type: 'document', path: 'Urlaub/Italien.md' }),
+      ),
+    )
+    expect(requests.some((r) => r.method === 'POST' && r.url.includes('/document/'))).toBe(false)
     wrapper.unmount()
   })
 

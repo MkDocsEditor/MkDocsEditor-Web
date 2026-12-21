@@ -226,9 +226,7 @@ async function remove(item: TreeItem | null, force = false): Promise<void> {
 
 const target = shown
 // pages and folders of this browser: the server knows nothing of them, nor of links to them
-const backlinks = useExternalBacklinks(() =>
-  isLocal(actions.deleting) ? null : actions.deleting,
-)
+const backlinks = useExternalBacklinks(() => (isLocal(actions.deleting) ? null : actions.deleting))
 const deleteWarning = useBreakWarning(() => actions.deleting, backlinks)
 const qr = useQrStore()
 

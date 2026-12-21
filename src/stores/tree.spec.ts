@@ -188,6 +188,44 @@ describe('tree store', () => {
     expect(store.get('staged:a')).toBeUndefined()
   })
 
+  it('shows pages and folders of this browser in their folders, also nested, with files in them', async () => {
+    backend()
+    const store = useTreeStore()
+    await store.load()
+    const local = (id: string) => ({ reservationId: id, state: 'staged' as const })
+    store.setLocal([
+      { type: 'section', id: 'f-neu', path: 'Rezepte/Neu', local: local('f-neu') },
+      { type: 'document', id: 'p-a', path: 'Rezepte/Neu/Seite.md', local: local('p-a') },
+      { type: 'document', id: 'p-b', path: 'Rezepte/Kuchen/Torte.md', local: local('p-b') },
+      // the tree has a page of that name: it wins
+      { type: 'document', id: 'p-c', path: 'Rezepte/Kuchen/Apfelkuchen.md', local: local('p-c') },
+      // a folder of the tree's name takes what is below it
+      { type: 'section', id: 'f-kuchen', path: 'Rezepte/Kuchen', local: local('f-kuchen') },
+    ])
+    store.setPending([
+      {
+        type: 'resource',
+        id: 'staged:x',
+        name: 'bild.png',
+        path: 'Rezepte/Neu/bild.png',
+        filesize: 1,
+        modtime: '',
+        pending: { reservationId: 'x', state: 'staged' },
+      },
+    ])
+    expect(store.parentOf('f-neu')?.id).toBe('s-rezepte')
+    expect(store.parentOf('p-a')?.id).toBe('f-neu')
+    expect(store.parentOf('staged:x')?.id).toBe('f-neu')
+    expect(store.document('p-a')).toMatchObject({ name: 'Seite', local: { reservationId: 'p-a' } })
+    expect(store.parentOf('p-b')?.id).toBe('s-kuchen')
+    expect(store.get('p-c')).toBeUndefined()
+    expect(store.get('f-kuchen')).toBeUndefined()
+    expect(store.path('p-a')).toBe('Rezepte/Neu/Seite.md')
+    store.setLocal([])
+    store.setPending([])
+    expect(store.get('p-a')).toBeUndefined()
+  })
+
   it('shows a new version in place of its file, and leaves out files deleted here', async () => {
     backend()
     const store = useTreeStore()

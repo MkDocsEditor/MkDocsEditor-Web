@@ -47,6 +47,7 @@ import { followMovedRoute } from '@/composables/useMovedRedirect'
 import { useAuthStore } from '@/stores/auth'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useDeletesStore } from '@/stores/deletes'
+import { useLocalPagesStore } from '@/stores/localPages'
 import { useLiveStore } from '@/stores/live'
 import { usePagesStore } from '@/stores/pages'
 import { usePinsStore } from '@/stores/pins'
@@ -168,6 +169,8 @@ watch(
     if (show) uploads.start()
     // files deleted while the server could not be reached go once it can
     if (show) useDeletesStore().start()
+    // pages and folders created in this browser are registered once the server can be reached
+    if (show) useLocalPagesStore().start()
     else live.stop()
   },
   { immediate: true },

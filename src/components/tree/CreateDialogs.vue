@@ -3,6 +3,7 @@ import { storeToRefs } from 'pinia'
 import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
+import { ApiError } from '@/api'
 import type { ResourceModel } from '@/api'
 
 import NameDialog from '@/components/common/NameDialog.vue'
@@ -46,7 +47,8 @@ async function create(name: string): Promise<void> {
     target.kind === 'section'
       ? parent.subsections.some((s) => s.name.toLowerCase() === fileName.toLowerCase())
       : parent.documents.some((d) => d.name.toLowerCase() === fileName.toLowerCase())
-  if (taken) throw new Error('This name already exists.')
+  // the dialog says so, as for a name the server refuses
+  if (taken) throw new ApiError('This name already exists.', 409)
   const parentPath = tree.path(parent.id)
   if (target.kind === 'section') {
     await localPages.createFolder(parentPath, fileName)
