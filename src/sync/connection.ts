@@ -201,8 +201,11 @@ export function createConnection(options: ConnectionOptions) {
    * have been throttled or stopped. `userWaits` is for a page that came back to the user, which
    * also ends a long backoff. Keystrokes only retry as often as `retryNowMs` allows.
    */
+  let started = false
+
   function check(userWaits: boolean): void {
-    if (stopped) return
+    // before `start` (a page the server does not have yet waits there) nothing connects
+    if (stopped || !started) return
     const now = Date.now()
     if (socket && connectingSince === null) {
       doubted = true
@@ -241,6 +244,7 @@ export function createConnection(options: ConnectionOptions) {
     check,
     scheduleReconnect,
     async start(page: { onHidden: () => void }): Promise<void> {
+      started = true
       heartbeat = setInterval(tick, Math.min(timing.heartbeatMs, 1_000))
       stopWatchingPage = watchPage({
         onWake: () => check(true),

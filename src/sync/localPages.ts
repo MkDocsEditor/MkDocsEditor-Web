@@ -1,9 +1,10 @@
 /**
  * Pages and folders created in this browser (`docs/offline-resources.md` of the backend,
- * sections 7 and 20): created here first, online too, then registered at `POST /reservations/`
- * before the files, which may link to them. A page is an Automerge document made here; the server
- * adopts it as it is, and the stored copy moves to the page's id with the epoch and heads of the
- * answer.
+ * sections 7 and 20, and `docs/stable-ids.md` section 7): created here first, online too, then
+ * registered at `POST /reservations/` before the files, which may link to them. The reservation id
+ * is the id of the item from the start, here and on the server. A page is an Automerge document
+ * made here, stored under that id with a placeholder epoch; the server adopts it as it is, and the
+ * copy takes the epoch and heads of the answer, then connects.
  */
 import { ApiError, useApi } from '@/api'
 import type { ReservationItem, ReservationResult } from '@/api'
@@ -16,12 +17,12 @@ import type { AmDoc, AutomergeApi, DocContent } from './automerge'
 import { randomHexId } from './instance'
 import { localCopies } from './localCopies'
 import type { OfflineStore } from './offlineStore'
-import { isLocalId, localIdOf, pageQueue } from './pageQueue'
+import { isPlaceholderEpoch, pageQueue, placeholderEpoch } from './pageQueue'
 import type { PageChange, StagedPage } from './pageQueue'
 import { toBase64 } from './protocol'
-import { rekeyStoredCopy } from './rekey'
 import { sameOwner, uploadQueue } from './uploadQueue'
 import type { UploadOwner } from './uploadQueue'
+import { moveView } from './viewMemory'
 
 /** The longest text of a page the server adopts, in UTF-8 bytes. */
 export const MAX_PAGE_TEXT_BYTES = 512 * 1024
@@ -33,10 +34,12 @@ const REGISTER_BATCH = 100
 const REGISTER_BYTES = 15 * 1024 * 1024
 /** How long a registration may take before it counts as failed. */
 const REGISTER_TIMEOUT_MS = 30_000
-/** How long the record of a created page stays, as the map from its local id to its id. */
-const KEEP_DONE_MS = 30 * 24 * 60 * 60 * 1000
-/** Rejections after which the same item goes again under a new reservation id. */
-const RENEW_REASONS = ['foreign-reservation', 'uuid-exists', 'changed']
+/** How long the record of a created page or folder stays, for tabs that have not seen it yet. */
+const KEEP_DONE_MS = 24 * 60 * 60 * 1000
+/** How long the record of a folder that joined another one stays: routes name its own id. */
+const KEEP_JOINED_MS = 30 * 24 * 60 * 60 * 1000
+/** Rejections after which the same item goes again under a new reservation id at once. */
+const RENEW_REASONS = ['foreign-reservation', 'id-exists', 'changed']
 /** Rejections that pass by themselves: the item stays staged and goes again later. */
 const LATER_REASONS = ['internal', 'quota']
 
@@ -45,31 +48,23 @@ function currentOwner(): UploadOwner {
   return { server: getConfig().backendUrl, account: accountKey() }
 }
 
-/** What the server answered for a page, for its session (`adoptRegistration`). */
+/** What the server answered for a page, for its session. */
 export interface PageAnswer {
-  id: string
-  path: string
   epoch: string
   heads: string[]
-  uuid: string
 }
 
 export function answerOf(record: StagedPage): PageAnswer | null {
-  if (record.type !== 'document' || record.state !== 'done') return null
-  if (!record.finalId || !record.epoch) return null
-  return {
-    id: record.finalId,
-    path: record.finalPath ?? record.path,
-    epoch: record.epoch,
-    heads: record.heads ?? [],
-    uuid: record.reservationId,
-  }
+  if (record.type !== 'document' || record.state !== 'done' || !record.epoch) return null
+  return { epoch: record.epoch, heads: record.heads ?? [] }
 }
 
 /** Events of the pages and folders, for the stores. */
 export interface PageListeners {
   /** The server created the item, at another path than asked when `renamed`. */
-  done(record: StagedPage): void
+  done?(record: StagedPage): void
+  /** A page registers again under a new id: its route, search entry and links follow. */
+  renewed?(oldId: string, newId: string): void
 }
 
 const listeners = new Set<PageListeners>()
@@ -90,22 +85,15 @@ export async function stagedPages(): Promise<StagedPage[]> {
   return (await ownPages()).filter((r) => r.state === 'staged')
 }
 
-/** The record of a local id (`local:<uuid>`), of any owner. */
-export async function pageByLocalId(localId: string): Promise<StagedPage | undefined> {
-  return (await pageQueue().all()).find((r) => r.localId === localId)
-}
-
 function update(reservationId: string, change: PageChange): Promise<StagedPage | undefined> {
   return pageQueue().patch(reservationId, change)
 }
 
 function newRecord(type: StagedPage['type'], path: string): StagedPage {
-  const reservationId = crypto.randomUUID()
   const now = Date.now()
   return {
-    reservationId,
+    reservationId: crypto.randomUUID(),
     type,
-    localId: localIdOf(reservationId),
     path,
     owner: currentOwner(),
     state: 'staged',
@@ -117,7 +105,7 @@ function newRecord(type: StagedPage['type'], path: string): StagedPage {
 /**
  * Creates a page here: an Automerge document of its own, whose root key `content` holds the page
  * template (the one case where a client creates `content`: the server adopts the whole history),
- * stored under its local id with the placeholder epoch, which is never sent.
+ * stored under its id with the placeholder epoch, which is never sent.
  */
 export async function createLocalPage(
   path: string,
@@ -130,12 +118,11 @@ export async function createLocalPage(
     d.content = newPageText(path)
   })
   await store.put({
-    documentId: record.localId,
-    epoch: record.localId,
+    documentId: record.reservationId,
+    epoch: placeholderEpoch(record.reservationId),
     actorId,
     bytes: A.save(doc),
     serverHeads: [],
-    uuid: record.reservationId,
     savedAt: Date.now(),
   })
   await pageQueue().put(record)
@@ -150,7 +137,7 @@ export async function createLocalFolder(path: string): Promise<StagedPage> {
 }
 
 /** Why a page cannot be registered as it is here, or null. */
-function localProblem(text: string, state: Uint8Array): string | null {
+export function localProblem(text: string, state: Uint8Array): string | null {
   if (new TextEncoder().encode(text).length > MAX_PAGE_TEXT_BYTES)
     return 'The page is longer than the 512 KiB the server takes. Shorten it, then try again.'
   if (state.length > MAX_PAGE_STATE_BYTES)
@@ -169,7 +156,7 @@ interface Prepared {
 async function prepare(record: StagedPage, store: OfflineStore): Promise<Prepared | null> {
   const base = { reservationId: record.reservationId, type: record.type, path: record.path }
   if (record.type === 'section') return { record, item: base, bytes: 1024 }
-  const copy = await store.get(record.localId)
+  const copy = await store.get(record.reservationId)
   if (!copy) {
     await update(record.reservationId, (r) =>
       r.state === 'staged'
@@ -200,7 +187,10 @@ function batches(prepared: readonly Prepared[]): Prepared[][] {
   let current: Prepared[] = []
   let bytes = 0
   for (const entry of prepared) {
-    if (current.length > 0 && (current.length >= REGISTER_BATCH || bytes + entry.bytes > REGISTER_BYTES)) {
+    if (
+      current.length > 0 &&
+      (current.length >= REGISTER_BATCH || bytes + entry.bytes > REGISTER_BYTES)
+    ) {
       result.push(current)
       current = []
       bytes = 0
@@ -214,18 +204,23 @@ function batches(prepared: readonly Prepared[]): Prepared[][] {
 
 /**
  * Registers the staged pages and folders of the current account, folders first, and stores the
- * answers. Rejects when the server could not be asked, or refused the whole call.
+ * answers. Pages that wait for a new id are moved there first, where this tab can. Rejects when
+ * the server could not be asked, or refused the whole call.
  */
 export async function registerPages(
   device: string,
   store: OfflineStore = localCopies().store,
 ): Promise<void> {
-  const staged = (await stagedPages()).sort(
-    (a, b) =>
-      (a.type === 'section' ? 0 : 1) - (b.type === 'section' ? 0 : 1) ||
-      a.path.split('/').length - b.path.split('/').length ||
-      a.createdAt - b.createdAt,
-  )
+  for (const record of await stagedPages())
+    if (record.renewTo) await finishRenew(record.reservationId, store)
+  const staged = (await stagedPages())
+    .filter((r) => !r.renewTo)
+    .sort(
+      (a, b) =>
+        (a.type === 'section' ? 0 : 1) - (b.type === 'section' ? 0 : 1) ||
+        a.path.split('/').length - b.path.split('/').length ||
+        a.createdAt - b.createdAt,
+    )
   if (staged.length === 0) return
   const prepared: Prepared[] = []
   for (const record of staged) {
@@ -254,9 +249,11 @@ async function apply(
   store: OfflineStore,
 ): Promise<void> {
   if (result.state === 'done' && result.path && result.id) {
-    // the answer is stored first: whoever opens the local copy next applies it
+    if (record.type === 'document' && result.id !== record.reservationId)
+      console.error('mkdocseditor: the server gave a new page another id', record, result)
+    // the answer is stored first: whoever holds the copy next applies it
     const done = await update(record.reservationId, (r) =>
-      r.state === 'staged'
+      r.state === 'staged' && !r.renewTo
         ? {
             state: 'done',
             finalPath: result.path,
@@ -272,12 +269,12 @@ async function apply(
     )
     if (done?.state !== 'done') return
     if (done.type === 'document') await applyStoredAnswer(done, store)
-    for (const listener of listeners) listener.done(done)
+    for (const listener of listeners) listener.done?.(done)
     return
   }
   const reason = result.reason ?? 'rejected'
   if (RENEW_REASONS.includes(reason)) {
-    await renew(record.reservationId)
+    await renew(record.reservationId, store)
     return
   }
   if (reason === 'invalid')
@@ -294,8 +291,7 @@ async function apply(
 
 /**
  * The server's answer goes into the stored copy of a page that no tab has open: its epoch and
- * the adopted heads, then it moves to the page's id. Returns false when a tab has the page open
- * (its session applies the answer) or it could not move.
+ * the adopted heads. Returns false when a tab has the page open (its session applies the answer).
  */
 export async function applyStoredAnswer(
   record: StagedPage,
@@ -303,13 +299,11 @@ export async function applyStoredAnswer(
 ): Promise<boolean> {
   const answer = answerOf(record)
   if (!answer || record.applied) return false
-  const release = await store.claim(record.localId)
+  const release = await store.claim(record.reservationId)
   if (!release) return false
-  let found = false
   try {
-    const copy = await store.get(record.localId)
-    found = copy !== undefined
-    if (copy && isLocalId(copy.epoch)) {
+    const copy = await store.get(record.reservationId)
+    if (copy && isPlaceholderEpoch(copy.epoch)) {
       const A = await loadAutomerge()
       const usable = headsUsable(A, A.load<DocContent>(copy.bytes), answer.heads)
       await store.put({
@@ -317,18 +311,13 @@ export async function applyStoredAnswer(
         epoch: answer.epoch,
         serverHeads: usable ? answer.heads : [],
         serverHeadsUnusable: !usable || undefined,
-        uuid: answer.uuid,
         savedAt: Date.now(),
       })
     }
+    await update(record.reservationId, { applied: true })
   } finally {
     release()
   }
-  if (found) {
-    const moved = await rekeyStoredCopy(store, loadAutomerge, record.localId, answer.id)
-    if (moved === 'kept') return false
-  }
-  await update(record.reservationId, { applied: true })
   return true
 }
 
@@ -348,16 +337,71 @@ export function headsUsable(A: AutomergeApi, doc: AmDoc, heads: readonly string[
 }
 
 /**
- * The item goes again under a new reservation id (the old one is another account's, or another
- * page's on the server, or the page was deleted there): same local id, same text. Files linked
- * from the page name it by the new id.
+ * The item goes again under a new reservation id, which becomes its id (the old one is another
+ * account's, or the server knows it for another item, or the page was deleted there). A folder
+ * takes the new id at once. A page keeps its text: its stored copy moves to the new id first,
+ * by this tab when no tab has it open, else by the session of the tab that has (`finishRenew`).
  */
-export async function renew(reservationId: string): Promise<StagedPage | undefined> {
+export async function renew(
+  reservationId: string,
+  store: OfflineStore = localCopies().store,
+): Promise<string | undefined> {
+  const newId = crypto.randomUUID()
+  const marked = await update(reservationId, (r) =>
+    r.state === 'done' || r.renewTo ? null : { renewTo: newId },
+  )
+  if (!marked || marked.state === 'done') return undefined
+  const next = marked.renewTo!
+  await finishRenew(reservationId, store)
+  return next
+}
+
+/**
+ * Moves the stored copy of a page that waits for a new id there, when this tab can claim it, then
+ * gives the record the new id. False when a tab has the page open: its session does it.
+ */
+export async function finishRenew(
+  reservationId: string,
+  store: OfflineStore = localCopies().store,
+): Promise<boolean> {
   const record = await pageQueue().get(reservationId)
-  if (!record || record.state === 'done') return undefined
+  if (!record?.renewTo) return false
+  const newId = record.renewTo
+  if (record.type === 'document') {
+    const release = await store.claim(reservationId)
+    if (!release) return false
+    try {
+      const copy = await store.get(reservationId)
+      if (copy) {
+        // written under the new id before the old record goes: a crash leaves two, never none
+        await store.put({
+          ...copy,
+          documentId: newId,
+          epoch: placeholderEpoch(newId),
+          savedAt: Date.now(),
+        })
+        await store.delete(reservationId)
+      }
+    } finally {
+      release()
+    }
+  }
+  await completeRenew(reservationId)
+  return true
+}
+
+/**
+ * The stored copy of a page is under its new id (or it is a folder): the record takes the new id,
+ * and what names the page by the old one follows. For the session that moved its copy itself.
+ */
+export async function completeRenew(reservationId: string): Promise<void> {
+  const record = await pageQueue().get(reservationId)
+  if (!record?.renewTo) return
+  const newId = record.renewTo
   const next: StagedPage = {
     ...record,
-    reservationId: crypto.randomUUID(),
+    reservationId: newId,
+    renewTo: undefined,
     state: 'staged',
     reason: undefined,
     message: undefined,
@@ -366,15 +410,18 @@ export async function renew(reservationId: string): Promise<StagedPage | undefin
     updatedAt: Date.now(),
   }
   await pageQueue().replace(reservationId, next)
-  if (record.type === 'document') await renameLinks(reservationId, next.reservationId)
-  return next
+  if (record.type === 'document') {
+    moveView(reservationId, newId)
+    await renameLinks(reservationId, newId)
+  }
+  for (const listener of listeners) listener.renewed?.(reservationId, newId)
 }
 
-/** Files that name the page `oldUuid` name it `newUuid` and register again. */
-async function renameLinks(oldUuid: string, newUuid: string): Promise<void> {
+/** Files that name the page `oldId` name it `newId` and register again. */
+async function renameLinks(oldId: string, newId: string): Promise<void> {
   const queue = uploadQueue()
   for (const file of await queue.all()) {
-    if (!file.documents.some((d) => d.uuid === oldUuid)) continue
+    if (!file.documents.some((d) => d.id === oldId)) continue
     await queue.patch(file.reservationId, (r) =>
       r.state === 'cancelled' || r.state === 'done'
         ? null
@@ -382,18 +429,22 @@ async function renameLinks(oldUuid: string, newUuid: string): Promise<void> {
             ...(r.state === 'rejected' && r.reason === 'page-deleted'
               ? { state: 'staged' as const, reason: undefined, message: undefined }
               : {}),
-            documents: r.documents.map((d) => (d.uuid === oldUuid ? { ...d, uuid: newUuid } : d)),
+            documents: r.documents.map((d) => (d.id === oldId ? { ...d, id: newId } : d)),
           },
     )
   }
 }
 
 /** Try again (or create again, after `page-deleted`) for a rejected page or folder. */
-export async function retryPage(reservationId: string): Promise<void> {
+export async function retryPage(
+  reservationId: string,
+  store: OfflineStore = localCopies().store,
+): Promise<void> {
   const record = await pageQueue().get(reservationId)
   if (!record || record.state !== 'rejected') return
   if (record.reason === 'page-deleted' || RENEW_REASONS.includes(record.reason ?? '')) {
-    await renew(reservationId)
+    await update(reservationId, { state: 'staged', reason: undefined, message: undefined })
+    await renew(reservationId, store)
     return
   }
   await update(reservationId, (r) =>
@@ -408,15 +459,15 @@ export async function retryPage(reservationId: string): Promise<void> {
  * does not have yet, which the server could not find.
  */
 export function waitsForPage(
-  file: { documents: readonly { uuid?: string; id?: string }[] },
+  file: { documents: readonly { id?: string }[] },
   pages: readonly StagedPage[],
 ): boolean {
   const waiting = new Set(
-    pages.filter((p) => p.type === 'document' && p.state !== 'done').map((p) => p.reservationId),
+    pages
+      .filter((p) => p.type === 'document' && p.state !== 'done')
+      .flatMap((p) => [p.reservationId, ...(p.renewTo ? [p.renewTo] : [])]),
   )
-  return file.documents.some(
-    (d) => (d.uuid !== undefined && waiting.has(d.uuid)) || (d.id !== undefined && isLocalId(d.id)),
-  )
+  return file.documents.some((d) => d.id !== undefined && waiting.has(d.id))
 }
 
 /** What discarding found: gone, or the server had it already (then nothing was deleted). */
@@ -434,32 +485,39 @@ export async function discardPage(
 ): Promise<DiscardOutcome> {
   let record = await pageQueue().get(reservationId)
   if (!record) return { kind: 'discarded' }
-  if (record.state === 'staged' && record.sent) {
+  if (record.state === 'staged' && record.sent && !record.renewTo) {
     await register()
-    record = (await pageQueue().all()).find((r) => r.localId === record!.localId)
+    record = await pageQueue().get(reservationId)
     if (!record) return { kind: 'discarded' }
   }
   if (record.state === 'done') return { kind: 'exists', record }
   // the session of the page stops writing its copy first
   await update(record.reservationId, { discarded: true })
-  if (record.type === 'document') await store.delete(record.localId)
+  if (record.type === 'document') await store.delete(record.reservationId)
   await pageQueue().remove(record.reservationId)
   return { kind: 'discarded' }
 }
 
 /**
- * At the start: applies stored answers that no tab applied (the tab closed in between), and drops
- * records of created pages and folders after 30 days.
+ * At the start: applies stored answers that no tab applied (the tab closed in between), moves the
+ * copies of pages that wait for a new id, and drops the records of created pages and folders.
  */
 export async function cleanUpPages(store: OfflineStore = localCopies().store): Promise<void> {
   const owner = currentOwner()
   for (const record of await pageQueue().all()) {
-    if (record.state !== 'done') continue
-    if (!record.applied && record.type === 'document') {
-      if (sameOwner(record.owner, owner)) await applyStoredAnswer(record, store)
+    const own = sameOwner(record.owner, owner)
+    if (record.renewTo) {
+      if (own) await finishRenew(record.reservationId, store)
       continue
     }
-    if (Date.now() - (record.doneAt ?? record.updatedAt) > KEEP_DONE_MS)
+    if (record.state !== 'done') continue
+    if (!record.applied && record.type === 'document') {
+      if (own) await applyStoredAnswer(record, store)
+      continue
+    }
+    const joined = record.finalId !== undefined && record.finalId !== record.reservationId
+    const keep = joined ? KEEP_JOINED_MS : KEEP_DONE_MS
+    if (Date.now() - (record.doneAt ?? record.updatedAt) > keep)
       await pageQueue().remove(record.reservationId)
   }
 }

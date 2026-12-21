@@ -1,4 +1,4 @@
-import type { DocumentModel, ResourceModel, SectionModel, TreeItem } from '@/api'
+import type { DocumentModel, LocalItem, ResourceModel, SectionModel, TreeItem } from '@/api'
 import { isExternalUrl } from '@/services/linkPath'
 import type { LinkTarget } from '@/services/linkPath'
 
@@ -262,6 +262,79 @@ export function withPendingResources(
       ...section,
       subsections,
       resources: added.length > 0 || changed ? [...kept, ...added] : section.resources,
+    }
+  }
+  return visit(root, '')
+}
+
+/** A page or folder of this browser the server does not have yet, for `withLocalItems`. */
+export interface LocalTreeItem {
+  type: 'document' | 'section'
+  id: string
+  /** Relative to the docs folder: `Garten/Beete.md`, `Garten/Neu`. */
+  path: string
+  local: LocalItem
+}
+
+/**
+ * The tree with the pages and folders of this browser that the server does not have yet, in their
+ * folders by their `path`; a folder of them may hold more of them. An item of the tree with the
+ * same id or name wins (a folder of the same name takes the local items below it). Sections
+ * without such items stay the same objects.
+ */
+export function withLocalItems(
+  root: SectionModel | null,
+  items: readonly LocalTreeItem[],
+): SectionModel | null {
+  if (!root || items.length === 0) return root
+  const parts = (path: string) => (path ? path.split('/') : [])
+  const folderOf = (path: string) => parts(path).slice(0, -1).join('/')
+  const nameOf = (path: string) => parts(path).at(-1) ?? ''
+  const byFolder = new Map<string, LocalTreeItem[]>()
+  const above = new Set<string>()
+  for (const item of items) {
+    const folder = folderOf(item.path)
+    byFolder.set(folder, [...(byFolder.get(folder) ?? []), item])
+    const segments = parts(folder)
+    for (let i = 0; i <= segments.length; i++) above.add(segments.slice(0, i).join('/'))
+  }
+  const visit = (section: SectionModel, path: string): SectionModel => {
+    if (!above.has(path)) return section
+    const local = byFolder.get(path) ?? []
+    const taken = new Set(section.subsections.flatMap((s) => [s.id, s.name]))
+    const folders: SectionModel[] = local
+      .filter((i) => i.type === 'section' && !taken.has(i.id) && !taken.has(nameOf(i.path)))
+      .map((i) => ({
+        type: 'section',
+        id: i.id,
+        name: nameOf(i.path),
+        path: i.path,
+        index: '',
+        subsections: [],
+        documents: [],
+        resources: [],
+        local: i.local,
+      }))
+    const subsections = [...section.subsections, ...folders].map((sub) =>
+      visit(sub, path ? `${path}/${sub.name}` : sub.name),
+    )
+    const names = new Set(section.documents.flatMap((d) => [d.id, d.name]))
+    const pages: DocumentModel[] = local
+      .filter((i) => i.type === 'document')
+      .map((i): DocumentModel => ({
+        type: 'document',
+        id: i.id,
+        name: nameOf(i.path).replace(/\.md$/i, ''),
+        path: i.path,
+        filesize: 0,
+        modtime: '',
+        local: i.local,
+      }))
+      .filter((d) => !names.has(d.id) && !names.has(d.name))
+    return {
+      ...section,
+      subsections,
+      documents: pages.length > 0 ? [...section.documents, ...pages] : section.documents,
     }
   }
   return visit(root, '')

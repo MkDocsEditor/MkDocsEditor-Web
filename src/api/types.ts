@@ -13,6 +13,20 @@ export interface DocumentModel {
   title?: string
   /** The front matter as the backend read it (backends with `page-meta`). */
   meta?: ServerPageMeta
+  /** A page of this browser the server does not have yet. */
+  local?: LocalItem
+}
+
+/**
+ * Where a page or folder of this browser stands that the server does not have yet
+ * (`docs/offline-resources.md` section 7): `staged` until the server created it, `rejected` when
+ * it refused (`reason`), `done` for the moment until the tree has it.
+ */
+export interface LocalItem {
+  reservationId: string
+  state: 'staged' | 'rejected' | 'done'
+  reason?: string
+  message?: string
 }
 
 /** `meta` of a document: what its front matter says, `null` or empty where it says nothing. */
@@ -245,6 +259,8 @@ export interface SectionModel {
   subsections: SectionModel[]
   documents: DocumentModel[]
   resources: ResourceModel[]
+  /** A folder of this browser the server does not have yet. */
+  local?: LocalItem
 }
 
 export type TreeItem = SectionModel | DocumentModel | ResourceModel

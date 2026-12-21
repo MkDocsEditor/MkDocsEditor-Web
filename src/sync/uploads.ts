@@ -9,6 +9,7 @@ import { getConfig } from '@/config'
 
 import { accountKey } from './account'
 import { queueDelete } from './deletes'
+import { registerPages, stagedPages, waitsForPage } from './localPages'
 import { RetiredGoneError, TAB_ID, sameOwner, tabAlive, uploadQueue } from './uploadQueue'
 import type { RecordChange, StagedUpload, UploadOwner } from './uploadQueue'
 
@@ -337,8 +338,9 @@ async function apply(record: StagedUpload, result: ReservationResult): Promise<v
 const registering = new Map<string, Promise<void>>()
 
 /**
- * Registers every staged file of the current owner (`POST /reservations/`, at most 100 per call)
- * and stores the answers. Rejects when the server could not be asked, or refused the whole call.
+ * Registers every staged page, folder and file of the current owner (`POST /reservations/`, at
+ * most 100 per call) and stores the answers. Files that link from a page the server does not have
+ * yet wait for it. Rejects when the server could not be asked, or refused the whole call.
  */
 export function registerStaged(): Promise<void> {
   const owner = currentOwner()
@@ -346,9 +348,14 @@ export function registerStaged(): Promise<void> {
   let running = registering.get(key)
   if (!running) {
     running = (async () => {
+      // pages and folders first: files may link from them, and the server looks for them
+      await registerPages(deviceLabel())
+      const pages = await stagedPages()
       const staged: StagedUpload[] = []
       for (const record of await ownUploads()) {
         if (record.state !== 'staged') continue
+        // it links from a page of this browser the server does not have yet
+        if (waitsForPage(record, pages)) continue
         // the server refuses the whole call for an empty file (records of older versions)
         if (record.size <= 0)
           await update(record.reservationId, { state: 'rejected', reason: 'empty' })
@@ -388,21 +395,24 @@ if (typeof window !== 'undefined') window.addEventListener('online', reopenGate)
 
 /**
  * Awaited before every connect of a document (`docs/offline-resources.md` section 10): the staged
- * files are registered first, so that the server knows them before their links arrive. Opens at
- * once without staged files, after the answer, after `GATE_TIMEOUT_MS` or after an error.
+ * pages, folders and files are registered first, so that the server knows them before their
+ * links arrive. Opens at once without staged items, after the answer, after `GATE_TIMEOUT_MS` or
+ * after an error.
  */
 export async function uploadGate(timeoutMs = GATE_TIMEOUT_MS): Promise<void> {
   const owner = currentOwner()
   const key = ownerKey(owner)
   if (gateBypass.has(key)) return
-  let staged: StagedUpload[]
+  let staged: number
   try {
-    staged = (await ownUploads()).filter((r) => r.state === 'staged')
+    staged =
+      (await stagedPages()).length +
+      (await ownUploads()).filter((r) => r.state === 'staged').length
   } catch (error) {
     console.warn('mkdocseditor: could not read the upload queue', error)
     return
   }
-  if (staged.length === 0) return
+  if (staged === 0) return
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<'late'>(
     (resolve) => (timer = setTimeout(() => resolve('late'), timeoutMs)),

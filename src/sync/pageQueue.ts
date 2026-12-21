@@ -3,23 +3,18 @@ import type { UploadOwner } from './uploadQueue'
 
 /**
  * Pages and folders this browser created that the server does not have yet
- * (`docs/offline-resources.md` of the backend, sections 7 and 20): one record each, keyed by its
- * reservation id. The text of a page is its stored copy (`offlineStore`) under `localId`. The
- * record stays for a while after the server created the item, as the map from `localId` to the
- * final id (routes, other tabs, a stored answer to apply).
+ * (`docs/offline-resources.md` of the backend, sections 7 and 20, with the stable ids of
+ * `docs/stable-ids.md` section 7): one record each, keyed by its reservation id, which is also the
+ * id of the item, here and on the server. The text of a page is its stored copy (`offlineStore`)
+ * under that id, with the placeholder epoch `local:<reservationId>` until the server adopted it.
  *
  * A database of its own, `mkdocseditor-pages`, next to the files of `mkdocseditor-uploads`, so that
  * neither needs an upgrade of the other.
  */
 export interface StagedPage {
-  /** UUID v4 made here; for a page also the uuid of its Automerge state on the server. */
+  /** UUID v4 made here: the id of the page or folder. */
   reservationId: string
   type: 'document' | 'section'
-  /**
-   * `local:<reservationId>` of the first registration: the id of the item here. It stays when
-   * the page is created again under a new reservation id (`page-deleted`).
-   */
-  localId: string
   /** The intended path, relative to the docs folder (`garten/beete.md`, `garten/neu`). */
   path: string
   owner: UploadOwner
@@ -31,13 +26,23 @@ export interface StagedPage {
   sent?: boolean
   /** From the server's answer. */
   finalPath?: string
+  /**
+   * The id of the answer: the reservation id, except for a folder that joined a folder the server
+   * had at its path already.
+   */
   finalId?: string
   /** Pages: the epoch of the adopted page and the heads it adopted. */
   epoch?: string
   heads?: string[]
   renamed?: boolean
-  /** Pages: the stored copy took the answer and lives under `finalId` now. */
+  /** Pages: the answer is in the stored copy (or the open session took it). */
   applied?: boolean
+  /**
+   * Pages that register again under a new reservation id (`page-deleted`, `id-exists`,
+   * `changed`, `foreign-reservation`): the new id. Whoever holds the stored copy moves it there,
+   * then the record takes the new id.
+   */
+  renewTo?: string
   /** The user closed the notice of its rejection. */
   dismissed?: boolean
   /** Being discarded: the session of the page stops writing its copy. */
@@ -47,16 +52,17 @@ export interface StagedPage {
   updatedAt: number
 }
 
-/** The id of a page or folder of this browser that the server does not have yet. */
-export function isLocalId(id: string): boolean {
-  return id.startsWith(LOCAL_PREFIX)
+/** The epoch of a page this browser created, until the server adopted it: never sent. */
+export function placeholderEpoch(reservationId: string): string {
+  return `${PLACEHOLDER_PREFIX}${reservationId}`
 }
 
-export const LOCAL_PREFIX = 'local:'
-
-export function localIdOf(reservationId: string): string {
-  return `${LOCAL_PREFIX}${reservationId}`
+/** Whether a stored epoch is the placeholder of a page the server does not have yet. */
+export function isPlaceholderEpoch(epoch: string | null | undefined): boolean {
+  return epoch?.startsWith(PLACEHOLDER_PREFIX) === true
 }
+
+const PLACEHOLDER_PREFIX = 'local:'
 
 /** A change of a record: fields to set, or a function of the current record (null: none). */
 export type PageChange =

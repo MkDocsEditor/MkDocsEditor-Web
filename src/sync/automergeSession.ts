@@ -8,6 +8,8 @@ import { createConnection } from './connection'
 import { sameHeads } from './automerge'
 import type { AmDoc, Automerge, AutomergeApi, DocContent } from './automerge'
 import type { OfflineStore, StoredCopy } from './offlineStore'
+import { isPlaceholderEpoch, placeholderEpoch } from './pageQueue'
+import type { StagedPage } from './pageQueue'
 import { instanceColor, instanceId, randomHexId } from './instance'
 import { createPresence } from './presence'
 import { fromBase64, toBase64 } from './protocol'
@@ -66,6 +68,26 @@ export interface AutomergeSessionOptions {
   beforeConnect?: () => Promise<void>
   /** The session's actor in the page changed (a new epoch): files linked from it register again. */
   onActorChanged?: (documentId: string, actorId: string, epoch: string) => void
+  /** The pages of this browser the server does not have yet (`localPages.ts`). */
+  localPages?: LocalPageHooks
+}
+
+/**
+ * What a session needs of the pages this browser created (`docs/offline-resources.md` section 7,
+ * `docs/stable-ids.md` section 7): a copy with the placeholder epoch never connects; it waits for
+ * the server's answer in the record of the page, then takes its epoch and heads and connects.
+ */
+export interface LocalPageHooks {
+  /** The record of the page `id`, if it is one of this browser's. */
+  record(id: string): Promise<StagedPage | undefined>
+  /** Called when the records change, also in other tabs. */
+  onChange(listener: () => void): () => void
+  /** The copy is under the page's new id now: the record and what names the page follow. */
+  completeRenew(oldId: string): Promise<void>
+  /** The session wrote the server's answer into its stored copy. */
+  applied(id: string): Promise<void>
+  /** Whether a document has the heads the server adopted (`headsUsable`). */
+  headsUsable(A: AutomergeApi, doc: AmDoc, heads: readonly string[]): boolean
 }
 
 const DEFAULT_TIMING = {
@@ -109,6 +131,10 @@ const KEPT_FALSE =
 const KEPT_NULL = 'Your text could not be kept.'
 const READ_ONLY_MESSAGE = 'You can only read this page.'
 
+const OTHER_TAB_MESSAGE =
+  'This page is open in another tab and is not on the server yet. Edit it there, or close it ' +
+  'there to edit it here.'
+
 const TOO_LARGE_MESSAGE =
   'The server does not take the changes of this page: they are too large. They stay in this ' +
   'browser – copy the text if you want to keep it.'
@@ -134,6 +160,16 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let actorId = randomActorId()
   let epoch: string | null = null
   let serverHeads: string[] = []
+  /**
+   * The server heads are not in this copy (a page created here whose document lacks the heads the
+   * server adopted): the next connection goes without an epoch, and its rebase takes the server's
+   * text as the base, so the local text survives as it is.
+   */
+  let headsUnusable = false
+  /** A page of this browser open in a second tab, read-only until this tab has its copy. */
+  let localReadOnly = false
+  /** While a page of this browser waits for the server: looks at its record again. */
+  let checkLocal: (() => void) | null = null
   let syncState: Automerge.SyncState | null = null
   let readOnly = false
   let closed = false
@@ -166,7 +202,16 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
 
   /** The copy as it would be stored now, also for a record without an owner. */
   const currentSnapshot = () =>
-    doc && epoch !== null ? { epoch, actorId, bytes: A.save(doc), serverHeads, readOnly } : null
+    doc && epoch !== null
+      ? {
+          epoch,
+          actorId,
+          bytes: A.save(doc),
+          serverHeads,
+          readOnly: readOnly && !localReadOnly,
+          serverHeadsUnusable: headsUnusable || undefined,
+        }
+      : null
 
   const copy = createStoredCopy({
     store: options.store,
@@ -175,7 +220,11 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     retryClaimMs: timing.retryClaimMs,
     documentId: () => documentId,
     snapshot: () => (copy.isUnowned ? null : currentSnapshot()),
-    onLateClaim: (existing) => !existing || mergeStoredCopy(existing),
+    onLateClaim: (existing) => {
+      const taken = !existing || mergeStoredCopy(existing)
+      if (taken) checkLocal?.()
+      return taken
+    },
   })
   const connection = createConnection({
     timing,
@@ -197,7 +246,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         client: options.clientName ?? 'MkDocsEditor-Web',
       }
       if (instanceColor.value) hello.instanceColor = instanceColor.value
-      if (doc && epoch) hello.epoch = epoch
+      // the placeholder of a page the server does not have yet is never sent
+      if (doc && epoch && !headsUnusable && !isPlaceholderEpoch(epoch)) hello.epoch = epoch
       return hello
     },
     onState: (state) => setStatus({ connection: state }),
@@ -476,6 +526,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     actorId = stored.actorId
     epoch = stored.epoch
     serverHeads = stored.serverHeads
+    headsUnusable = stored.serverHeadsUnusable === true
     readOnly = stored.readOnly ?? false
     setStatus({ readOnly })
     if (copy.isUnowned) {
@@ -554,7 +605,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     const before = text()
     /** The set-aside copy of a record without an owner, which stays until that copy is safe. */
     let keptUnowned: Promise<boolean | null> | null = null
-    if (doc && epoch === serverEpoch) {
+    if (doc && epoch === serverEpoch && !headsUnusable) {
       // Same lineage: keep our copy (with offline edits) and let the sync loop merge.
     } else {
       const loaded = A.load<DocContent>(fromBase64(message.documentState ?? ''), {
@@ -565,7 +616,9 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       let kept: Promise<boolean | null> | null = null
       if (doc && !discardLocalEdits) {
         // The server started a new epoch: re-apply our unsynced edits onto its new document.
-        const base = textAt(doc, serverHeads)
+        // Without usable server heads (a page created here), the server's text is the base: the
+        // local text survives as it is.
+        const base = headsUnusable ? loaded.content : textAt(doc, serverHeads)
         if (base !== null) {
           const unsynced = diffText(base, doc.content)
           const rebased = rebaseChanges(base, unsynced, loaded.content)
@@ -594,6 +647,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       // a new lineage: announced changes and their hashes mean nothing here
       agentChanges.clear()
       discardLocalEdits = false
+      headsUnusable = false
       emit(diffText(before, text()))
       if (kept) tellKept(UNMERGED, kept)
       if (kept && copy.isUnowned) keptUnowned = kept
@@ -686,6 +740,115 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     flush()
   }
 
+  /**
+   * A page of this browser the server does not have yet: edits stay in its copy until the server
+   * adopted it. Resolves true once the copy has the epoch and heads of the answer, false when the
+   * session ended or the page was discarded.
+   */
+  function waitForServer(): Promise<boolean> {
+    const hooks = options.localPages
+    if (!hooks) {
+      fail('This page is not on the server yet.')
+      return Promise.resolve(false)
+    }
+    setStatus({ connection: 'local' })
+    return new Promise<boolean>((resolve) => {
+      let busy = false
+      let again = false
+      let unsubscribe: (() => void) | null = null
+      const finish = (result: boolean) => {
+        unsubscribe?.()
+        checkLocal = null
+        resolve(result)
+      }
+      const check = async (): Promise<void> => {
+        if (busy) {
+          again = true
+          return
+        }
+        busy = true
+        try {
+          do {
+            again = false
+            if (closed) return finish(false)
+            const record = await hooks.record(documentId)
+            if (closed) return finish(false)
+            if (!record || record.discarded) {
+              copy.drop()
+              fail(
+                record
+                  ? 'This page was discarded.'
+                  : 'This page is not in this browser any more. Copy the text if you want to keep it.',
+              )
+              return finish(false)
+            }
+            if (localReadOnly && copy.claimed) {
+              // the other tab closed: this one has the copy now
+              localReadOnly = false
+              readOnly = false
+              setStatus({ readOnly: false, message: undefined })
+            } else if (localReadOnly) {
+              // asks for the copy again in a while
+              copy.schedule()
+            }
+            if (record.renewTo) {
+              if (copy.claimed) await renewLocal(record.renewTo, hooks)
+            } else if (record.state === 'done' && record.epoch) {
+              await adoptAnswer(record, hooks)
+              return finish(true)
+            }
+          } while (again)
+        } catch (error) {
+          console.error('mkdocseditor: could not follow the registration of a new page', error)
+        } finally {
+          busy = false
+        }
+      }
+      checkLocal = () => void check()
+      unsubscribe = hooks.onChange(() => void check())
+      void check()
+    })
+  }
+
+  /**
+   * The page registers again under a new id (`docs/stable-ids.md` section 7): its copy moves there
+   * through this session, which holds it, before the record takes the new id.
+   */
+  async function renewLocal(newId: string, hooks: LocalPageHooks): Promise<void> {
+    const claim = await options.store.claim(newId)
+    if (!claim) return
+    if (closed) {
+      claim()
+      return
+    }
+    const oldId = documentId
+    documentId = newId
+    epoch = placeholderEpoch(newId)
+    await copy.moveTo(newId, claim)
+    await hooks.completeRenew(oldId)
+    options.onRenamed?.(newId)
+  }
+
+  /** The server adopted the page: its epoch and heads come into this copy, which then connects. */
+  async function adoptAnswer(record: StagedPage, hooks: LocalPageHooks): Promise<void> {
+    const heads = record.heads ?? []
+    const usable = doc !== null && hooks.headsUsable(A, doc, heads)
+    epoch = record.epoch ?? null
+    serverHeads = usable ? heads : []
+    headsUnusable = !usable
+    if (localReadOnly) {
+      // a registered page is edited like any other, also without the stored copy
+      localReadOnly = false
+      readOnly = false
+      setStatus({ readOnly: false, message: undefined })
+    }
+    updateUnsynced()
+    if (copy.claimed) {
+      await copy.persist()
+      await hooks.applied(documentId)
+    }
+  }
+
   function shutdown(normal: boolean): void {
     closed = true
     if (flushTimer) clearTimeout(flushTimer)
@@ -708,12 +871,23 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       const stored = await copy.open(documentId)
       if (stored && !closed) {
         adoptStoredCopy(stored)
+      } else if (!stored && !copy.claimed && !closed) {
+        // another tab holds the copy: a page the server does not have yet is only there
+        const other = await options.store.get(documentId)
+        if (other && isPlaceholderEpoch(other.epoch) && !closed) {
+          // its own actor: two live copies never share one
+          adoptStoredCopy({ ...other, actorId: randomActorId() })
+          localReadOnly = true
+          readOnly = true
+          setStatus({ readOnly: true, message: OTHER_TAB_MESSAGE })
+        }
       }
     } catch (error) {
       console.error('mkdocseditor: could not load the local copy', error)
     }
     if (closed) return
     copy.watchPage()
+    if (isPlaceholderEpoch(epoch) && !(await waitForServer())) return
     // a timer would run late in the background
     await connection.start({ onHidden: flush })
   }

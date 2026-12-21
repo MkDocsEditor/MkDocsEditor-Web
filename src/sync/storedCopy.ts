@@ -13,7 +13,7 @@ export interface StoredCopyOptions {
   /** The current copy, or null while there is nothing to persist. */
   snapshot: () => Pick<
     StoredCopy,
-    'epoch' | 'actorId' | 'bytes' | 'serverHeads' | 'readOnly'
+    'epoch' | 'actorId' | 'bytes' | 'serverHeads' | 'readOnly' | 'serverHeadsUnusable'
   > | null
   /**
    * A claim that another tab held came through. The session takes in what the record holds; if
@@ -214,6 +214,16 @@ export function createStoredCopy(options: StoredCopyOptions) {
       globalThis.addEventListener?.('pagehide', persistPending)
       globalThis.addEventListener?.('beforeunload', persistPending)
       globalThis.document?.addEventListener('visibilitychange', onHidden)
+    },
+    /** Gives up the claim without writing the copy again: it was discarded. */
+    drop(): void {
+      closed = true
+      if (timer) clearTimeout(timer)
+      timer = null
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = null
+      release?.()
+      release = null
     },
     /** Writes the copy one last time and gives up the claim. */
     close(): void {

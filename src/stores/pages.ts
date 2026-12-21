@@ -45,7 +45,10 @@ export const usePagesStore = defineStore('pages', () => {
     }
     triggerRef(pages)
 
-    const outdated = documents.filter((d) => pages.value.get(d.id)?.modtime !== d.modtime)
+    // pages of this browser the server does not have yet: their text comes from here (`edited`)
+    const outdated = documents.filter(
+      (d) => !d.local && pages.value.get(d.id)?.modtime !== d.modtime,
+    )
     if (outdated.length === 0) return
     progress.value = { done: 0, total: outdated.length }
     let serverFailures = 0
@@ -110,6 +113,17 @@ export const usePagesStore = defineStore('pages', () => {
     void wikiCopy().putPage(id, page)
   }
 
+  /** A page of this browser registers again under a new id: its text goes with it. */
+  function moved(oldId: string, newId: string): void {
+    const page = pages.value.get(oldId)
+    if (!page) return
+    pages.value.delete(oldId)
+    pages.value.set(newId, page)
+    triggerRef(pages)
+    void wikiCopy().putPage(newId, page)
+    void wikiCopy().deletePage(oldId)
+  }
+
   /** Forgets what is in memory, for the next account. */
   function reset(): void {
     generation++
@@ -119,5 +133,5 @@ export const usePagesStore = defineStore('pages', () => {
     pages.value = new Map()
   }
 
-  return { pages, progress, sync, edited, reset }
+  return { pages, progress, sync, edited, moved, reset }
 })

@@ -44,6 +44,11 @@ type ConnectionState =
   | 'offline'
   /** No live connection by design (read-only snapshot). */
   | 'snapshot'
+  /**
+   * A page of this browser the server does not have yet: edits stay here, and it connects once
+   * the server adopted it (`docs/offline-resources.md` section 7).
+   */
+  | 'local'
   /** The session ended (document deleted, logged out, fatal error). */
   | 'closed'
 
