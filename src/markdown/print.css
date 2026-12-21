@@ -1,7 +1,8 @@
 /*
  * The look of a printed page (`docs/pdf.md` of the backend, section 4), shared by the web client
- * and the Android app like `preview.css`. Everything except the fonts applies under
- * `@media print` only: the screen keeps the look of `preview.css`. `prepareForPrint` (print.ts)
+ * and the Android app, on top of `preview.css`. It is a stylesheet of its own, which only printing
+ * loads: the web app's lazy print chunk, and `mkdocs-renderer-print.css` of the renderer bundle in
+ * Android's print template. Everything except the fonts applies under `@media print` only. `prepareForPrint` (print.ts)
  * gets a rendered page ready for it: open `details`, images loaded, wiki links rewritten, the
  * header block.
  *

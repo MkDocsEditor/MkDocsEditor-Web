@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "run-p type-check build-only",
     "build-only": "vite build",
-    "build:preview": "vite build --config vite.preview.config.ts",
+    "build:preview": "vite build --config vite.preview.config.ts && vite build --config vite.preview.config.ts --mode print",
     "check:preview": "node scripts/check-preview-bundle.mjs",
     "preview": "vite preview",
     "type-check": "vue-tsc --build",

@@ -9,10 +9,16 @@
  *   class `markdown-preview`) ready for printing and resolves with `{ missingImages }` when it
  *   may be printed. See `print.ts` for the options and `docs/pdf.md` of the backend.
  *
- * The stylesheet holds `preview.css` and `print.css` (`@media print`, with its fonts inlined).
+ * Files in `dist-preview/`:
+ * - `mkdocs-renderer.js`: this script, with no imports.
+ * - `mkdocs-renderer.css`: `preview.css`, the look of a rendered page. Every preview loads it.
+ * - `mkdocs-renderer-print.css`: `print.css`, the look on paper (`@media print`), with the fonts
+ *   Noto Sans and Noto Sans Mono inlined, about 0.5 MB. Only the print template loads it, next
+ *   to `mkdocs-renderer.css`. The fonts are under the SIL Open Font License 1.1: an app that
+ *   ships this file ships their licence text too, the `LICENSE` of the npm packages
+ *   `@fontsource/noto-sans` and `@fontsource/noto-sans-mono`.
  */
 import './preview.css'
-import './print.css'
 import { parseFrontMatter } from './frontMatter'
 import { prepareForPrint } from './print'
 import { renderMarkdown, renderPage } from './render'
