@@ -23,6 +23,11 @@ export function rejectionText(reason: string | undefined, message?: string): str
       return 'another file was uploaded under its name'
     case 'hash-mismatch':
       return 'the file arrived damaged'
+    case 'invalid':
+      // a bug of this app: the message names the field the server refused
+      return message ? `the server refused its ${message}` : 'the server refused it as malformed'
+    case 'empty':
+      return 'the file is empty'
     default:
       return message || reason || 'refused by the server'
   }

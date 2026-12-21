@@ -154,6 +154,8 @@ export interface ReservationResult {
   resource?: ResourceModel
   reason?: string
   message?: string
+  /** `rejected` with `invalid`: the malformed field (`size`, `documents[0].actorId`, ...). */
+  field?: string
 }
 
 /** A file registration of `GET /reservations/`. */

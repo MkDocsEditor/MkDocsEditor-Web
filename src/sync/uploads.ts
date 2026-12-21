@@ -190,7 +190,12 @@ async function apply(record: StagedUpload, result: ReservationResult): Promise<v
           }
         : null,
     )
+  } else if (result.reason === 'foreign-reservation') {
+    // its id belongs to another account on the server: the file goes again under a new one
+    await restage(record.reservationId)
   } else {
+    if (result.reason === 'invalid')
+      console.error('mkdocseditor: the server refused a malformed upload', result)
     await update(record.reservationId, (r) =>
       r.state === 'cancelled'
         ? null
@@ -198,7 +203,7 @@ async function apply(record: StagedUpload, result: ReservationResult): Promise<v
             ...final,
             state: 'rejected',
             reason: result.reason ?? 'rejected',
-            message: result.message,
+            message: result.reason === 'invalid' && result.field ? result.field : result.message,
           },
     )
   }
@@ -339,6 +344,9 @@ function sendOrder(a: StagedUpload, b: StagedUpload): number {
   return image(a) - image(b) || a.createdAt - b.createdAt
 }
 
+/** How often a run registers files that were staged while it ran. */
+const MAX_REGISTRATION_ROUNDS = 5
+
 /** Final answers of a `PUT`: the registration is rejected, only the user can act. */
 const FINAL_CONFLICTS = ['parent-is-file', 'blocked', 'invalid-name']
 
@@ -413,6 +421,10 @@ async function send(
           await update(id, (r) => (r.state === 'uploading' ? { received } : null))
           continue
         }
+        if (error.status === 403 && reason === 'foreign-reservation') {
+          await restage(id)
+          return 'cancelled'
+        }
         if (error.status === 409 && FINAL_CONFLICTS.includes(reason)) {
           await update(id, (r) =>
             r.state === 'cancelled' ? null : { state: 'rejected', reason, message: error.message },
@@ -478,6 +490,12 @@ export async function sendCancels(): Promise<'sent' | 'offline'> {
     } catch (error) {
       if (!(error instanceof ApiError)) throw error
       if (error.isNetworkError) return 'offline'
+      // not this account's, and the hash does not prove otherwise: nothing to cancel here
+      if (error.status === 403 && error.details.reason === 'foreign-reservation') {
+        console.warn('mkdocseditor: the server keeps an upload of another account', error)
+        await queue.remove(record.reservationId)
+        continue
+      }
       // the server keeps it (a busy server; a reader may not cancel another account's file)
       if (error.status >= 500 || error.status === 429 || error.status === 403) {
         console.warn('mkdocseditor: the server did not take a cancelled upload yet', error)
@@ -501,10 +519,16 @@ export async function runUploads(options: RunOptions = {}): Promise<RunOutcome> 
     const registrations = new Map<string, number>()
     const skipped = new Set<string>()
     let registrationError: unknown = null
+    // files staged during the run (a new id after `foreign-reservation`) are registered too,
+    // within bounds
+    const tried = new Set<string>()
+    let rounds = 0
     for (;;) {
       if (all && registrationError === null) {
         try {
-          if ((await ownUploads()).some((r) => r.state === 'staged')) await registerStaged()
+          const staged = (await ownUploads()).filter((r) => r.state === 'staged')
+          staged.forEach((r) => tried.add(r.reservationId))
+          if (staged.length > 0) await registerStaged()
         } catch (error) {
           if (error instanceof ApiError && error.isNetworkError) return 'offline'
           // the registered files still go
@@ -519,7 +543,14 @@ export async function runUploads(options: RunOptions = {}): Promise<RunOutcome> 
         .filter((r) => !skipped.has(r.reservationId))
         .filter((r) => (registrations.get(r.reservationId) ?? 0) < MAX_REREGISTRATIONS)
         .sort(sendOrder)[0]
-      if (!next) return registrationError === null ? 'finished' : 'failed'
+      if (!next) {
+        const fresh = (await ownUploads()).some(
+          (r) => r.state === 'staged' && !tried.has(r.reservationId),
+        )
+        if (all && registrationError === null && fresh && ++rounds <= MAX_REGISTRATION_ROUNDS)
+          continue
+        return registrationError === null ? 'finished' : 'failed'
+      }
       try {
         const result = await send(next, options)
         if (result === 'skipped') skipped.add(next.reservationId)
@@ -566,29 +597,11 @@ export async function retryUpload(reservationId: string): Promise<void> {
   const queue = uploadQueue()
   const record = await queue.get(reservationId)
   if (!record || record.state === 'cancelled') return
-  if (record.reason === 'foreign-reservation' || record.reason === 'changed') {
-    const blob = await queue.blob(record.sha256)
-    if (!blob) throw new Error('The file is not in this browser any more.')
-    await queue.stage(
-      {
-        ...record,
-        reservationId: crypto.randomUUID(),
-        state: 'staged',
-        received: 0,
-        hashFailures: 0,
-        reason: undefined,
-        message: undefined,
-        dismissed: undefined,
-        finalId: undefined,
-        finalPath: undefined,
-        memoryTab: undefined,
-        updatedAt: Date.now(),
-      },
-      blob,
-    )
-    // the old one is not this account's on the server; a changed one is, and goes
-    if (record.reason === 'changed') await cancelUpload(reservationId)
-    else await queue.remove(reservationId)
+  if (record.reason === 'foreign-reservation') {
+    await restage(reservationId)
+  } else if (record.reason === 'changed') {
+    // its registration is this account's on the server, and goes
+    if (await stageCopy(record)) await cancelUpload(reservationId)
   } else {
     await update(reservationId, (r) =>
       r.state === 'rejected'
@@ -603,6 +616,56 @@ export async function retryUpload(reservationId: string): Promise<void> {
         : null,
     )
   }
+  gateBypass.clear()
+}
+
+/**
+ * Stages a file again under a new reservation id, from the start. False when its bytes are gone:
+ * the record is then rejected as `lost`.
+ */
+async function stageCopy(record: StagedUpload): Promise<boolean> {
+  const queue = uploadQueue()
+  const blob = await queue.blob(record.sha256)
+  if (!blob) {
+    await update(record.reservationId, (r) =>
+      r.state === 'cancelled'
+        ? null
+        : {
+            state: 'rejected',
+            reason: 'lost',
+            message: 'The file is not in this browser any more.',
+          },
+    )
+    return false
+  }
+  await queue.stage(
+    {
+      ...record,
+      reservationId: crypto.randomUUID(),
+      state: 'staged',
+      received: 0,
+      hashFailures: 0,
+      reason: undefined,
+      message: undefined,
+      dismissed: undefined,
+      finalId: undefined,
+      finalPath: undefined,
+      memoryTab: undefined,
+      updatedAt: Date.now(),
+    },
+    blob,
+  )
+  return true
+}
+
+/**
+ * The server says the reservation id of a file belongs to another account: the file is staged
+ * again under a new id. The old record just goes, there is nothing of this account to cancel.
+ */
+async function restage(reservationId: string): Promise<void> {
+  const record = await uploadQueue().get(reservationId)
+  if (!record || record.state === 'cancelled' || record.state === 'done') return
+  if (await stageCopy(record)) await uploadQueue().remove(reservationId)
   gateBypass.clear()
 }
 

@@ -598,4 +598,105 @@ describe('uploads', () => {
       `bytes ${CHUNK_BYTES}-${size - 1}/${size}`,
     ])
   })
+
+  it('stages a file again under a new id when the server says its id is another account’s', async () => {
+    let refused = false
+    const { server } = fakeServer({
+      put: (_, id) => {
+        if (id !== 'r-1' || refused) return undefined
+        refused = true
+        return json({ message: 'not yours', details: { reason: 'foreign-reservation' } }, 403)
+      },
+    })
+    await stage()
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue('r-2' as ReturnType<typeof crypto.randomUUID>)
+    expect(await runUploads()).toBe('finished')
+    vi.restoreAllMocks()
+    // registered again as r-2 and sent; nothing of r-1 is cancelled, it is not this account's
+    expect(server.registered.map((items) => items.map((i) => i.reservationId))).toEqual([
+      ['r-1'],
+      ['r-2'],
+    ])
+    expect(server.received.get('r-2')).toBe(10)
+    expect(await uploadQueue().all()).toEqual([])
+  })
+
+  it('stages a file again when its registration names another account', async () => {
+    let first = true
+    const { server } = fakeServer({
+      register: (request) => {
+        const body = JSON.parse(String(request.body)) as {
+          items: { reservationId: string; path: string }[]
+        }
+        server.registered.push(body.items)
+        const refuse = first
+        first = false
+        return json({
+          results: body.items.map((item) =>
+            refuse
+              ? {
+                  reservationId: item.reservationId,
+                  state: 'rejected',
+                  reason: 'foreign-reservation',
+                }
+              : {
+                  reservationId: item.reservationId,
+                  state: 'registered',
+                  path: item.path,
+                  received: 0,
+                },
+          ),
+        })
+      },
+    })
+    await stage()
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue('r-2' as ReturnType<typeof crypto.randomUUID>)
+    expect(await runUploads()).toBe('finished')
+    vi.restoreAllMocks()
+    expect(server.registered).toHaveLength(2)
+    expect(server.received.get('r-2')).toBe(10)
+    expect(await uploadQueue().all()).toEqual([])
+  })
+
+  it('keeps a file the server refuses as malformed, with the field it names', async () => {
+    fakeServer({
+      register: (request) => {
+        const body = JSON.parse(String(request.body)) as { items: { reservationId: string }[] }
+        return json({
+          results: body.items.map((item) => ({
+            reservationId: item.reservationId,
+            state: 'rejected',
+            reason: 'invalid',
+            field: 'mimeType',
+            message: 'mimeType has control characters',
+          })),
+        })
+      },
+    })
+    await stage()
+    expect(await runUploads()).toBe('finished')
+    expect(await uploadQueue().get('r-1')).toMatchObject({
+      state: 'rejected',
+      reason: 'invalid',
+      message: 'mimeType',
+    })
+  })
+
+  it('drops a cancel the server refuses as another account’s upload', async () => {
+    const { mock } = fakeServer()
+    await stage()
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: (input, init) =>
+          init?.method === 'DELETE'
+            ? Promise.resolve(
+                json({ message: 'not yours', details: { reason: 'foreign-reservation' } }, 403),
+              )
+            : mock.fetchFn(input, init),
+      }),
+    )
+    await cancelUpload('r-1')
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
 })

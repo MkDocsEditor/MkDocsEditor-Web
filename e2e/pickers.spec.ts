@@ -115,8 +115,10 @@ test('the image picker inserts existing, uploaded and web images', async ({
     .setInputFiles([{ name: 'See.png', mimeType: 'image/png', buffer: PNG }])
   await expect(picker).toBeHidden()
   await expect.poll(() => editorText(page)).toContain('\n![Ein See](../Beta/See.png)')
-  const tree = await (await backendRequest('GET', `/section/${beta.id}/`)).text()
-  expect(tree).toContain('See.png')
+  // the link goes in at once, the file uploads in the background
+  await expect
+    .poll(async () => (await backendRequest('GET', `/section/${beta.id}/`)).text())
+    .toContain('See.png')
 
   // an image from the web
   await page.keyboard.insertText('\n')
