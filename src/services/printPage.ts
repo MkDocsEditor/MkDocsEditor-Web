@@ -53,7 +53,10 @@ export class PrintPictures {
   private revoked = false
 
   /** `signal` stops the downloads, and the print. */
-  constructor(readonly signal: AbortSignal) {}
+  constructor(
+    readonly signal: AbortSignal,
+    readonly me?: string,
+  ) {}
 
   private fetchSignal(): AbortSignal {
     return AbortSignal.any([this.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)])
@@ -75,7 +78,10 @@ export class PrintPictures {
     this.signal.throwIfAborted()
     // another browser still uploads it: the box of the preview, with the same text
     if (resource.pending?.uploader)
-      return placeholderUrl(resource.name, pendingLabel(resource.pending, resource.filesize))
+      return placeholderUrl(
+        resource.name,
+        pendingLabel(resource.pending, resource.filesize, undefined, this.me),
+      )
     // a file the server does not have yet: from this browser
     if (resource.pending) return resourceObjectUrl(resource)
     const cached = cachedResourceObjectUrl(resource)
@@ -152,6 +158,11 @@ interface PrintControl {
   signal?: AbortSignal
   /** How many of the `total` pictures are loaded or given up. */
   progress?(done: number, total: number): void
+  /**
+   * The account id of the signed-in user: a picture it still uploads from another device says
+   * "Waiting for upload from you (…)".
+   */
+  me?: string
 }
 
 /** The page elements of a print document, in their order; not those a page's HTML brings. */
@@ -241,7 +252,7 @@ async function printFrame(
   iframe.style.cssText =
     'position: fixed; right: 0; bottom: 0; width: 0; height: 0; border: 0; visibility: hidden;'
   iframe.srcdoc = html
-  const pictures = new PrintPictures(signal)
+  const pictures = new PrintPictures(signal, control.me)
   const remove = () => {
     signal.removeEventListener('abort', remove)
     iframe.remove()

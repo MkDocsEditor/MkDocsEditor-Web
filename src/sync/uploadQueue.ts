@@ -52,7 +52,7 @@ export interface StagedUpload {
   cancelHash?: string
   /** When it was cancelled; a tombstone the server never takes is dropped after a while. */
   cancelledAt?: number
-  /** Attempts in a row the server answered without taking the cancel. */
+  /** Answers that refused the cancel (`403`); outages do not count. */
   cancelFailures?: number
   createdAt: number
   updatedAt: number
@@ -262,17 +262,34 @@ export function memoryUploadQueue(): UploadQueue {
   }
 }
 
+const outdatedListeners = new Set<() => void>()
+
+/**
+ * Hears when a newer version of the app (in another tab) upgraded the queue's database: this
+ * tab cannot use it until it is reloaded. Returns the unsubscribe function.
+ */
+export function onQueueOutdated(listener: () => void): () => void {
+  outdatedListeners.add(listener)
+  return () => outdatedListeners.delete(listener)
+}
+
 /** The queue in IndexedDB; exported for tests. */
 export function indexedDbUploadQueue(): UploadQueue {
-  const { transact, transactAll } = idbDatabase(DB_NAME, 2, (database, oldVersion, upgrade) => {
-    if (oldVersion < 1) {
-      database.createObjectStore('queue', { keyPath: 'reservationId' })
-      database.createObjectStore('blobs')
-    }
-    // version 2: which records use the bytes of a hash, inside a transaction
-    const queue = upgrade.objectStore('queue')
-    if (!queue.indexNames.contains('sha256')) queue.createIndex('sha256', 'sha256')
-  })
+  const { transact, transactAll } = idbDatabase(
+    DB_NAME,
+    2,
+    (database, oldVersion, upgrade) => {
+      if (oldVersion < 1) {
+        database.createObjectStore('queue', { keyPath: 'reservationId' })
+        database.createObjectStore('blobs')
+      }
+      // version 2: which records use the bytes of a hash, inside a transaction
+      const queue = upgrade.objectStore('queue')
+      if (!queue.indexNames.contains('sha256')) queue.createIndex('sha256', 'sha256')
+    },
+    undefined,
+    () => outdatedListeners.forEach((listener) => listener()),
+  )
   // bytes the browser refused to store (quota), kept while the tab is open
   const memoryBlobs = new Map<string, Blob>()
   const listeners = new Set<(remote: boolean) => void>()

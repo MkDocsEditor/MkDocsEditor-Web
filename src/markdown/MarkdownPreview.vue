@@ -26,6 +26,8 @@ const props = defineProps<{
   text: string
   /** Folder of the document, for relative links and images. */
   sectionId?: string
+  /** The page itself: its links to files of this browser the server placed elsewhere. */
+  documentId?: string
   /** Where the editor is (split mode, while it drives); the preview shows the same place. */
   anchor?: ScrollAnchor
 }>()
@@ -68,7 +70,7 @@ function holdImages(rendered: string): string {
 }
 
 function resolve(href: string) {
-  return props.sectionId ? tree.resolve(props.sectionId, href) : undefined
+  return props.sectionId ? tree.resolve(props.sectionId, href, props.documentId) : undefined
 }
 
 /** A 3D model in place of an image of the text: where it goes, and which file it shows. */

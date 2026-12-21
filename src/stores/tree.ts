@@ -109,25 +109,61 @@ export const useTreeStore = defineStore('tree', () => {
     return ancestorsOf(index.value, id)
   }
 
+  /** A file of this browser the server placed elsewhere than its links say. */
+  interface Placed {
+    id: string
+    reservationId: string
+    /** Where the server put it. */
+    path: string
+    /** The pages this browser wrote its links into. */
+    documentIds: readonly string[]
+  }
+
   /** Files of this browser the server placed elsewhere, by the path their links were written with. */
   const requestedPaths = computed(() => {
-    const paths = new Map<string, string>()
+    const paths = new Map<string, Placed>()
     for (const resource of pendingResources.value) {
-      const requested = resource.pending?.requestedPath
-      if (requested) paths.set(requested, resource.id)
+      const pending = resource.pending
+      if (pending?.requestedPath)
+        paths.set(pending.requestedPath, {
+          id: resource.id,
+          reservationId: pending.reservationId,
+          path: resource.path ?? '',
+          documentIds: pending.documentIds ?? [],
+        })
     }
     return paths
   })
+  /** Files whose new path a page of theirs links to: the server rewrote its links. */
+  const rewritten = new Set<string>()
 
-  function resolve(fromSectionId: string, href: string): TreeItem | undefined {
+  /**
+   * The item a link of a page in the folder `fromSectionId` points to. `fromDocumentId`, the
+   * page: a link this browser wrote to a file the server placed elsewhere goes to that file until
+   * the server rewrote the page's links, even when another file has the old path.
+   */
+  function resolve(
+    fromSectionId: string,
+    href: string,
+    fromDocumentId?: string,
+  ): TreeItem | undefined {
     const from = section(fromSectionId)
     if (!from) return undefined
+    const placed = requestedPaths.value
+    const path = placed.size === 0 ? null : linkedPath(pathOf(index.value, from.id), href)
+    if (path !== null && fromDocumentId) {
+      for (const file of placed.values())
+        if (file.path === path && file.documentIds.includes(fromDocumentId))
+          rewritten.add(file.reservationId)
+      const own = placed.get(path)
+      if (own && own.documentIds.includes(fromDocumentId) && !rewritten.has(own.reservationId))
+        return index.value.items.get(own.id)
+    }
     const found = resolveRelative(index.value, from, href)
-    if (found || requestedPaths.value.size === 0) return found
+    if (found || path === null) return found
     // a link to a file of this browser at the path it asked for, before the server rewrote it
-    const path = linkedPath(pathOf(index.value, from.id), href)
-    const id = path === null ? undefined : requestedPaths.value.get(path)
-    return id === undefined ? undefined : index.value.items.get(id)
+    const file = placed.get(path)
+    return file === undefined ? undefined : index.value.items.get(file.id)
   }
 
   function path(id: string): string {

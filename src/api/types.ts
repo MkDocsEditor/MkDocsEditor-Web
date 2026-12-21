@@ -120,6 +120,8 @@ export interface PendingResource {
    * taken): it resolves there too until the server rewrote the links. Files of this browser only.
    */
   requestedPath?: string
+  /** The pages whose links to it this browser wrote. Files of this browser only. */
+  documentIds?: string[]
 }
 
 /** The account that registered a file. */

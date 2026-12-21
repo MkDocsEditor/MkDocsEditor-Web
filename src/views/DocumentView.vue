@@ -613,11 +613,12 @@ async function printDocument(): Promise<void> {
       },
       pagePath: path,
       resolve: (href) => {
-        const item = folder ? tree.resolve(folder, href) : undefined
+        const item = folder ? tree.resolve(folder, href, props.id) : undefined
         return item?.type === 'resource' ? item : undefined
       },
       itemAt: (itemPath) => tree.byPath(itemPath),
       confirmMissing: askMissing,
+      me: auth.user?.id,
       signal: stop.signal,
     })
     // the frame stays while the dialog may be open (Firefox and Safari return from print() at
@@ -921,6 +922,7 @@ async function share(): Promise<void> {
           ref="preview"
           :text="text"
           :section-id="parentId"
+          :document-id="props.id"
           :anchor="
             mode === 'split' && syncScroll && scrollDriver === 'editor' ? editorAnchor : undefined
           "

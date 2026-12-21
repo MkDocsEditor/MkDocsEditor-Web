@@ -98,6 +98,9 @@ describe('PrintPictures', () => {
     })
     const url = await pictures().image(pending)
     expect(decodeURIComponent(url)).toContain('Waiting for upload from Anna (Pixel 8)')
+    // the signed-in account's own file on another device
+    const mine = await new PrintPictures(new AbortController().signal, 'a-anna').image(pending)
+    expect(decodeURIComponent(mine)).toContain('Waiting for upload from you (Pixel 8)')
     expect(paths(mock)).toEqual([])
   })
 

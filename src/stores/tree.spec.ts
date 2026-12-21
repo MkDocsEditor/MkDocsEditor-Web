@@ -212,6 +212,37 @@ describe('tree store', () => {
     expect(store.resolve('s-kuchen', 'anders.png')).toBeUndefined()
   })
 
+  it('takes the own file for a link of its page until the page links to its new path', async () => {
+    backend()
+    const store = useTreeStore()
+    await store.load()
+    store.setPending([
+      {
+        type: 'resource',
+        id: 'final-1',
+        name: 'apfel-2.png',
+        path: 'Rezepte/Kuchen/apfel-2.png',
+        filesize: 1,
+        modtime: '',
+        pending: {
+          reservationId: 'r-1',
+          state: 'uploading',
+          // someone else's apfel.png came first
+          requestedPath: 'Rezepte/Kuchen/apfel.png',
+          documentIds: ['d-apfel'],
+        },
+      },
+    ])
+    // the page that got the link: the own file, not the other one at the old path
+    expect(store.resolve('s-kuchen', 'apfel.png', 'd-apfel')?.id).toBe('final-1')
+    // other pages mean the file that is there
+    expect(store.resolve('s-kuchen', 'apfel.png', 'd-other')?.id).toBe('r-apfel')
+    expect(store.resolve('s-kuchen', 'apfel.png')?.id).toBe('r-apfel')
+    // the server rewrote the page's links: a link to apfel.png means that file again
+    expect(store.resolve('s-kuchen', 'apfel-2.png', 'd-apfel')?.id).toBe('final-1')
+    expect(store.resolve('s-kuchen', 'apfel.png', 'd-apfel')?.id).toBe('r-apfel')
+  })
+
   it('keeps the error of a failed load', async () => {
     setApiClient(
       new ApiClient({

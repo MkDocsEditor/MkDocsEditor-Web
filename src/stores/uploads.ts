@@ -15,7 +15,7 @@ import { useNotifyStore } from '@/stores/notify'
 import { useTransfersStore } from '@/stores/transfers'
 import type { TransferHandle } from '@/stores/transfers'
 import { useTreeStore } from '@/stores/tree'
-import { sameOwner, uploadQueue } from '@/sync/uploadQueue'
+import { onQueueOutdated, sameOwner, uploadQueue } from '@/sync/uploadQueue'
 import type { StagedUpload } from '@/sync/uploadQueue'
 import {
   adoptReservations,
@@ -27,6 +27,7 @@ import {
   onUploads,
   reopenGate,
   retryUpload,
+  reviveLost,
   runUploads,
   runnerFree,
   stageFile,
@@ -67,7 +68,10 @@ export function pendingResource(record: StagedUpload): ResourceModel {
       reason: record.reason,
       message: record.message,
       ...(record.finalPath && record.finalPath !== record.path
-        ? { requestedPath: record.path }
+        ? {
+            requestedPath: record.path,
+            documentIds: record.documents.flatMap((d) => (d.id ? [d.id] : [])),
+          }
         : {}),
     },
   }
@@ -134,11 +138,14 @@ export const useUploadsStore = defineStore('uploads', () => {
   const reservations = shallowRef<Reservation[]>([])
   let fetching: Promise<void> | null = null
   let fetchAgain = false
+  /** What the list showed last: a fetch that changes nothing leaves the tree alone. */
+  let reservationsKey = ''
 
   const resources = computed(() => {
     const own = records.value.map(pendingResource)
-    // this browser's files have their bytes here: they show as its own, also of another account
-    const here = new Set([...records.value, ...foreign.value].map((r) => r.reservationId))
+    // the signed-in account's files of this browser show from the queue; every other file the
+    // server knows, also one another account left in this browser, shows from the server's list
+    const here = new Set(records.value.map((r) => r.reservationId))
     const others = reservations.value
       .filter((r) => !here.has(r.reservationId))
       .map(reservedResource)
@@ -158,13 +165,23 @@ export const useUploadsStore = defineStore('uploads', () => {
         fetchAgain = false
         try {
           const list = await useApi().getReservations()
-          reservations.value = list
+          const key = list
+            .map((r) =>
+              [r.reservationId, r.id, r.state, r.received, r.path, r.reason ?? ''].join('\u0000'),
+            )
+            .join('\n')
+          if (key !== reservationsKey) {
+            reservationsKey = key
+            reservations.value = list
+          }
           // a move changed the path of a file of this browser
           if (await adoptReservations(list)) await refresh()
         } catch (error) {
           // a server without reservations has none; offline, the last list stays
-          if (error instanceof ApiError && error.status === 404) reservations.value = []
-          else console.warn('mkdocseditor: could not fetch the files waiting for upload', error)
+          if (error instanceof ApiError && error.status === 404) {
+            reservationsKey = ''
+            reservations.value = []
+          } else console.warn('mkdocseditor: could not fetch the files waiting for upload', error)
         }
       } while (fetchAgain)
     })().finally(() => (fetching = null))
@@ -221,12 +238,26 @@ export const useUploadsStore = defineStore('uploads', () => {
         })
       },
     })
+    // a newer version of the app in another tab: this one cannot keep files any more
+    let toldOutdated = false
+    onQueueOutdated(() => {
+      if (toldOutdated) return
+      toldOutdated = true
+      useNotifyStore().push(
+        'A newer version of the wiki is open in another tab. Reload this tab to keep adding files.',
+      )
+    })
     window.addEventListener('online', () => void run())
+    // back to this tab: what another tab gave up for lost while this one slept goes on
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void run()
+    })
     // another account: its files, and the gate asks the server again
     watch(
       () => useAuthStore().user?.id,
       () => {
         reopenGate()
+        reservationsKey = ''
         reservations.value = []
         void refresh().then(run)
         void fetchReservations()
@@ -263,6 +294,8 @@ export const useUploadsStore = defineStore('uploads', () => {
     running = (async () => {
       do {
         again = false
+        // files of this tab another tab gave up for lost
+        await reviveLost()
         await refresh()
         const cancels = (await uploadQueue().all()).some((r) => r.state === 'cancelled')
         if (!cancels && !records.value.some((r) => r.state !== 'rejected')) return

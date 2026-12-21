@@ -492,6 +492,11 @@ export async function sendCancels(): Promise<'sent' | 'offline'> {
     // another account's file: any editor of the same server may cancel it with its hash
     const byHash = record.cancel === 'hash' && record.owner.server === owner.server
     if (!own && !byHash) continue
+    if (Date.now() - (record.cancelledAt ?? record.updatedAt) > MAX_CANCEL_AGE_MS) {
+      console.warn('mkdocseditor: a cancelled upload never reached the server, it is dropped')
+      await queue.remove(record.reservationId)
+      continue
+    }
     try {
       await useApi().cancelReservation(record.reservationId, byHash ? record.cancelHash : undefined)
       await queue.remove(record.reservationId)
@@ -506,9 +511,9 @@ export async function sendCancels(): Promise<'sent' | 'offline'> {
       }
       // the server keeps it (a busy server; a reader may not cancel another account's file)
       if (error.status >= 500 || error.status === 429 || error.status === 403) {
-        const failures = (record.cancelFailures ?? 0) + 1
-        const age = Date.now() - (record.cancelledAt ?? record.updatedAt)
-        if (failures >= MAX_CANCEL_FAILURES || age > MAX_CANCEL_AGE_MS) {
+        // an outage must not use up the refusals: only a 403 counts
+        const failures = (record.cancelFailures ?? 0) + (error.status === 403 ? 1 : 0)
+        if (failures >= MAX_CANCEL_REFUSALS) {
           console.warn(
             'mkdocseditor: the server never took a cancelled upload, it is dropped',
             error,
@@ -516,7 +521,8 @@ export async function sendCancels(): Promise<'sent' | 'offline'> {
           await queue.remove(record.reservationId)
         } else {
           console.warn('mkdocseditor: the server did not take a cancelled upload yet', error)
-          await queue.patch(record.reservationId, { cancelFailures: failures })
+          if (failures !== (record.cancelFailures ?? 0))
+            await queue.patch(record.reservationId, { cancelFailures: failures })
         }
         continue
       }
@@ -528,11 +534,29 @@ export async function sendCancels(): Promise<'sent' | 'offline'> {
 }
 
 /**
+ * Files whose bytes only this tab holds that another tab marked `lost` (it could not tell this
+ * tab was open): they go on from the start while this tab still has the bytes.
+ */
+export async function reviveLost(): Promise<void> {
+  for (const record of await ownUploads()) {
+    if (record.state !== 'rejected' || record.reason !== 'lost' || record.memoryTab !== TAB_ID)
+      continue
+    if (!(await uploadQueue().blob(record.sha256))) continue
+    await update(record.reservationId, (r) =>
+      r.state === 'rejected' && r.reason === 'lost'
+        ? { state: 'staged', reason: undefined, message: undefined, dismissed: undefined }
+        : null,
+    )
+  }
+}
+
+/**
  * Registers what is staged, then sends the registered files one at a time: images first, oldest
  * first. Runs in one tab at a time (`navigator.locks`); `busy` when another tab runs it, after
  * sending the files whose bytes only this tab holds (`memoryTab`).
  */
 export async function runUploads(options: RunOptions = {}): Promise<RunOutcome> {
+  await reviveLost()
   const run = async (all: boolean): Promise<RunOutcome> => {
     if (all && (await sendCancels()) === 'offline') return 'offline'
     const registrations = new Map<string, number>()
@@ -729,10 +753,11 @@ function ownerTombstone(): Partial<StagedUpload> {
 }
 
 /**
- * A cancel the server keeps refusing (a reader now, a busy server) is dropped after this many
- * answers or this long: the server lets the registration expire on its own.
+ * A cancel the server refuses (`403`: a reader now) is dropped after this many answers; one that
+ * cannot reach the server, or meets a busy one, only after `MAX_CANCEL_AGE_MS`. The server lets
+ * the registration expire on its own.
  */
-const MAX_CANCEL_FAILURES = 20
+const MAX_CANCEL_REFUSALS = 20
 const MAX_CANCEL_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
 async function tellCancels(): Promise<void> {
@@ -784,12 +809,11 @@ export async function adoptReservations(
   for (const record of await ownUploads()) {
     const known = byId.get(record.reservationId)
     if (!known || (known.path === record.finalPath && known.id === record.finalId)) continue
-    const next = await update(record.reservationId, (r) =>
-      r.state === 'cancelled' || r.state === 'done'
-        ? null
-        : { finalPath: known.path, finalId: known.id },
-    )
-    if (next) changed = true
+    await update(record.reservationId, (r) => {
+      if (r.state === 'cancelled' || r.state === 'done') return null
+      changed = true
+      return { finalPath: known.path, finalId: known.id }
+    })
   }
   return changed
 }

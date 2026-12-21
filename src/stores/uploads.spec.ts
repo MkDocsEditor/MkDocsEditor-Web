@@ -256,6 +256,54 @@ describe('uploads store', () => {
       expect(tree.get('id-old')).toBeUndefined()
     })
 
+    it('shows a file another account left in this browser from the server’s list', async () => {
+      backend({
+        'GET /reservations/': () =>
+          json({ reservations: [reservation({ reservationId: 'r-other' })] }),
+      })
+      const now = Date.now()
+      await uploadQueue().put({
+        reservationId: 'r-other',
+        type: 'resource',
+        path: 'Rezepte/Kuchen/torte.png',
+        sha256: 'abc',
+        size: 100,
+        mimeType: 'image/png',
+        mode: 'create',
+        documents: [],
+        owner: { ...currentOwner(), account: 'anna' },
+        state: 'registered',
+        createdAt: now,
+        updatedAt: now,
+      })
+      const tree = useTreeStore()
+      await tree.load()
+      const uploads = useUploadsStore()
+      await uploads.refresh()
+      await uploads.fetchReservations()
+      expect(uploads.foreign).toHaveLength(1)
+      expect(tree.resolve('s-kuchen', 'torte.png')).toMatchObject({
+        id: 'id-torte',
+        pending: { uploader: { displayName: 'Anna' } },
+      })
+    })
+
+    it('leaves the tree alone when the list did not change', async () => {
+      let list = [reservation()]
+      backend({ 'GET /reservations/': () => json({ reservations: list }) })
+      await useTreeStore().load()
+      const uploads = useUploadsStore()
+      await uploads.fetchReservations()
+      const first = uploads.reservations
+      list = [reservation()]
+      await uploads.fetchReservations()
+      expect(uploads.reservations).toBe(first)
+      list = [reservation({ state: 'receiving', received: 50 })]
+      await uploads.fetchReservations()
+      expect(uploads.reservations).not.toBe(first)
+      expect(useTreeStore().get('id-torte')).toMatchObject({ pending: { received: 50 } })
+    })
+
     it('has none on a server without the list', async () => {
       backend()
       const uploads = useUploadsStore()

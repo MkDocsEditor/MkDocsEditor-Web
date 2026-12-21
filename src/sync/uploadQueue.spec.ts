@@ -189,6 +189,19 @@ describe('IndexedDB connection', () => {
     if (!database.objectStoreNames.contains('s')) database.createObjectStore('s')
   }
 
+  it('says when a newer version of the app upgraded it', async () => {
+    const newer = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open('db', 3)
+      request.onupgradeneeded = () => upgrade(request.result)
+      request.onsuccess = () => resolve(request.result)
+    })
+    newer.close()
+    const outdated = vi.fn()
+    const { transact } = idbDatabase('db', 2, upgrade, undefined, outdated)
+    await expect(transact('s', 'readonly', (store) => store.get('k'))).rejects.toThrow()
+    expect(outdated).toHaveBeenCalledOnce()
+  })
+
   it('lets go when another tab wants a newer version', async () => {
     const { transact } = idbDatabase('db', 1, upgrade)
     await transact('s', 'readwrite', (store) => store.put('v', 'k'))

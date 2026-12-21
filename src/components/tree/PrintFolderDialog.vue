@@ -9,6 +9,7 @@ import { FOLDER_PRINT_LIMITS, folderDocuments } from '@/services/folderPrint'
 import { listNames, plural } from '@/services/names'
 import { folderTexts } from '@/stores/folderTexts'
 import type { UnavailableReason } from '@/stores/folderTexts'
+import { useAuthStore } from '@/stores/auth'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useNotifyStore } from '@/stores/notify'
 import { usePageMetaStore } from '@/stores/pageMeta'
@@ -261,6 +262,7 @@ async function print(): Promise<void> {
       },
       itemAt: (path) => tree.byPath(path),
       confirmMissing: askMissing,
+      me: useAuthStore().user?.id,
       signal: own.signal,
       progress: (done, total) => {
         if (stop === own && step.value?.kind === 'printing')
