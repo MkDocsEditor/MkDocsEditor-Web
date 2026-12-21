@@ -474,6 +474,32 @@ describe('prepareForPrint deadlines', () => {
     expect(asked).toBe(IMAGE_CONCURRENCY)
   })
 
+  it('rejects at once when stopped, also while hooks ignore the signal', async () => {
+    vi.useFakeTimers()
+    const stop = new AbortController()
+    const root = page('![A](a.jpg) ![B](b.jpg)')
+    const done = prepareForPrint(root, {
+      ...hooks({ resolveImage: () => new Promise(() => {}) }),
+      signal: stop.signal,
+    })
+    const failure = done.catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    stop.abort()
+    // no time passes: the hooks never answer
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await failure).toMatchObject({ name: 'AbortError' })
+  })
+
+  it('rejects a print that was stopped before it began', async () => {
+    const stop = new AbortController()
+    stop.abort()
+    const resolveImage = vi.fn(async (src: string) => `blob:${src}`)
+    await expect(
+      prepareForPrint(page('![A](a.jpg)'), { ...hooks({ resolveImage }), signal: stop.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(resolveImage).not.toHaveBeenCalled()
+  })
+
   it('prints with fallback fonts when the fonts never get ready', async () => {
     vi.useFakeTimers()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -523,6 +549,21 @@ describe('renderForPrint', () => {
     expect([img.getAttribute('src'), img.getAttribute('srcset')]).toEqual([null, null])
     expect(img.dataset.resourceSrc).toBe('a.png')
     expect(content.querySelector('video')?.hasAttribute('poster')).toBe(false)
+  })
+
+  it('holds back the files of videos and sounds', () => {
+    const template = document.createElement('template')
+    template.innerHTML = holdImagesForPrint(
+      '<video src="clip.mp4"><source src="clip.webm"><track src="subs.vtt"></video>' +
+        '<audio src="song.mp3"></audio>',
+    )
+    const held = [...template.content.querySelectorAll('video, source, track, audio')]
+    expect(held.map((e) => [e.getAttribute('src'), e.getAttribute('data-resource-src')])).toEqual([
+      [null, 'clip.mp4'],
+      [null, 'clip.webm'],
+      [null, 'subs.vtt'],
+      [null, 'song.mp3'],
+    ])
   })
 })
 

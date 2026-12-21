@@ -10,11 +10,13 @@
  *   may be printed. See `print.ts` for the options and `docs/pdf.md` of the backend. A hook
  *   (`resolveImage`, `modelStill`) has 60 s per picture, time for a thumbnail and the original
  *   after it; the picture then has 30 s to load. `signal` (an `AbortSignal`) stops the print: no
- *   more pictures are asked for, and the promise rejects with an `AbortError`.
+ *   more pictures are asked for, and the promise rejects with an `AbortError` at once, also while
+ *   hooks that ignore the signal are still running.
  * - `renderForPrint(source)`: `renderMarkdown` for the print template, with the images held
- *   back (their link in `data-resource-src`; `srcset` and video posters are dropped): nothing
- *   loads before `prepareForPrint` gives them their pictures. Use it for printing, above all for a folder, where the pages' images would
- *   load relative to the wrong folder.
+ *   back (their link in `data-resource-src`; `srcset`, video posters and the files of videos and
+ *   sounds are dropped): nothing loads before `prepareForPrint` gives them their pictures. Use
+ *   it for printing, above all for a folder, where the pages' images would load relative to the
+ *   wrong folder.
  * - `prepareFolderForPrint(options)`: the same for several rendered pages printed as one
  *   document (a folder): adds a contents page before the first, puts every page on a new sheet
  *   and turns the links between them into links inside the document. Each page sits in an
