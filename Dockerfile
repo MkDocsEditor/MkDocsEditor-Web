@@ -15,5 +15,4 @@ COPY --from=build /app/dist /usr/share/nginx/html
 USER 101
 EXPOSE 8080
 ENV MKDOCSEDITOR_BACKEND_URL="" \
-    MKDOCSEDITOR_WIKI_URL="" \
     MKDOCSEDITOR_ASSETLINKS_JSON=""

@@ -7,8 +7,6 @@ export interface DocumentModel {
   name: string
   filesize: number
   modtime: string
-  /** Path of the rendered page on the MkDocs site, relative to the site root, e.g. `Foo/Bar/`. */
-  url: string
   /** Path relative to the docs folder, e.g. `Foo/Bar.md` (newer backends). */
   path?: string
   /** The page name as MkDocs shows it (backends with `page-meta`); see `pageTitle`. */

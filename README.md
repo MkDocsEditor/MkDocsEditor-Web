@@ -81,17 +81,17 @@ together, in real time, from a phone or a desktop browser. It talks to the
   lists, code highlighting, and images and links relative to the page. Edit, split and preview
   modes.
 - Print / save as PDF (⋮ menu, or Ctrl/Cmd+P on an open page): the rendered page with its
-  images, 3D models as stills, a header with path and last change, and page numbers. The
-  browser's print dialog saves it as PDF. Unsynced edits are included. A whole folder prints
-  the same way from its actions ("Print folder / save as PDF…"): a contents page, then every
-  page with its subfolders on its own sheet, with links between them inside the PDF. Above 100
-  pages or 300 images, only the pages directly in the folder are offered.
+  images, 3D models as stills, a header with path, last change and the page's address in the
+  web client, and page numbers. Links to other pages and files of the wiki open them in the web
+  client. The browser's print dialog saves it as PDF. Unsynced edits are included. A whole
+  folder prints the same way from its actions ("Print folder / save as PDF…"): a contents page,
+  then every page with its subfolders on its own sheet, with links between them inside the PDF.
+  Above 100 pages or 300 images, only the pages directly in the folder are offered.
 - Front matter as in Material: the `title` names the page in the tree, lists, search and the
   editor; `description`, `icon`, `status` and `tags` show where they fit. `search: exclude`
   leaves the text of a page out of the search. Broken YAML shows a warning in the preview.
 - The file browser updates live when pages change elsewhere, and shows who has which page
   open.
-- Link to the published wiki page (optional).
 - Works on phones and desktops, light and dark mode. The interface is in English.
 
 ## Backend
@@ -101,18 +101,17 @@ with sync protocol v1 (see its `docs/sync-protocol.md`) and the account system o
 `docs/auth.md`. For the version history, set `git.enabled: true` and keep the wiki in a git
 repository.
 
-The browser talks to the backend directly. The simplest setup puts the client, the backend
-and the published wiki on one host, with a reverse proxy routing by path:
+The browser talks to the backend directly. The simplest setup puts the client and the backend
+on one host, with a reverse proxy routing by path:
 
-| Path     | Goes to                                   |
-| -------- | ----------------------------------------- |
-| `/api/`  | the backend (it serves every route there) |
-| `/view/` | the published wiki (optional)             |
-| `/`      | this client                               |
+| Path    | Goes to                                   |
+| ------- | ----------------------------------------- |
+| `/api/` | the backend (it serves every route there) |
+| `/`     | this client                               |
 
 With an empty `backendUrl` the client uses `/api` of its own origin, and its websockets go to
 `wss://<host>/api/…`. The proxy must pass websocket upgrades for `/api/`. The image answers 404
-for `/api/` and `/view/`, so a request that reaches it by mistake gets no `index.html`.
+for `/api/`, so a request that reaches it by mistake gets no `index.html`.
 
 ### Sessions, CORS and passkeys
 
@@ -176,29 +175,25 @@ The app reads `config.json` next to `index.html` at start:
 
 ```json
 {
-  "backendUrl": "",
-  "wikiUrl": "https://wiki.example.com/view"
+  "backendUrl": ""
 }
 ```
 
-| Key          | Docker variable            | Meaning                                                                    |
-| ------------ | -------------------------- | -------------------------------------------------------------------------- |
-| `backendUrl` | `MKDOCSEDITOR_BACKEND_URL` | Base URL of the backend; empty means `/api` on the client's own host       |
-| `wikiUrl`    | `MKDOCSEDITOR_WIKI_URL`    | Base URL of the published wiki, for the "View in the wiki" link (optional) |
+| Key          | Docker variable            | Meaning                                                              |
+| ------------ | -------------------------- | -------------------------------------------------------------------- |
+| `backendUrl` | `MKDOCSEDITOR_BACKEND_URL` | Base URL of the backend; empty means `/api` on the client's own host |
 
 The Docker image also takes `MKDOCSEDITOR_ASSETLINKS_JSON` for Android App Links (see below).
 
 For local development nothing needs configuring: the dev server passes `/api` on to a backend
 on `http://localhost:7413` (set `DEV_BACKEND_URL` for another one), like the reverse proxy in
 production. To point the client somewhere else, copy `public/config.example.json` to
-`public/config.json` (ignored by git), or set `VITE_BACKEND_URL` and `VITE_WIKI_URL`.
+`public/config.json` (ignored by git), or set `VITE_BACKEND_URL`.
 
 ## Docker
 
 ```bash
-docker run -d -p 8080:8080 \
-  -e MKDOCSEDITOR_WIKI_URL=https://wiki.example.com/view \
-  mkdocseditor/mkdocseditor-web:latest
+docker run -d -p 8080:8080 mkdocseditor/mkdocseditor-web:latest
 ```
 
 The image is based on `nginx-unprivileged`, runs as uid 101 and listens on port 8080. At

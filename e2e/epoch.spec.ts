@@ -47,7 +47,7 @@ test('offline edits survive a server that lost its state (new epoch)', async ({
     // a client of this backend: the runtime config points the app at it
     const context = await browser.newContext(testInfo.project.use)
     await context.route('**/config.json', (route) =>
-      route.fulfill({ json: { backendUrl: backendBase(port, 'localhost'), wikiUrl: '' } }),
+      route.fulfill({ json: { backendUrl: backendBase(port, 'localhost') } }),
     )
     const page = await context.newPage()
     await login(page, USERS.alice)

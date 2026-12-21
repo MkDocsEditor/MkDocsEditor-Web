@@ -6,9 +6,7 @@ export function sampleTree(): SectionModel {
     type: 'section',
     id: 'root',
     name: 'docs',
-    documents: [
-      { type: 'document', id: 'd-index', name: 'index', filesize: 10, modtime: '', url: '' },
-    ],
+    documents: [{ type: 'document', id: 'd-index', name: 'index', filesize: 10, modtime: '' }],
     resources: [{ type: 'resource', id: 'r-logo', name: 'logo.png', filesize: 2048, modtime: '' }],
     subsections: [
       {
@@ -39,7 +37,6 @@ export function sampleTree(): SectionModel {
                 name: 'Apfelkuchen',
                 filesize: 100,
                 modtime: '',
-                url: 'Rezepte/Kuchen/Apfelkuchen/',
               },
             ],
           },
@@ -51,7 +48,6 @@ export function sampleTree(): SectionModel {
             name: 'Kürbissuppe',
             filesize: 50,
             modtime: '',
-            url: 'Rezepte/K%C3%BCrbissuppe/',
           },
         ],
       },

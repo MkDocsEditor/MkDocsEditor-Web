@@ -1,8 +1,9 @@
 import type { Router } from 'vue-router'
 
 /**
- * Where to go after the sign-in: `?next=` (from the wiki's login check, for example
- * `/view/Haus/`) or `?redirect=` (from the app itself). Only a path on this host counts, so a
+ * Where to go after the sign-in: `?next=` (from the login check of another site on this host,
+ * the backend's `/auth/forward/`, for example `/site/Haus/`) or `?redirect=` (from the app
+ * itself). Only a path on this host counts, so a
  * link cannot send someone elsewhere after the login (open redirect).
  */
 
@@ -30,8 +31,8 @@ export function returnPathOf(query: Record<string, unknown>): string {
 }
 
 /**
- * Whether a path belongs to the app. Others, like the published wiki at `/view/`, share the host
- * but are no route of the app; they need a page load.
+ * Whether a path belongs to the app. Others, like a site behind the backend's login check at
+ * `/site/`, share the host but are no route of the app; they need a page load.
  */
 export function isAppPath(router: Router, path: string): boolean {
   const base = import.meta.env.BASE_URL.replace(/\/+$/, '')

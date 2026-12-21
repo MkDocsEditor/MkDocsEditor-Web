@@ -15,21 +15,21 @@ const router = createRouter({
 
 describe('safeReturnPath', () => {
   it('takes paths on this host, with query and fragment', () => {
-    expect(safeReturnPath('/view/Haus/')).toBe('/view/Haus/')
+    expect(safeReturnPath('/site/Haus/')).toBe('/site/Haus/')
     expect(safeReturnPath('/document/1?change=x#top')).toBe('/document/1?change=x#top')
-    expect(safeReturnPath('/view/K%C3%BCche/')).toBe('/view/K%C3%BCche/')
+    expect(safeReturnPath('/site/K%C3%BCche/')).toBe('/site/K%C3%BCche/')
   })
 
   it.each([
     ['another host', '//evil.example/'],
     ['another host with a backslash', '/\\evil.example/'],
-    ['a backslash later on', '/view\\..\\..\\evil'],
+    ['a backslash later on', '/site\\..\\..\\evil'],
     ['a scheme', 'https://evil.example/'],
     ['javascript', 'javascript:alert(1)'],
-    ['a relative path', 'view/'],
+    ['a relative path', 'site/'],
     ['a tab in the host part', '/\t/evil.example/'],
-    ['a newline', '/view/\n'],
-    ['leading whitespace', ' /view/'],
+    ['a newline', '/site/\n'],
+    ['leading whitespace', ' /site/'],
     ['an empty value', ''],
     ['no string', 42],
   ])('rejects %s', (_, value) => {
@@ -39,9 +39,9 @@ describe('safeReturnPath', () => {
 
 describe('returnPathOf', () => {
   it('prefers next, then redirect, then home', () => {
-    expect(returnPathOf({ next: '/view/a/', redirect: '/document/1' })).toBe('/view/a/')
+    expect(returnPathOf({ next: '/site/a/', redirect: '/document/1' })).toBe('/site/a/')
     expect(returnPathOf({ next: '//evil.example', redirect: '/document/1' })).toBe('/document/1')
-    expect(returnPathOf({ next: ['/view/b/', '/view/c/'] })).toBe('/view/b/')
+    expect(returnPathOf({ next: ['/site/b/', '/site/c/'] })).toBe('/site/b/')
     expect(returnPathOf({})).toBe('/')
   })
 })
@@ -52,7 +52,7 @@ describe('going there', () => {
   it('tells routes of the app from other paths on the host', () => {
     expect(isAppPath(router, '/document/1')).toBe(true)
     expect(isAppPath(router, '/')).toBe(true)
-    expect(isAppPath(router, '/view/Haus/')).toBe(false)
+    expect(isAppPath(router, '/site/Haus/')).toBe(false)
     expect(isAppPath(router, '/api/server-info/')).toBe(false)
   })
 
@@ -62,7 +62,7 @@ describe('going there', () => {
     await goToReturnPath(router, '/document/7?section=Zutaten')
     expect(router.currentRoute.value.fullPath).toBe('/document/7?section=Zutaten')
     expect(assign).not.toHaveBeenCalled()
-    await goToReturnPath(router, '/view/Haus/')
-    expect(assign).toHaveBeenCalledWith('/view/Haus/')
+    await goToReturnPath(router, '/site/Haus/')
+    expect(assign).toHaveBeenCalledWith('/site/Haus/')
   })
 })

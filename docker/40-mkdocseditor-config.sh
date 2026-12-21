@@ -12,8 +12,7 @@ target_dir=/tmp/mkdocseditor
 mkdir -p "$target_dir"
 cat > "$target_dir/config.json" <<JSON
 {
-  "backendUrl": "$(json_escape "${MKDOCSEDITOR_BACKEND_URL:-}")",
-  "wikiUrl": "$(json_escape "${MKDOCSEDITOR_WIKI_URL:-}")"
+  "backendUrl": "$(json_escape "${MKDOCSEDITOR_BACKEND_URL:-}")"
 }
 JSON
 echo "mkdocseditor: wrote $target_dir/config.json (backendUrl=${MKDOCSEDITOR_BACKEND_URL:-/api of this host})"

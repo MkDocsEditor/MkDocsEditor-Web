@@ -88,7 +88,6 @@ describe('tree store', () => {
           name: 'Neu',
           filesize: 0,
           modtime: '',
-          url: 'Neu/',
         })
         return json(tree.documents.at(-1))
       },

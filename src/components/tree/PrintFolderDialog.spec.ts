@@ -91,18 +91,19 @@ describe('PrintFolderDialog', () => {
     byTestId('print-folder-confirm')!.click()
     await vi.waitFor(() => expect(printFolder).toHaveBeenCalledTimes(1))
     const options = printFolder.mock.calls[0]![0] as {
-      folder: { title: string; path: string }
+      folder: { title: string; path: string; id?: string }
       pages: {
         text: string
         html?: string
-        header: { title: string; path: string; url?: string }
+        header: { title: string; path: string; id?: string }
       }[]
       resolve(href: string): unknown
+      itemAt(path: string): unknown
     }
-    expect(options.folder).toEqual({ title: 'Rezepte', path: 'Rezepte' })
-    expect(options.pages.map((p) => [p.header.title, p.header.path])).toEqual([
-      ['Apfelkuchen mit Streuseln', 'Rezepte/Kuchen/Apfelkuchen.md'],
-      ['Kürbissuppe', 'Rezepte/Kürbissuppe.md'],
+    expect(options.folder).toEqual({ title: 'Rezepte', path: 'Rezepte', id: 's-rezepte' })
+    expect(options.pages.map((p) => [p.header.title, p.header.path, p.header.id])).toEqual([
+      ['Apfelkuchen mit Streuseln', 'Rezepte/Kuchen/Apfelkuchen.md', 'd-apfel'],
+      ['Kürbissuppe', 'Rezepte/Kürbissuppe.md', 'd-suppe'],
     ])
     expect(options.pages[0]!.text).toBe(TEXTS['d-apfel'])
     // rendered once, when the dialog counted the images
@@ -111,6 +112,8 @@ describe('PrintFolderDialog', () => {
     )
     // images arrive by their path from the top of the wiki
     expect(options.resolve('/Rezepte/Kuchen/apfel.png')).toMatchObject({ id: 'r-apfel' })
+    // links to pages that are not printed find them by their path from the top of the wiki
+    expect(options.itemAt('index.md')).toMatchObject({ id: 'd-index' })
     await vi.waitFor(() => expect(actions.printingFolder).toBeNull())
     wrapper.unmount()
   })

@@ -152,7 +152,16 @@ test.describe('print / save as PDF', () => {
       .evaluateAll((images) => images.map((img) => (img as HTMLImageElement).naturalWidth))
     expect(sizes).toHaveLength(3)
     for (const width of sizes) expect(width).toBeGreaterThan(0)
-    // wiki links without a wiki address keep only their text
+    // the header links to the page in the web client, links to files of the wiki to theirs
+    await expect(article.locator('.print-header__meta a')).toHaveAttribute(
+      'href',
+      new URL(`/document/${id}`, baseURL).href,
+    )
+    await expect(article.getByText('the plan as a file', { exact: true })).toHaveAttribute(
+      'href',
+      new RegExp(`^${new URL('/resource/', baseURL).href}[^/]+$`),
+    )
+    // links to pages the wiki does not have keep only their text
     await expect(article.getByText('the garden', { exact: true })).not.toHaveAttribute('href', /.*/)
 
     const bytes = await framePdf(page, context, baseURL)
@@ -240,7 +249,11 @@ test.describe('print / save as PDF', () => {
       'Drill',
       'Shopping list',
     ])
-    await expect(frame.locator('#print-page-1 p a').first()).toHaveAttribute('href', '#p2-safety')
+    await expect(frame.locator('#print-page-1 > p a').first()).toHaveAttribute('href', '#p2-safety')
+    await expect(frame.locator('.print-contents .print-header__meta a')).toHaveAttribute(
+      'href',
+      new URL(`/section/${folder}`, baseURL).href,
+    )
 
     const bytes = await framePdf(page, context, baseURL)
     writeFileSync(testInfo.outputPath('folder.pdf'), bytes)

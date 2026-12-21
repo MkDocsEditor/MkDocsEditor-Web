@@ -19,7 +19,6 @@ const appConfig = getConfig()
 const server = ref<ServerInfo | null>(null)
 const unreachable = ref(false)
 const backendUrl = computed(() => server.value?.backendUrl ?? appConfig.backendUrl)
-const wikiUrl = computed(() => server.value?.wikiUrl ?? appConfig.wikiUrl)
 
 onMounted(async () => {
   try {
@@ -66,14 +65,6 @@ onMounted(async () => {
           data-testid="about-server-version"
         />
         <v-list-item title="Address" :subtitle="backendUrl" />
-        <v-list-item
-          v-if="wikiUrl"
-          title="Wiki"
-          :subtitle="wikiUrl"
-          :href="wikiUrl"
-          target="_blank"
-          rel="noopener"
-        />
       </v-list>
       <v-card-text v-else-if="unreachable" class="text-medium-emphasis">
         The server cannot be reached right now.

@@ -245,7 +245,7 @@
   .markdown-preview a {
     text-decoration: none;
   }
-  /* a wiki link without a published address: only its text is left */
+  /* a wiki link without an address in the web client: only its text is left */
   .markdown-preview a:not([href]) {
     color: inherit;
   }
@@ -295,7 +295,7 @@
     overflow-wrap: anywhere;
   }
 
-  /* the header block: title, then path, last change and published address in small print */
+  /* the header block: title, then path, last change and web client address in small print */
   .markdown-preview .print-header {
     margin: 0 0 1.4em;
     padding-bottom: 0.6em;

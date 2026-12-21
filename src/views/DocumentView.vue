@@ -4,7 +4,6 @@ import {
   mdiEyeOutline,
   mdiFileDocumentEditOutline,
   mdiHistory,
-  mdiOpenInNew,
   mdiImageSearchOutline,
   mdiPaperclip,
   mdiPrinterOutline,
@@ -21,7 +20,6 @@ import { useDisplay } from 'vuetify'
 
 import { useApi } from '@/api'
 import type { QrKey, ResourceModel } from '@/api'
-import { getConfig } from '@/config'
 import ChangesBanner from '@/components/changes/ChangesBanner.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import HistoryDialog from '@/components/history/HistoryDialog.vue'
@@ -74,7 +72,6 @@ import { useStored } from '@/composables/useStored'
 import { instanceColor, instanceId } from '@/sync/instance'
 import { markdownFor } from '@/services/upload'
 import { naturalWidth, withWidth } from '@/services/imageSize'
-import { wikiPageUrl } from '@/services/wiki'
 import { useAuthStore } from '@/stores/auth'
 import { useNotifyStore } from '@/stores/notify'
 import { usePageMetaStore } from '@/stores/pageMeta'
@@ -104,7 +101,6 @@ const page = computed(() => tree.document(props.id))
 const ancestors = computed(() => tree.ancestors(props.id))
 const parent = computed(() => tree.parentOf(props.id))
 const parentId = computed(() => parent.value?.id)
-const wikiUrl = computed(() => (page.value ? wikiPageUrl(page.value.url) : null))
 
 type Mode = 'edit' | 'split' | 'preview'
 const storedMode = useStored<Mode | null>('mkdocseditor.documentMode', null)
@@ -613,14 +609,14 @@ async function printDocument(): Promise<void> {
         title: title.value,
         path,
         changed: page.value.modtime,
-        ...(wikiUrl.value ? { url: wikiUrl.value } : {}),
+        id: props.id,
       },
       pagePath: path,
-      wikiUrl: getConfig().wikiUrl || undefined,
       resolve: (href) => {
         const item = folder ? tree.resolve(folder, href) : undefined
         return item?.type === 'resource' ? item : undefined
       },
+      itemAt: (itemPath) => tree.byPath(itemPath),
       confirmMissing: askMissing,
       signal: stop.signal,
     })
@@ -832,14 +828,6 @@ async function share(): Promise<void> {
                 <span class="text-body-small text-medium-emphasis ms-4">{{ printShortcut }}</span>
               </template>
             </v-list-item>
-            <v-list-item
-              v-if="wikiUrl"
-              :prepend-icon="mdiOpenInNew"
-              title="View in the wiki"
-              :href="wikiUrl"
-              target="_blank"
-              rel="noopener"
-            />
             <template v-if="page">
               <ShowInTreeItem :id="page.id" />
               <v-divider />

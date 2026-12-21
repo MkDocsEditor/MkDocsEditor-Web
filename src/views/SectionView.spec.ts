@@ -87,7 +87,7 @@ describe('SectionView', () => {
     const { wrapper, router } = await setup('s-urlaub', {
       'POST /document/': () =>
         status === 200
-          ? json({ type: 'document', id: 'd-new', name: 'Rom', filesize: 0, modtime: '', url: '' })
+          ? json({ type: 'document', id: 'd-new', name: 'Rom', filesize: 0, modtime: '' })
           : json({ message: 'Rom already exists' }, status),
     })
     await wrapper.find('[data-testid="create-fab"]').trigger('click')
@@ -116,7 +116,7 @@ describe('SectionView', () => {
   it('creates a page and opens it', async () => {
     const { wrapper, router, requests } = await setup('s-urlaub', {
       'POST /document/': () =>
-        json({ type: 'document', id: 'd-new', name: 'Italien', filesize: 0, modtime: '', url: '' }),
+        json({ type: 'document', id: 'd-new', name: 'Italien', filesize: 0, modtime: '' }),
     })
     await wrapper.find('[data-testid="create-fab"]').trigger('click')
     await flushPromises()

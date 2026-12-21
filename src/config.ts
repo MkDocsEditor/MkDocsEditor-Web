@@ -10,8 +10,6 @@ export interface AppConfig {
    * Without a value, the backend is at `/api` of the app's own origin.
    */
   backendUrl: string
-  /** Base URL of the rendered MkDocs site, for example `https://wiki.example.com/view`. Optional. */
-  wikiUrl: string
 }
 
 /** Where the backend is when nothing else is configured: `/api` on the app's own origin. */
@@ -19,7 +17,6 @@ export const SAME_ORIGIN_BACKEND = '/api'
 
 const DEFAULT_CONFIG: AppConfig = {
   backendUrl: import.meta.env.VITE_BACKEND_URL || SAME_ORIGIN_BACKEND,
-  wikiUrl: import.meta.env.VITE_WIKI_URL ?? '',
 }
 
 function stripTrailingSlash(url: string): string {
@@ -40,7 +37,6 @@ export function parseConfig(raw: unknown, defaults: AppConfig = DEFAULT_CONFIG):
   }
   return {
     backendUrl: absoluteBackendUrl(pick('backendUrl')),
-    wikiUrl: stripTrailingSlash(pick('wikiUrl')),
   }
 }
 

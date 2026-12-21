@@ -10,11 +10,11 @@ import {
   holdImagesForPrint,
   prepareFolderForPrint,
   prepareForPrint,
-  publishedUrl,
   renderForPrint,
   resolveWikiPath,
+  webClientLink,
 } from './print'
-import type { PrintFolderPage, PrintOptions } from './print'
+import type { PrintFolderPage, PrintLinkTarget, PrintLinks, PrintOptions } from './print'
 import { renderMarkdown } from './render'
 
 /** A rendered page in the document, as a client has it before printing. */
@@ -49,6 +49,20 @@ const hooks = (overrides: Partial<PrintOptions> = {}): PrintOptions => ({
   modelStill: async (src) => `blob:still-${src}`,
   ...overrides,
 })
+
+/** The pages and files of the wiki that links of the tests lead to, by path. */
+const wikiItems: Record<string, PrintLinkTarget> = {
+  'Garden.md': { type: 'document', id: 'd-garden' },
+  'Garden/Beds.md': { type: 'document', id: 'd-beds' },
+  'House/index.md': { type: 'document', id: 'd-house' },
+  'House/plan.pdf': { type: 'resource', id: 'r-plan' },
+  'index.md': { type: 'document', id: 'd-index' },
+}
+
+const webClient: PrintLinks = {
+  webClientUrl: 'https://edit.example.com/',
+  linkTarget: (path) => wikiItems[path] ?? null,
+}
 
 /** Settles the image with this link once it has its picture. */
 async function settle(root: HTMLElement, src: string, outcome: 'load' | 'error'): Promise<void> {
@@ -167,27 +181,27 @@ describe('prepareForPrint', () => {
     expect(root.querySelector('.print-image-missing')?.textContent).toContain('3D model')
   })
 
-  it('points links to other pages at the published wiki', async () => {
+  it('points links to other pages and files at the web client', async () => {
     const root = page(
       [
         '[Other](../Garden/Beds.md#roses) [Index](./) [File](plan.pdf) [Top](/index.md)',
-        '[Part](#part) [Web](https://example.com/x) https://example.com [Mail](mailto:a@b.de)',
+        '[Gone](Nowhere.md) [Part](#part) [Web](https://example.com/x) https://example.com',
+        '[Mail](mailto:a@b.de)',
       ].join('\n'),
     )
-    await prepareForPrint(
-      root,
-      hooks({ wikiUrl: 'https://wiki.example.com/', pagePath: 'House/Kitchen.md' }),
-    )
+    await prepareForPrint(root, hooks({ ...webClient, pagePath: 'House/Kitchen.md' }))
     const links = [...root.querySelectorAll('a')].map((a) => ({
       href: a.getAttribute('href'),
       wiki: a.classList.contains('print-wiki-link'),
       shown: a.classList.contains('print-url-shown'),
     }))
     expect(links).toEqual([
-      { href: 'https://wiki.example.com/Garden/Beds/#roses', wiki: true, shown: false },
-      { href: 'https://wiki.example.com/House/', wiki: true, shown: false },
-      { href: 'https://wiki.example.com/House/plan.pdf', wiki: true, shown: false },
-      { href: 'https://wiki.example.com/', wiki: true, shown: false },
+      { href: 'https://edit.example.com/document/d-beds', wiki: true, shown: false },
+      { href: 'https://edit.example.com/document/d-house', wiki: true, shown: false },
+      { href: 'https://edit.example.com/resource/r-plan', wiki: true, shown: false },
+      { href: 'https://edit.example.com/document/d-index', wiki: true, shown: false },
+      // not in the wiki: only its text is left
+      { href: null, wiki: false, shown: false },
       { href: '#part', wiki: false, shown: false },
       { href: 'https://example.com/x', wiki: false, shown: false },
       // the text is the address already: it is not printed again
@@ -196,9 +210,12 @@ describe('prepareForPrint', () => {
     ])
   })
 
-  it('keeps only the text of wiki links without a wiki address', async () => {
+  it('keeps only the text of wiki links without a web client address', async () => {
     const root = page('[Other](../Garden/Beds.md) [Web](https://example.com)')
-    await prepareForPrint(root, hooks({ pagePath: 'House/Kitchen.md' }))
+    await prepareForPrint(
+      root,
+      hooks({ linkTarget: webClient.linkTarget, pagePath: 'House/Kitchen.md' }),
+    )
     const [other, web] = root.querySelectorAll('a')
     expect(other?.hasAttribute('href')).toBe(false)
     expect(other?.textContent).toBe('Other')
@@ -215,8 +232,9 @@ describe('prepareForPrint', () => {
           title: 'Kitchen "Plan"',
           path: 'House/Kitchen.md',
           changed: '2026-12-21T12:00:00Z',
-          url: 'https://wiki.example.com/House/Kitchen/',
+          id: 'd/kitchen',
         },
+        webClientUrl: 'https://edit.example.com',
       }),
     )
     const header = root.firstElementChild!
@@ -228,10 +246,10 @@ describe('prepareForPrint', () => {
     expect(meta).toEqual([
       'House/Kitchen.md',
       'Last changed December 21, 2026',
-      'https://wiki.example.com/House/Kitchen/',
+      'https://edit.example.com/document/d%2Fkitchen',
     ])
     expect(header.querySelector('a')?.getAttribute('href')).toBe(
-      'https://wiki.example.com/House/Kitchen/',
+      'https://edit.example.com/document/d%2Fkitchen',
     )
     expect(document.head.querySelector('style[data-print="footer"]')?.textContent).toContain(
       `@bottom-left { content: ${cssString('Kitchen "Plan"')};`,
@@ -311,18 +329,33 @@ describe('prepareFolderForPrint', () => {
     expect(rules).toContain('#print-page-2 { page: print-page-2; }')
   })
 
+  it('links the headers to the folder and the pages in the web client', async () => {
+    const pages = folder({ 'A/One.md': 'one', 'A/Two.md': 'two' })
+    pages[0]!.header.id = 'd-one'
+    await prepareFolderForPrint({
+      ...hooks(),
+      webClientUrl: 'https://edit.example.com',
+      folder: { title: 'A', path: 'A', id: 's-a' },
+      pages,
+    })
+    const address = (root: Element) =>
+      root.querySelector('.print-header__meta a')?.getAttribute('href') ?? null
+    expect(address(document.querySelector('nav.print-contents')!)).toBe(
+      'https://edit.example.com/section/s-a',
+    )
+    expect(pages.map((p) => address(p.root))).toEqual([
+      'https://edit.example.com/document/d-one',
+      null,
+    ])
+  })
+
   it('leads links between the printed pages to their place in the document', async () => {
     const pages = folder({
       'Kitchen/index.md': '[Oven](Oven.md) [Door](Oven.md#door) [Tools](Tools/) [Top](#top)',
       'Kitchen/Oven.md': '## Door\n\n[Home](./) [Outside](../Garden.md)[^1]\n\n[^1]: Note',
       'Kitchen/Tools/index.md': '[Up](../index.md)',
     })
-    await prepareFolderForPrint({
-      ...hooks(),
-      folder: folderHeader,
-      pages,
-      wikiUrl: 'https://wiki.example.com',
-    })
+    await prepareFolderForPrint({ ...hooks(), ...webClient, folder: folderHeader, pages })
     const links = (n: number) =>
       [...pages[n]!.root.querySelectorAll('p a')].map((a) => a.getAttribute('href'))
     expect(links(0)).toEqual(['#print-page-2', '#p2-door', '#print-page-3', '#p1-top'])
@@ -330,8 +363,11 @@ describe('prepareFolderForPrint', () => {
     expect(pages[1]!.root.querySelector('h3')?.id).toBe('p2-door')
     const footnote = pages[1]!.root.querySelector<HTMLAnchorElement>('sup a')!
     expect(pages[1]!.root.querySelector(footnote.getAttribute('href')!)).not.toBeNull()
-    // a page that is not printed: published, as on a page of its own
-    expect(links(1).slice(0, 2)).toEqual(['#print-page-1', 'https://wiki.example.com/Garden/'])
+    // a page that is not printed: in the web client, as on a page of its own
+    expect(links(1).slice(0, 2)).toEqual([
+      '#print-page-1',
+      'https://edit.example.com/document/d-garden',
+    ])
     expect(links(2)).toEqual(['#print-page-1'])
   })
 
@@ -577,25 +613,61 @@ describe('cssString', () => {
   })
 })
 
-describe('publishedUrl', () => {
-  const url = (pagePath: string, href: string) =>
-    publishedUrl('https://wiki.example.com', pagePath, href)
+describe('webClientLink', () => {
+  const asked: string[] = []
+  const links: PrintLinks = {
+    webClientUrl: 'https://edit.example.com',
+    linkTarget: (path) => {
+      asked.push(path)
+      return wikiItems[path] ?? null
+    },
+  }
+  const link = (pagePath: string, href: string) => {
+    asked.length = 0
+    return webClientLink(links, pagePath, href)
+  }
 
-  it('serves pages as folders, index and README pages as their folder', () => {
-    expect(url('A/B.md', 'C.md')).toBe('https://wiki.example.com/A/C/')
-    expect(url('A/B.md', '../index.md')).toBe('https://wiki.example.com/')
-    expect(url('A/B.md', 'Sub/README.md#x')).toBe('https://wiki.example.com/A/Sub/#x')
-    expect(url('A/B.md', 'my%20page.md')).toBe('https://wiki.example.com/A/my%20page/')
+  it('asks for the page or file at the path from the top of the wiki, decoded', () => {
+    expect(link('House/Kitchen.md', '../Garden/Beds.md#roses')).toBe(
+      'https://edit.example.com/document/d-beds',
+    )
+    expect(asked).toEqual(['Garden/Beds.md'])
+    expect(link('House/Kitchen.md', 'plan.pdf?download')).toBe(
+      'https://edit.example.com/resource/r-plan',
+    )
+    expect(link('A/B.md', 'my%20page.md')).toBeNull()
+    expect(asked).toEqual(['A/my page.md'])
   })
 
-  it('serves other files and folders as they are', () => {
-    expect(url('A/B.md', 'img/plan.png')).toBe('https://wiki.example.com/A/img/plan.png')
-    expect(url('A/B.md', '../C/')).toBe('https://wiki.example.com/C/')
-    expect(url('B.md', '/A/x.pdf?download')).toBe('https://wiki.example.com/A/x.pdf')
+  it('tries the pages of a folder address as MkDocs does', () => {
+    expect(link('A/B.md', 'Sub/')).toBeNull()
+    expect(asked).toEqual(['A/Sub.md', 'A/Sub/index.md', 'A/Sub/README.md'])
+    expect(link('House/Kitchen.md', './')).toBe('https://edit.example.com/document/d-house')
+    expect(link('House/Kitchen.md', '../')).toBe('https://edit.example.com/document/d-index')
+    expect(asked).toEqual(['index.md'])
   })
 
   it('has none for links out of the wiki', () => {
     expect(resolveWikiPath('A/B.md', '../../x.md')).toBeNull()
-    expect(url('A/B.md', '../../x.md')).toBeNull()
+    expect(link('A/B.md', '../../x.md')).toBeNull()
+    expect(asked).toEqual([])
+  })
+
+  it('has none without a web client address or a lookup', () => {
+    expect(webClientLink({ linkTarget: links.linkTarget }, 'A.md', 'Garden.md')).toBeNull()
+    expect(webClientLink({ webClientUrl: 'https://x' }, 'A.md', 'Garden.md')).toBeNull()
+  })
+
+  it('takes a failing lookup as none', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const failing: PrintLinks = {
+      webClientUrl: 'https://edit.example.com',
+      linkTarget: () => {
+        throw new Error('broken')
+      },
+    }
+    expect(webClientLink(failing, 'A.md', 'Garden.md')).toBeNull()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
   })
 })
