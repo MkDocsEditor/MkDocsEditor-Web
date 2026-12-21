@@ -68,6 +68,33 @@ const folderTitle = computed(() =>
   folder.value && folder.value.id === tree.root?.id ? 'Wiki' : (folder.value?.name ?? ''),
 )
 
+/** Lets go of the texts and their HTML: a big folder holds megabytes. */
+function forget(): void {
+  texts = new Map()
+  rendered = new Map()
+}
+
+/** How long rendering may hold the page before it lets the browser draw and react. */
+const RENDER_SLICE_MS = 50
+
+/** Renders the pages for printing, a slice at a time, so a big folder does not freeze the tab. */
+async function renderAll(
+  all: Map<string, string>,
+  signal: AbortSignal,
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>()
+  let since = performance.now()
+  for (const [id, text] of all) {
+    result.set(id, renderForPrint(text))
+    if (performance.now() - since > RENDER_SLICE_MS) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      signal.throwIfAborted()
+      since = performance.now()
+    }
+  }
+  return result
+}
+
 /** Closes the dialog; a print whose browser dialog did not open yet stops. */
 function close(): void {
   actions.printingFolder = null
@@ -80,6 +107,7 @@ watch(
     stop = null
     answerMissing?.(false)
     answerMissing = null
+    forget()
     if (section) void collect(section)
   },
 )
@@ -108,8 +136,9 @@ async function collect(section: SectionModel): Promise<void> {
       },
     })
     own.signal.throwIfAborted()
+    const html = await renderAll(got.texts, own.signal)
     texts = got.texts
-    rendered = new Map([...texts].map(([id, text]) => [id, renderForPrint(text)]))
+    rendered = html
     const imagesOf = (docs: DocumentModel[]) =>
       docs.reduce((sum, d) => sum + countPrintImages(rendered.get(d.id) ?? ''), 0)
     let images = imagesOf(documents)
@@ -247,6 +276,7 @@ async function print(): Promise<void> {
     // the print frame stays until the browser's dialog is closed (`printFolder`): this dialog
     // goes without stopping it
     if (stop === own) stop = null
+    forget()
     close()
   } catch (error) {
     // closed: nothing to say; stopped otherwise (another print started): the dialog goes

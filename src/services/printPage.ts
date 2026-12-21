@@ -42,15 +42,17 @@ export function isPhoto(resource: ResourceModel): boolean {
 
 /**
  * The pictures of one print. What is not downloaded already is downloaded for this print alone:
- * with a time limit (`prepareForPrint` gives up on an image after the same time) and stopped with
- * the print, without touching the downloads of the preview. Their object URLs go with the print
+ * each download with a time limit of `IMAGE_TIMEOUT_MS` (`prepareForPrint` gives a hook time for
+ * two, so the original still fits after a thumbnail that failed) and stopped with the print,
+ * without touching the downloads of the preview. Their object URLs go with the print
  * document (`revoke`).
  */
 export class PrintPictures {
   private readonly urls: string[] = []
   private revoked = false
 
-  constructor(private readonly signal: AbortSignal) {}
+  /** `signal` stops the downloads, and the print. */
+  constructor(readonly signal: AbortSignal) {}
 
   private fetchSignal(): AbortSignal {
     return AbortSignal.any([this.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)])
@@ -302,6 +304,7 @@ export function printPage(options: PrintPageOptions): Promise<PrintPageResult> {
         wikiUrl: options.wikiUrl,
         pagePath: options.pagePath,
         onProgress: options.progress,
+        signal: pictures.signal,
       }),
     options,
   )
@@ -343,6 +346,7 @@ export function printFolder(options: PrintFolderOptions): Promise<PrintPageResul
         pages: options.pages.map((page, index) => ({ root: roots[index]!, header: page.header })),
         wikiUrl: options.wikiUrl,
         onProgress: options.progress,
+        signal: pictures.signal,
       })
     },
     options,

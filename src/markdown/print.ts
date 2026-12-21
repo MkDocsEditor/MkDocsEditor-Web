@@ -43,6 +43,11 @@ export interface PrintOptions {
   pagePath?: string
   /** How many of the `total` pictures are loaded or given up, after each one. */
   onProgress?(done: number, total: number): void
+  /**
+   * Stops the print: no more pictures are asked for, and the promise rejects with the signal's
+   * reason (an `AbortError`) once the pictures under way are done or given up.
+   */
+  signal?: AbortSignal
 }
 
 export interface PrintResult {
@@ -51,10 +56,17 @@ export interface PrintResult {
 }
 
 /**
- * How long an image may take before it counts as missing: its hook, loading and decoding
- * together. A stalled download must not keep the print from starting.
+ * How long a picture may take to load and decode once its hook gave its URL, and how long each
+ * download of a hook may take. A stalled download must not keep the print from starting.
  */
 export const IMAGE_TIMEOUT_MS = 30_000
+
+/**
+ * How long the hook of a picture (`resolveImage`, `modelStill`) may take before the picture counts
+ * as missing: time for two downloads, so a client can fall back to the original when the
+ * thumbnail fails or takes too long.
+ */
+export const RESOLVE_TIMEOUT_MS = 2 * IMAGE_TIMEOUT_MS
 
 /** How long the fonts may take to load; the print then uses a fallback font. */
 export const FONT_TIMEOUT_MS = 10_000
@@ -142,19 +154,32 @@ export function publishedUrl(wikiUrl: string, pagePath: string, href: string): s
   return `${wikiUrl.replace(/\/+$/, '')}/${tail}${hash}`
 }
 
+/** Attributes that make a document load a picture, and where `holdImagesForPrint` keeps them. */
+const HELD_ATTRIBUTES: [selector: string, attribute: string, kept: string][] = [
+  ['img[src]', 'src', 'data-resource-src'],
+  ['img[srcset]', 'srcset', 'data-resource-srcset'],
+  // a `<picture>` would take its source over the image's `src`
+  ['source[srcset]', 'srcset', 'data-resource-srcset'],
+  ['video[poster]', 'poster', 'data-resource-poster'],
+]
+
 /**
  * HTML for printing, with the images held back: their link moves to `data-resource-src`, so
  * nothing loads before `prepareForPrint` (`prepareFolderForPrint`) gives them their pictures.
  * Otherwise the document would load them on its own, from where it is (the app, Android's made-up
- * origin), relative to the wrong folder in a folder print.
+ * origin), relative to the wrong folder in a folder print. `srcset` (of images and of the sources
+ * of a `<picture>`) and the `poster` of a video are held back too, and never given back: the
+ * image prints with the picture of its `src`, a video without a poster.
  */
 export function holdImagesForPrint(html: string): string {
   // the content of a template is inert: nothing loads while it is parsed
   const template = document.createElement('template')
   template.innerHTML = html
-  for (const img of template.content.querySelectorAll('img[src]')) {
-    img.setAttribute('data-resource-src', img.getAttribute('src') ?? '')
-    img.removeAttribute('src')
+  for (const [selector, attribute, kept] of HELD_ATTRIBUTES) {
+    for (const element of template.content.querySelectorAll(selector)) {
+      element.setAttribute(kept, element.getAttribute(attribute) ?? '')
+      element.removeAttribute(attribute)
+    }
   }
   return template.innerHTML
 }
@@ -223,7 +248,7 @@ function missingBox(doc: Document, name: string, reason: string): HTMLElement {
   return box
 }
 
-/** Resolves when the image has loaded (true) or failed (false); `loadImages` sets the deadline. */
+/** Resolves when the image has loaded (true) or failed (false); `showImage` sets the deadline. */
 function loaded(img: HTMLImageElement): Promise<boolean> {
   if (img.complete && img.getAttribute('src')) {
     // an SVG without a size has no natural width; decoding tells a broken image apart
@@ -246,7 +271,10 @@ function loaded(img: HTMLImageElement): Promise<boolean> {
   })
 }
 
-/** Loads the picture of an image of the text; false when there is none. */
+/**
+ * Loads the picture of an image of the text; false when there is none. The hook has
+ * `RESOLVE_TIMEOUT_MS`, loading and decoding then `IMAGE_TIMEOUT_MS` of their own.
+ */
 async function showImage(
   img: HTMLImageElement,
   src: string,
@@ -254,7 +282,7 @@ async function showImage(
 ): Promise<boolean> {
   let resolved: string | null
   try {
-    resolved = await url()
+    resolved = await withDeadline(url(), RESOLVE_TIMEOUT_MS, null)
   } catch (error) {
     console.warn(`prepareForPrint: no picture for ${src}`, error)
     resolved = null
@@ -262,7 +290,7 @@ async function showImage(
   if (!resolved) return false
   img.loading = 'eager'
   if (img.getAttribute('src') !== resolved) img.setAttribute('src', resolved)
-  return loaded(img)
+  return withDeadline(loaded(img), IMAGE_TIMEOUT_MS, false)
 }
 
 /** Loads one image of the text, a model as its still; its name when it failed, with a box. */
@@ -288,13 +316,11 @@ async function loadImage(
     caption.textContent = fileName(src)
     figure.append(still, caption)
     img.replaceWith(figure)
-    const shown = showImage(still, src, () => options.modelStill(src))
-    if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+    if (await showImage(still, src, () => options.modelStill(src))) return null
     figure.replaceWith(missingBox(doc, name, 'Picture of the 3D model not available'))
     return name
   }
-  const shown = showImage(img, src, () => options.resolveImage(src))
-  if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+  if (await showImage(img, src, () => options.resolveImage(src))) return null
   img.replaceWith(missingBox(doc, name, 'Image not available'))
   return name
 }
@@ -306,20 +332,22 @@ async function loadImage(
  */
 async function loadImages(
   images: HTMLImageElement[],
-  options: Pick<PrintOptions, 'resolveImage' | 'modelStill' | 'onProgress'>,
+  options: Pick<PrintOptions, 'resolveImage' | 'modelStill' | 'onProgress' | 'signal'>,
 ): Promise<string[]> {
   const names: (string | null)[] = new Array<string | null>(images.length).fill(null)
   let next = 0
   let done = 0
   options.onProgress?.(0, images.length)
   const worker = async () => {
-    while (next < images.length) {
+    // a stopped print asks for no more pictures
+    while (next < images.length && !options.signal?.aborted) {
       const index = next++
       names[index] = await loadImage(images[index]!, options)
       options.onProgress?.(++done, images.length)
     }
   }
   await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, images.length) }, worker))
+  options.signal?.throwIfAborted()
   return names.filter((name): name is string => name !== null)
 }
 
@@ -492,6 +520,8 @@ export interface PrintFolderOptions {
   wikiUrl?: string
   /** How many of the `total` pictures of all pages are loaded or given up, after each one. */
   onProgress?(done: number, total: number): void
+  /** Stops the print, as for a page. */
+  signal?: AbortSignal
 }
 
 /** The place of page `n` (from 1) in a folder print: also its anchor and the name of its pages. */
