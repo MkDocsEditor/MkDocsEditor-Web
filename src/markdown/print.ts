@@ -161,6 +161,11 @@ const HELD_ATTRIBUTES: [selector: string, attribute: string, kept: string][] = [
   // a `<picture>` would take its source over the image's `src`
   ['source[srcset]', 'srcset', 'data-resource-srcset'],
   ['video[poster]', 'poster', 'data-resource-poster'],
+  // videos and sounds do not print, but would load their files
+  ['video[src]', 'src', 'data-resource-src'],
+  ['audio[src]', 'src', 'data-resource-src'],
+  ['source[src]', 'src', 'data-resource-src'],
+  ['track[src]', 'src', 'data-resource-src'],
 ]
 
 /**
@@ -168,8 +173,9 @@ const HELD_ATTRIBUTES: [selector: string, attribute: string, kept: string][] = [
  * nothing loads before `prepareForPrint` (`prepareFolderForPrint`) gives them their pictures.
  * Otherwise the document would load them on its own, from where it is (the app, Android's made-up
  * origin), relative to the wrong folder in a folder print. `srcset` (of images and of the sources
- * of a `<picture>`) and the `poster` of a video are held back too, and never given back: the
- * image prints with the picture of its `src`, a video without a poster.
+ * of a `<picture>`), the `poster` of a video and the files of videos and sounds are held back
+ * too, and never given back: the image prints with the picture of its `src`, a video without a
+ * poster.
  */
 export function holdImagesForPrint(html: string): string {
   // the content of a template is inert: nothing loads while it is parsed
@@ -338,16 +344,30 @@ async function loadImages(
   let next = 0
   let done = 0
   options.onProgress?.(0, images.length)
+  const signal = options.signal
+  // rejects once the print is stopped: a hook that ignores the signal must not hold it up
+  let onAbort = () => {}
+  const stopped = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal?.reason)
+  })
+  stopped.catch(() => undefined)
+  signal?.addEventListener('abort', onAbort, { once: true })
   const worker = async () => {
     // a stopped print asks for no more pictures
-    while (next < images.length && !options.signal?.aborted) {
+    while (next < images.length && !signal?.aborted) {
       const index = next++
-      names[index] = await loadImage(images[index]!, options)
+      const loading = loadImage(images[index]!, options)
+      names[index] = signal ? await Promise.race([loading, stopped]) : await loading
       options.onProgress?.(++done, images.length)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, images.length) }, worker))
-  options.signal?.throwIfAborted()
+  try {
+    signal?.throwIfAborted()
+    await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, images.length) }, worker))
+    signal?.throwIfAborted()
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+  }
   return names.filter((name): name is string => name !== null)
 }
 
