@@ -1,4 +1,4 @@
-import { refusedCopyId } from './offlineStore'
+import { moveKeptCopies, refusedCopyId } from './offlineStore'
 import type { OfflineStore, StoredCopy } from './offlineStore'
 
 export interface StoredCopyOptions {
@@ -155,7 +155,14 @@ export function createStoredCopy(options: StoredCopyOptions) {
       const oldId = storedId
       storedId = newId
       await persist()
-      await options.store.delete(oldId)
+      try {
+        await options.store.delete(oldId)
+        // its copies set aside move along, or "Kept copies" would not find them any more
+        await moveKeptCopies(options.store, oldId, newId)
+      } catch (error) {
+        // the copy is under the new id already: the claims follow it all the same
+        console.warn(`mkdocseditor: could not clean up the local copies of ${oldId}`, error)
+      }
       if (closed) {
         claim()
         return
@@ -186,11 +193,18 @@ export function createStoredCopy(options: StoredCopyOptions) {
       unowned?.release()
       unowned = null
     },
-    /** Keeps the current copy out of the way, for edits the server will not take from this user. */
-    async setAside(): Promise<void> {
-      const copy = options.snapshot()
-      if (!copy) return
-      await options.store.put({
+    /**
+     * Keeps the current copy out of the way, for edits the server will not take. Resolves to
+     * whether it outlives this tab (see `OfflineStore.put`), null when there was nothing to keep.
+     * The snapshot is taken at the call; `snapshot` replaces it (a record without an owner, whose
+     * snapshot the session does not give).
+     */
+    async setAside(
+      snapshot: ReturnType<StoredCopyOptions['snapshot']> = options.snapshot(),
+    ): Promise<boolean | null> {
+      const copy = snapshot
+      if (!copy) return null
+      return options.store.put({
         ...copy,
         documentId: refusedCopyId(storedId, copy.actorId),
         savedAt: Date.now(),

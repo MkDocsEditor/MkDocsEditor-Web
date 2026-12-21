@@ -112,7 +112,7 @@ test('offline edits survive a server that lost its state (new epoch)', async ({
  * A stored copy whose server heads are lost cannot tell its unsynced edits apart. In a new epoch
  * the server's text wins, the edits are kept aside in the browser, and the user is told.
  */
-test('offline edits of a copy without server heads are kept aside in a new epoch', async ({
+test('offline edits of a copy without server heads are kept aside in a new epoch, and offered in the page', async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000)
@@ -154,6 +154,16 @@ test('offline edits of a copy without server heads are kept aside in a new epoch
     expect(text).not.toContain('Offline geschrieben.')
     await expect.poll(server.content).toBe(text)
     await expect.poll(() => storedCopyText(again, server.docId, true)).toBe(offlineText)
+
+    // the page offers the kept copy: its text, and discarding deletes it
+    await expect(again.getByTestId('kept-copy')).toHaveCount(1)
+    await again.getByTestId('kept-view').click()
+    await expect(again.getByTestId('kept-text')).toHaveText(offlineText)
+    await again.keyboard.press('Escape')
+    await again.getByTestId('kept-discard').click()
+    await again.getByTestId('confirm-button').click()
+    await expect(again.getByTestId('kept-copies')).toHaveCount(0)
+    await expect.poll(() => storedCopyText(again, server.docId, true)).toBeNull()
   } finally {
     await server.stop()
   }

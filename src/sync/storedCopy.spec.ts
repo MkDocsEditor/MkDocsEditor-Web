@@ -47,6 +47,45 @@ describe('createStoredCopy', () => {
     expect(await store.claim('old')).not.toBeNull()
   })
 
+  for (const broken of ['delete', 'keptKeys'] as const) {
+    it(`moves the claims to the new id when cleaning up the old one fails (${broken})`, async () => {
+      const memory = memoryStore()
+      const store: OfflineStore = {
+        ...memory,
+        [broken]: async () => {
+          throw new Error('broken')
+        },
+      }
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const copy = setup(store)
+      await copy.open('old')
+      await copy.moveTo('new', (await store.claim('new'))!)
+      expect(copy.isStoredAs('new')).toBe(true)
+      expect(await memory.get('new')).toBeDefined()
+      expect(await store.claim('old')).not.toBeNull()
+      expect(await store.claim('new')).toBeNull()
+      expect(warn).toHaveBeenCalled()
+      warn.mockRestore()
+    })
+  }
+
+  it('re-keys the copy in use when moving its kept copies fails', async () => {
+    const memory = memoryStore()
+    const store: OfflineStore = {
+      ...memory,
+      keptKeys: async () => {
+        throw new Error('broken')
+      },
+    }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await memory.put({ ...contents, documentId: 'old', savedAt: 0 })
+    expect(await rekeyStoredCopy(store, loadAutomerge, 'old', 'new')).toBe('moved')
+    expect(await memory.get('new')).toBeDefined()
+    expect(await memory.get('old')).toBeUndefined()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
   it('writes nothing without the claim', async () => {
     const { store, writes } = recordingStore()
     await store.claim('doc')

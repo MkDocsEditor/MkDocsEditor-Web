@@ -8,7 +8,7 @@ import { loadAutomerge } from './automerge'
 import type { Automerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import { rebaseChanges } from './rebase'
-import { accountStore, memoryStore, refusedCopyId, unownedStore } from './offlineStore'
+import { accountStore, keptCopies, memoryStore, refusedCopyId, unownedStore } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
 import type { DocumentSession, TextChange } from './session'
 import { applyChanges } from './session'
@@ -738,6 +738,9 @@ describe('Automerge session: answers of the server', () => {
     expect(content((await store.get(refusedCopyId('doc-1', stored.actorId)))!)).toBe(
       'Hallo\nvon Anna\n',
     )
+    // the page hears of it: "Kept copies" reads again, and the message says why
+    expect(ben.session.status.value.keptVersion).toBe(1)
+    expect(ben.session.status.value.message).toMatch(/another account.*only kept until this tab/)
   })
 
   it('reports a page deleted while the client was away, keeping the text', async () => {
@@ -813,8 +816,12 @@ describe('Automerge session: sync robustness', () => {
    * A stored copy of `server`'s page with an offline edit, whose server heads are replaced by
    * `heads`; then the server starts a new epoch from `fileText`.
    */
-  async function copyWithHeads(server: FakeSyncServer, heads: string[], fileText: string) {
-    const store = memoryStore()
+  async function copyWithHeads(
+    server: FakeSyncServer,
+    heads: string[],
+    fileText: string,
+    store: OfflineStore = memoryStore(),
+  ) {
     const first = client(server, 'anna', store)
     await online(first)
     server.offline = true
@@ -843,11 +850,75 @@ describe('Automerge session: sync robustness', () => {
       expect(anna.session.getText()).toBe('Zeile\nVon Git.\n')
       expect(anna.mirror).toBe(anna.session.getText())
       expect(server.text).toBe('Zeile\nVon Git.\n')
-      expect(anna.session.status.value.message).toContain('could not be merged')
+      // a store in memory: the text only stays while the tab is open
+      await vi.waitFor(() =>
+        expect(anna.session.status.value.message).toMatch(
+          /could not be merged.*only kept until this tab is closed/,
+        ),
+      )
       const aside = await store.get(refusedCopyId('doc-1', stored.actorId))
       expect(content(aside!)).toBe('Zeile\nOffline.\n')
     })
   }
+
+  it('says that the text set aside is kept in the browser when the store keeps it', async () => {
+    const server = new FakeSyncServer(A, 'Zeile\n')
+    const memory = memoryStore()
+    const durable: OfflineStore = {
+      ...memory,
+      put: async (copy) => {
+        await memory.put(copy)
+        return true
+      },
+    }
+    const { store } = await copyWithHeads(server, [], 'Zeile\nVon Git.\n', durable)
+
+    const anna = client(server, 'anna', store)
+    await online(anna)
+    await vi.waitFor(() =>
+      expect(anna.session.status.value.message).toMatch(
+        /could not be merged.*kept in this browser, under "Kept copies"/,
+      ),
+    )
+  })
+
+  it('keeps the read-only hint next to the message about the text set aside', async () => {
+    const server = new FakeSyncServer(A, 'Zeile\n')
+    const { store } = await copyWithHeads(server, [], 'Zeile\nVon Git.\n')
+    server.readOnlyUsers.add('anna')
+
+    const anna = client(server, 'anna', store)
+    await online(anna)
+    await vi.waitFor(() => expect(anna.session.status.value.keptVersion).toBe(1))
+    expect(anna.session.status.value.message).toMatch(
+      /could not be merged.*You can only read this page\./,
+    )
+  })
+
+  it('says that the text could not be kept when setting it aside fails', async () => {
+    const server = new FakeSyncServer(A, 'Zeile\n')
+    const memory = memoryStore()
+    const failing: OfflineStore = {
+      ...memory,
+      put: async (copy) => {
+        if (copy.documentId.startsWith('refused:')) throw new Error('disk full')
+        return memory.put(copy)
+      },
+    }
+    const { store } = await copyWithHeads(server, [], 'Zeile\nVon Git.\n', failing)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    const anna = client(server, 'anna', store)
+    await online(anna)
+    await vi.waitFor(() =>
+      expect(anna.session.status.value.message).toMatch(
+        /could not be merged.*Your text could not be kept\./,
+      ),
+    )
+    expect(anna.session.status.value.message).not.toContain('kept in this browser')
+    expect(error).toHaveBeenCalled()
+    error.mockRestore()
+  })
 
   it('says nothing when a copy without server heads has the text of the new epoch', async () => {
     const server = new FakeSyncServer(A, 'Zeile\n')
@@ -1056,25 +1127,46 @@ describe('Automerge session: records without an owner', () => {
     expect((await raw.get('doc-1'))!.actorId).toBe(record.actorId)
   })
 
-  it('leaves a record without server heads where it is when a new epoch cannot take its edits', async () => {
-    const server = new FakeSyncServer(A, 'Hallo\n')
-    const raw = memoryStore()
-    const record = await olderRecord(server, raw)
-    await raw.put({ ...record, serverHeads: [] })
-    server.restartWithNewEpoch('Hallo\nVon Git.\n')
-    server.offline = false
+  for (const durable of [true, false]) {
+    it(`keeps a record without server heads aside for its account when a new epoch cannot take its edits (${durable ? 'stored' : 'only in memory'})`, async () => {
+      const server = new FakeSyncServer(A, 'Hallo\n')
+      const memory = memoryStore()
+      const raw: OfflineStore = {
+        ...memory,
+        put: async (copy) => {
+          await memory.put(copy)
+          return durable
+        },
+      }
+      const record = await olderRecord(server, raw)
+      await raw.put({ ...record, serverHeads: [] })
+      server.restartWithNewEpoch('Hallo\nVon Git.\n')
+      server.offline = false
 
-    const anna = open(server, 'anna', raw)
-    await vi.waitFor(() => expect(anna.status.value.connection).toBe('online'))
-    expect(anna.getText()).toBe('Hallo\nVon Git.\n')
-    expect(anna.status.value.message).toContain('could not be merged')
-    await vi.waitFor(async () =>
-      expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe('Hallo\nVon Git.\n'),
-    )
-    const after = (await raw.get('doc-1'))!
-    expect(after.actorId).toBe(record.actorId)
-    expect(content(after)).toBe('Hallo\nvon Anna\n')
-  })
+      const anna = open(server, 'anna', raw)
+      await vi.waitFor(() => expect(anna.status.value.connection).toBe('online'))
+      expect(anna.getText()).toBe('Hallo\nVon Git.\n')
+      await vi.waitFor(() => expect(anna.status.value.keptVersion).toBe(1))
+      expect(anna.status.value.message).toMatch(
+        durable
+          ? /could not be merged.*kept in this browser/
+          : /could not be merged.*only kept until this tab/,
+      )
+      await vi.waitFor(async () =>
+        expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe('Hallo\nVon Git.\n'),
+      )
+      // a kept copy of the account, which the page lists
+      const kept = await keptCopies(raw, 'anna', 'doc-1')
+      expect(kept.map((c) => c.actorId)).toEqual([record.actorId])
+      expect(A.load<{ content: string }>(kept[0]!.bytes).content).toBe('Hallo\nvon Anna\n')
+      // the record goes only when its kept copy outlives the tab; else it stays where it is
+      await new Promise((r) => setTimeout(r, 20))
+      await vi.waitFor(async () => {
+        const left = await raw.get('doc-1')
+        expect(left && content(left)).toBe(durable ? undefined : 'Hallo\nvon Anna\n')
+      })
+    })
+  }
 
   it('follows a rename and still ends up with its owner', async () => {
     const server = new FakeSyncServer(A, 'Hallo\n')
@@ -1410,6 +1502,30 @@ describe('rebaseChanges', () => {
     await vi.waitFor(() => expect(server.text).toBe('Text\nmehr\ndanach\n'))
     await vi.waitFor(async () => expect(await anna.store.keys()).toEqual(['doc-2']))
     expect((await anna.store.get('doc-2'))!.epoch).toBe('epoch-1')
+  })
+
+  it('moves the copies set aside along with a rename', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const kept = A.save(A.from({ content: 'Alt\n' }))
+    await store.put({
+      documentId: refusedCopyId('doc-1', 'ab'.repeat(16)),
+      epoch: 'epoch-0',
+      actorId: 'ab'.repeat(16),
+      bytes: kept,
+      serverHeads: [],
+      savedAt: 1,
+    })
+    const anna = client(server, 'anna', store)
+    await online(anna)
+    anna.insert('end', 'mehr\n')
+    await vi.waitFor(async () => expect(await store.get('doc-1')).toBeDefined())
+    server.rename('doc-2')
+    await vi.waitFor(async () => expect(await store.keys()).toContain('doc-2'))
+    await vi.waitFor(async () =>
+      expect(await store.keptKeys()).toEqual([refusedCopyId('doc-2', 'ab'.repeat(16))]),
+    )
+    expect(content((await store.get(refusedCopyId('doc-2', 'ab'.repeat(16))))!)).toBe('Alt\n')
   })
 
   it('brings offline edits of a document that moved meanwhile to its new id', async () => {

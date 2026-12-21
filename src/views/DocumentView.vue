@@ -21,6 +21,7 @@ import { useDisplay } from 'vuetify'
 import { useApi } from '@/api'
 import type { QrKey, ResourceModel } from '@/api'
 import ChangesBanner from '@/components/changes/ChangesBanner.vue'
+import KeptCopiesBanner from '@/components/changes/KeptCopiesBanner.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import HistoryDialog from '@/components/history/HistoryDialog.vue'
 import LinkPickerDialog from '@/components/pickers/LinkPickerDialog.vue'
@@ -850,6 +851,11 @@ async function share(): Promise<void> {
       >
         {{ status.message }}
       </v-alert>
+      <KeptCopiesBanner
+        :document-id="id"
+        :name="tree.path(id) || `${page?.name ?? id}.md`"
+        :refresh="status?.keptVersion"
+      />
       <ChangesBanner
         v-if="sinceVisit"
         :changes="sinceVisit"

@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 
 import { loadAutomerge } from './automerge'
 import type { Automerge } from './automerge'
-import { memoryStore } from './offlineStore'
+import { memoryStore, refusedCopyId } from './offlineStore'
 import type { OfflineStore, StoredCopy } from './offlineStore'
 import { rekeyStoredCopy } from './rekey'
 
@@ -39,6 +39,14 @@ function base() {
 }
 
 describe('rekeyStoredCopy', () => {
+  it('moves the copies set aside, also without a copy in use', async () => {
+    const store = memoryStore()
+    await store.put(copy(refusedCopyId('old', ACTOR_A), base(), ACTOR_A))
+    expect(await rekeyStoredCopy(store, loadAutomerge, 'old', 'new')).toBe('none')
+    expect(await store.keptKeys()).toEqual([refusedCopyId('new', ACTOR_A)])
+    expect(await content(store, refusedCopyId('new', ACTOR_A))).toBe('Text')
+  })
+
   it('moves a copy to the new id', async () => {
     const store = memoryStore()
     const doc = A.change(A.clone(base(), { actor: ACTOR_A }), (d) => {
