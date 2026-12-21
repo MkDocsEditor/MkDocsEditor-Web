@@ -6,7 +6,7 @@ import { ApiClient, setApiClient } from '@/api'
 import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
-import { createFetchMock, json } from '@/test/fetchMock'
+import { createFetchMock, json, reservationsRoute } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 import { mountWithPlugins } from '@/test/mount'
 
@@ -135,38 +135,31 @@ describe('SectionView', () => {
   })
 
   it('uploads chosen files into the folder', async () => {
-    const { wrapper, requests } = await setup('s-urlaub', {
-      'POST /resource/s-urlaub/Strand.jpg/': () =>
-        json({ type: 'resource', id: 'r-strand', name: 'Strand.jpg', filesize: 3, modtime: '' }),
-    })
+    const reservations = reservationsRoute()
+    const { wrapper } = await setup('s-urlaub', reservations.routes)
     const input = wrapper.find('[data-testid="file-input"]').element as HTMLInputElement
     Object.defineProperty(input, 'files', {
       value: [new File(['abc'], 'Strand.jpg', { type: 'image/jpeg' })],
       configurable: true,
     })
     input.dispatchEvent(new Event('change'))
-    await vi.waitFor(() =>
-      expect(requests.some((r) => r.method === 'POST' && r.url.includes('/resource/'))).toBe(true),
-    )
-    await flushPromises()
-    expect(useNotifyStore().queue.map((n) => n.text)).toContain('Uploaded “Strand.jpg”')
+    // shown at once, registered in the background
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Strand.jpg'))
+    await vi.waitFor(() => expect(reservations.items[0]?.path).toBe('Urlaub/Strand.jpg'))
+    expect(useNotifyStore().queue.map((n) => n.text)).toContain('Added “Strand.jpg”')
     wrapper.unmount()
   })
 
   it('uploads dropped files', async () => {
-    const { wrapper, requests } = await setup('s-urlaub', {
-      'POST /resource/s-urlaub/Plan.pdf/': () =>
-        json({ type: 'resource', id: 'r-plan', name: 'Plan.pdf', filesize: 3, modtime: '' }),
-    })
+    const reservations = reservationsRoute()
+    const { wrapper } = await setup('s-urlaub', reservations.routes)
     const root = wrapper.find('.section-view')
     const dataTransfer = { types: ['Files'], files: [new File(['abc'], 'Plan.pdf')] }
     await root.trigger('dragenter', { dataTransfer })
     expect(wrapper.find('[data-testid="drop-zone"]').exists()).toBe(true)
     await root.trigger('drop', { dataTransfer })
     expect(wrapper.find('[data-testid="drop-zone"]').exists()).toBe(false)
-    await vi.waitFor(() =>
-      expect(requests.some((r) => r.url.includes('/resource/s-urlaub/Plan.pdf'))).toBe(true),
-    )
+    await vi.waitFor(() => expect(reservations.items[0]?.path).toBe('Urlaub/Plan.pdf'))
     wrapper.unmount()
   })
 

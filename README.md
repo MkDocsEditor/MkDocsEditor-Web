@@ -52,7 +52,10 @@ together, in real time, from a phone or a desktop browser. It talks to the
   page or file. A rename updates the links to the item, like a move. Deleting the open page or
   folder goes to the folder above.
 - Upload files into a folder (menu or drag and drop). Paste or drop an image into the editor
-  and it is uploaded next to the page and embedded.
+  and it is uploaded next to the page and embedded. Also offline: a new file shows right away
+  from the browser's copy ("Not on the server yet", "Uploading 40 %") and uploads in the
+  background, also after a reload. A file that failed offers "Try again" and "Cancel upload".
+  Signing out keeps the files, and the dialog says what will sync at the next sign-in.
 - Edit together in real time: the Markdown editor (CodeMirror 6) syncs with
   [Automerge](https://automerge.org). Everyone sees the others' cursors and selections with
   names and colours, plus a list of who is online. A profile picture (Account → Profile) shows in

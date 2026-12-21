@@ -21,7 +21,7 @@ import printCss from '@/markdown/print.css?inline'
 import { extensionOf, resourceKind } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
-import { cachedResourceObjectUrl } from '@/services/resourceUrls'
+import { cachedResourceObjectUrl, resourceObjectUrl } from '@/services/resourceUrls'
 
 /** The largest thumbnail of the backend: about 150 dpi across the text width of A4. */
 export const PRINT_THUMBNAIL_SIZE = 1024
@@ -72,6 +72,8 @@ export class PrintPictures {
    */
   async image(resource: ResourceModel): Promise<string> {
     this.signal.throwIfAborted()
+    // a file the server does not have yet: from this browser
+    if (resource.pending) return resourceObjectUrl(resource)
     const cached = cachedResourceObjectUrl(resource)
     if (cached) {
       try {
@@ -97,7 +99,7 @@ export class PrintPictures {
   /** The still of a 3D model, or null when the backend makes none. */
   async still(resource: ResourceModel): Promise<string | null> {
     this.signal.throwIfAborted()
-    if (!resource.thumbnail) return null
+    if (!resource.thumbnail || resource.pending) return null
     const api = useApi()
     return this.keep(
       await api.getResourceThumbnail(resource.id, PRINT_THUMBNAIL_SIZE, this.fetchSignal()),

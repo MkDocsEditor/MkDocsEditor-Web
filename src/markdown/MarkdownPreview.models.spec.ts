@@ -37,6 +37,14 @@ function tree(): SectionModel {
     { type: 'resource', id: 'r-alt', name: 'alt.stl', filesize: 684, modtime: '' },
     {
       type: 'resource',
+      id: 'staged:r-neu',
+      name: 'neu.stl',
+      filesize: 684,
+      modtime: '',
+      pending: { reservationId: 'r-neu', state: 'staged' },
+    },
+    {
+      type: 'resource',
       id: 'r-kaputt',
       name: 'kaputt.scad',
       filesize: 9,
@@ -101,6 +109,17 @@ describe('MarkdownPreview: 3D models', () => {
     )
     // nothing large is downloaded before it is opened
     expect(requests.some((r) => /\/(model|content)\//.test(r.url))).toBe(false)
+  })
+
+  it('shows a box for a model that is not on the server yet, and fetches nothing', async () => {
+    const { requests } = await setup('![Neu](../../neu.stl)')
+    await vi.waitFor(() =>
+      expect(document.querySelector('img[alt="Neu"]')?.getAttribute('src')).toMatch(
+        /^data:image\/svg\+xml;charset=utf-8,.*Not%20on%20the%20server%20yet/,
+      ),
+    )
+    expect(previews()).toHaveLength(0)
+    expect(requests.some((r) => r.url.includes('r-neu'))).toBe(false)
   })
 
   it('opens the viewer on a click, and keeps it while the text changes', async () => {

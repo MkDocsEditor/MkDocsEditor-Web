@@ -11,6 +11,8 @@ import { IMAGE_SIZES, naturalWidth, parseWidth, withWidth } from '@/services/ima
 import { resourceUrl } from '@/services/resources'
 import { describeError } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
+import type { LinkSource } from '@/stores/uploads'
 
 import { cleanUrl, escapeLinkText, markdownLink } from './markdown'
 
@@ -24,11 +26,14 @@ const props = defineProps<{
   documentId: string
   /** The selected text, which becomes the alt text. */
   selection: string
+  /** Who inserts the links to uploaded files, for their registration. */
+  linkSource?: () => LinkSource | null
 }>()
 const open = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ insert: [snippets: string[]] }>()
 
 const tree = useTreeStore()
+const uploads = useUploadsStore()
 const tab = ref<'wiki' | 'upload' | 'web'>('wiki')
 const altText = ref('')
 const imagesOnly = ref(true)
@@ -93,7 +98,7 @@ async function onFilesChosen(event: Event): Promise<void> {
   uploading.value = true
   uploadError.value = null
   try {
-    const created = await tree.uploadFiles(uploadSection.value, files)
+    const created = await uploads.stage(uploadSection.value, files, props.linkSource?.())
     const text = files.length === 1 ? altText.value : ''
     emit(
       'insert',

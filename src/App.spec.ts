@@ -6,6 +6,8 @@ import { ApiClient, setApiClient, useApi } from '@/api'
 import { showFilesInTree } from '@/composables/preferences'
 import { showInTree } from '@/composables/showInTree'
 import { useAuthStore } from '@/stores/auth'
+import { uploadQueue } from '@/sync/uploadQueue'
+import { currentOwner } from '@/sync/uploads'
 import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree, user } from '@/test/fixtures'
 import { mountWithPlugins, stubRoutes } from '@/test/mount'
@@ -93,7 +95,46 @@ describe('App', () => {
     )
     expect(useAuthStore().isLoggedIn).toBe(false)
     expect(useAuthStore().sessionEnded).toBe(false)
-    expect(router.currentRoute.value.name).toBe('login')
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
+    wrapper.unmount()
+  })
+
+  it('says what syncs at the next sign-in, and keeps it', async () => {
+    const { pinia, mock } = signedIn(
+      {},
+      { 'POST /auth/logout/': () => new Response(null, { status: 204 }) },
+    )
+    const now = Date.now()
+    await uploadQueue().put({
+      reservationId: 'r-1',
+      type: 'resource',
+      path: 'Kitchen/photo.jpg',
+      sha256: 'abc',
+      size: 3,
+      mimeType: 'image/jpeg',
+      mode: 'create',
+      documents: [],
+      owner: currentOwner(),
+      state: 'staged',
+      createdAt: now,
+      updatedAt: now,
+    })
+    const { wrapper, router } = await mountWithPlugins(App, { initialPath: '/', pinia })
+    await flushPromises()
+    await wrapper.find('[data-testid="account-menu"]').trigger('click')
+    await flushPromises()
+    ;(document.querySelector('[data-testid="menu-logout"]') as HTMLElement).click()
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('1 file will sync at your next sign-in.'),
+    )
+    expect(mock.requests.some((r) => r.url.endsWith('/auth/logout/'))).toBe(false)
+    const confirm = [...document.querySelectorAll('[data-testid="confirm-button"]')].find((b) =>
+      b.textContent?.includes('Sign out'),
+    ) as HTMLElement
+    confirm.click()
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
+    expect(mock.requests.some((r) => r.url.endsWith('/auth/logout/'))).toBe(true)
+    expect(await uploadQueue().get('r-1')).toBeDefined()
     wrapper.unmount()
   })
 

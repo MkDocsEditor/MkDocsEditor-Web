@@ -93,7 +93,94 @@ export interface ResourceModel {
    * includes or imports. Without it, the modification time and size of the file.
    */
   modelRevision?: string
+  /**
+   * Only on this device: a file that is not on the server yet, shown from the client's staging
+   * (`docs/offline-resources.md` of the backend, section 20). Never sent by the server.
+   */
+  pending?: PendingResource
 }
+
+/** Where a file that is not on the server yet stands. */
+export interface PendingResource {
+  reservationId: string
+  /**
+   * `staged`: on this device only; `registered`: the server reserved its path; `uploading`: its
+   * bytes are on their way; `rejected`: the server refused it (`reason`).
+   */
+  state: 'staged' | 'registered' | 'uploading' | 'rejected'
+  /** Bytes the server has. */
+  received?: number
+  reason?: string
+  message?: string
+}
+
+/** A page a file's link was inserted into, for `POST /reservations/`. */
+export interface ReservationDocument {
+  /** The uuid of the page's Automerge state; else `id` and `epoch`. */
+  uuid?: string
+  id?: string
+  epoch?: string
+  /** The actor of the session that inserted the link. */
+  actorId: string
+  /** The path of the page as the client knows it. */
+  path?: string
+  /** The link destination the client wrote. */
+  destination?: string
+}
+
+/** A file to register at `POST /reservations/`. */
+export interface ReservationItem {
+  reservationId: string
+  type: 'resource'
+  path: string
+  sha256: string
+  size: number
+  mimeType?: string
+  mode: 'create'
+  documents?: ReservationDocument[]
+}
+
+/** The answer for one item of `POST /reservations/`. */
+export interface ReservationResult {
+  reservationId: string
+  state: 'registered' | 'done' | 'rejected'
+  /** The final path, until a move changes it. */
+  path?: string
+  id?: string
+  renamed: boolean
+  /** `registered`: the bytes the server has already. */
+  received?: number
+  /** `done`: the file. */
+  resource?: ResourceModel
+  reason?: string
+  message?: string
+  /** `rejected` with `invalid`: the malformed field (`size`, `documents[0].actorId`, ...). */
+  field?: string
+}
+
+/** A file registration of `GET /reservations/`. */
+export interface Reservation {
+  reservationId: string
+  type: 'resource'
+  path: string
+  id: string
+  state: 'registered' | 'receiving' | 'done' | 'rejected' | 'expired' | 'cancelled'
+  size: number
+  received: number
+  mimeType: string
+  uploader: { accountId: string; displayName: string; color: string }
+  device: string
+  createdAt: string
+  updatedAt: string
+  expiresAt?: string
+  reason?: string
+  message?: string
+}
+
+/** The answer of `PUT /reservations/{id}/content/`. */
+export type ReservationUpload =
+  | { kind: 'chunk'; received: number }
+  | { kind: 'done'; resource: ResourceModel | null; result: ReservationResult | null }
 
 export interface SectionModel {
   type: 'section'

@@ -6,6 +6,7 @@ import {
   documentContent,
   editorText,
   login,
+  menuAction,
   openEditor,
   testName,
 } from './helpers'
@@ -46,10 +47,10 @@ test('uploads files into a folder and pasted images into a page', async ({ page 
   const main = page.locator('main')
   await expect(main.getByText('Strand.png', { exact: true })).toBeVisible()
   await expect(main.getByText('Strand (2).png', { exact: true })).toBeVisible()
-  expect((await folder(name))?.resources.map((r) => r.name).sort()).toEqual([
-    'Strand (2).png',
-    'Strand.png',
-  ])
+  // they upload in the background
+  await expect
+    .poll(async () => (await folder(name))?.resources.map((r) => r.name).sort())
+    .toEqual(['Strand (2).png', 'Strand.png'])
 
   // pasting an image into the editor uploads it next to the page and embeds it
   await openEditor(page, doc.id)
@@ -64,14 +65,66 @@ test('uploads files into a folder and pasted images into a page', async ({ page 
     },
     [...PNG],
   )
-  await expect.poll(() => editorText(page)).toContain('![image](image.png)')
-  await expect.poll(() => documentContent(doc.id)).toContain('![image](image.png)')
-  expect((await folder(name))?.resources.map((r) => r.name)).toContain('image.png')
+  // a generic name gets 4 hex digits of its reservation, so files of different people differ
+  const link = /!\[image-[0-9a-f]{4}\]\((image-[0-9a-f]{4}\.png)\)/
+  await expect.poll(() => editorText(page)).toMatch(link)
+  const file = link.exec(await editorText(page))![1]!
+  await expect.poll(() => documentContent(doc.id)).toContain(`(${file})`)
+  await expect.poll(async () => (await folder(name))?.resources.map((r) => r.name)).toContain(file)
 
   await page.getByRole('button', { name: 'Preview', exact: true }).click()
-  const image = page.getByTestId('markdown-preview').locator('img[alt="image"]')
+  const image = page
+    .getByTestId('markdown-preview')
+    .locator(`img[alt="${file.replace(/\.png$/, '')}"]`)
   await expect(image).toBeVisible()
   await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1)
+})
+
+test('a file pasted offline shows at once and reaches the server when back online', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Offline', testInfo)
+  const root = (await (await backendRequest('GET', '/section/')).json()) as Section
+  const section = (await (
+    await backendRequest('POST', '/section/', { parent: root.id, name })
+  ).json()) as Section
+  const doc = { id: await createDocument('Notizen', { parent: section.id }) }
+
+  await login(page)
+  await openEditor(page, doc.id)
+  await page.locator('.cm-content').click()
+  await page.context().setOffline(true)
+  await expect(page.getByTestId('connection-state')).toHaveAttribute('title', /Offline/, {
+    timeout: 20_000,
+  })
+  await page.locator('.cm-content').evaluate(
+    (el, bytes) => {
+      const data = new DataTransfer()
+      data.items.add(new File([new Uint8Array(bytes)], 'Teller.png', { type: 'image/png' }))
+      el.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+      )
+    },
+    [...PNG],
+  )
+  // offline, every name gets 4 hex digits of its reservation
+  const link = /!\[Teller-[0-9a-f]{4}\]\((Teller-[0-9a-f]{4}\.png)\)/
+  await expect.poll(() => editorText(page)).toMatch(link)
+  const file = link.exec(await editorText(page))![1]!
+
+  // the preview shows it from this browser
+  await page.getByRole('button', { name: 'Preview', exact: true }).click()
+  const image = page.getByTestId('markdown-preview').locator('img').first()
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1)
+  expect((await folder(name))?.resources).toEqual([])
+
+  await page.context().setOffline(false)
+  await expect
+    .poll(async () => (await folder(name))?.resources.map((r) => r.name), {
+      timeout: 30_000,
+    })
+    .toEqual([file])
+  await expect.poll(() => documentContent(doc.id)).toContain(`(${file})`)
 })
 
 test('a pasted wide image gets the width last chosen, a small one its own', async ({
@@ -124,4 +177,42 @@ test('a pasted wide image gets the width last chosen, a small one its own', asyn
       return width > 300 && width <= 640
     })
     .toBe(true)
+})
+
+test('a file cancelled offline never reaches the server, which hears of it once back online', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Abbruch', testInfo)
+  const root = (await (await backendRequest('GET', '/section/')).json()) as Section
+  const section = (await (
+    await backendRequest('POST', '/section/', { parent: root.id, name })
+  ).json()) as Section
+
+  await login(page)
+  await page.goto(`/section/${section.id}`)
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+  await page.context().setOffline(true)
+  await page
+    .getByTestId('file-input')
+    .setInputFiles([{ name: 'Kiste.png', mimeType: 'image/png', buffer: PNG }])
+  const main = page.locator('main')
+  const entry = main.getByText(/^Kiste-[0-9a-f]{4}\.png$/)
+  await expect(entry).toBeVisible()
+  const file = (await entry.textContent())!.trim()
+
+  const confirm = page.getByTestId('confirm-button').filter({ hasText: 'Cancel upload' })
+  await menuAction(page, file, 'Cancel upload…', confirm)
+  await confirm.click()
+  await expect(main.getByText(file, { exact: true })).toHaveCount(0)
+
+  // the server may have heard of it before: it is told to drop it once back online
+  const deleted = page.waitForRequest(
+    (request) => request.method() === 'DELETE' && /\/reservations\/[^/]+\/$/.test(request.url()),
+  )
+  await page.context().setOffline(false)
+  await deleted
+  await page.reload()
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+  await expect(main.getByText(file, { exact: true })).toHaveCount(0)
+  expect((await folder(name))?.resources).toEqual([])
 })

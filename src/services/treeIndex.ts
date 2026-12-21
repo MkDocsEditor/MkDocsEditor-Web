@@ -181,3 +181,39 @@ export function sortByName<T extends { name: string }>(items: readonly T[]): T[]
 export function sortByText<T>(items: readonly T[], text: (item: T) => string): T[] {
   return [...items].sort((a, b) => text(a).localeCompare(text(b), 'en', { numeric: true }))
 }
+
+/**
+ * The tree with files that are only on this device (`pending`) in their folders, by their `path`.
+ * A file of the tree with the same name wins; a file whose folder is not in the tree is left out.
+ * Sections without such files stay the same objects.
+ */
+export function withPendingResources(
+  root: SectionModel | null,
+  resources: readonly ResourceModel[],
+): SectionModel | null {
+  if (!root || resources.length === 0) return root
+  const byFolder = new Map<string, ResourceModel[]>()
+  for (const resource of resources) {
+    const folder = (resource.path ?? '').split('/').slice(0, -1).join('/')
+    byFolder.set(folder, [...(byFolder.get(folder) ?? []), resource])
+  }
+  const above = new Set<string>()
+  for (const folder of byFolder.keys()) {
+    const parts = folder ? folder.split('/') : []
+    for (let i = 0; i <= parts.length; i++) above.add(parts.slice(0, i).join('/'))
+  }
+  const visit = (section: SectionModel, path: string): SectionModel => {
+    if (!above.has(path)) return section
+    const subsections = section.subsections.map((sub) =>
+      visit(sub, path ? `${path}/${sub.name}` : sub.name),
+    )
+    const taken = new Set(section.resources.map((r) => r.name))
+    const added = (byFolder.get(path) ?? []).filter((r) => !taken.has(r.name))
+    return {
+      ...section,
+      subsections,
+      resources: added.length > 0 ? [...section.resources, ...added] : section.resources,
+    }
+  }
+  return visit(root, '')
+}

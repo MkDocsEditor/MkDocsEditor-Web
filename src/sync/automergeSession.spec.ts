@@ -31,6 +31,7 @@ const timing = {
   retryClaimMs: 60_000,
   authorshipRefetchMs: 10_000,
   backoffMs: [5, 10, 20],
+  rateLimitedMs: 10_000,
 }
 
 const content = (copy: { bytes: Uint8Array }) => A.load<{ content: string }>(copy.bytes).content
@@ -421,6 +422,39 @@ describe('Automerge session', () => {
     expect(anna.session.getText()).toBe('weg')
     await new Promise((r) => setTimeout(r, 50))
     expect(server.ticketsIssued).toBe(ticketsBefore)
+  })
+
+  it('does not reconnect when the server refuses changes as too large, keeping the text', async () => {
+    const server = new FakeSyncServer(A, 'groß')
+    const anna = client(server, 'anna')
+    await online(anna)
+    const ticketsBefore = server.ticketsIssued
+    server.disconnectAll(1009)
+    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('closed'))
+    expect(anna.session.status.value.message).toContain('too large')
+    expect(anna.session.getText()).toBe('groß')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(server.ticketsIssued).toBe(ticketsBefore)
+  })
+
+  it('waits at least its time before reconnecting when the server is rate-limited, also on a key', async () => {
+    const server = new FakeSyncServer(A, 'warte')
+    const anna = client(server, 'anna', memoryStore(), {
+      timing: { rateLimitedMs: 400, retryNowMs: 0 },
+    })
+    await online(anna)
+    const ticketsBefore = server.ticketsIssued
+    const closedAt = Date.now()
+    server.disconnectAll(1013)
+    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('offline'))
+    // typing would retry at once (retryNowMs 0), but not before the server's time
+    anna.insert('end', '!')
+    await new Promise((r) => setTimeout(r, 100))
+    expect(server.ticketsIssued).toBe(ticketsBefore)
+    await online(anna)
+    expect(Date.now() - closedAt).toBeGreaterThanOrEqual(400)
+    expect(server.ticketsIssued).toBe(ticketsBefore + 1)
+    await vi.waitFor(() => expect(server.text).toBe('warte!'))
   })
 
   it('reconnects when the server stays silent (heartbeat timeout)', async () => {

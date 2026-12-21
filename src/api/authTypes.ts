@@ -363,4 +363,6 @@ export interface ServerInfo {
   require2FA: boolean
   /** Optional API features of this server, for example `access-requests`. */
   features?: string[]
+  /** The largest file the server takes, in bytes (`server.maxUploadBytes`). */
+  maxUploadBytes?: number
 }

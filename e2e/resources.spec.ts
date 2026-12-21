@@ -39,7 +39,7 @@ test('shows files in the tree and on their own page', async ({ page, isMobile },
   await login(page)
   await page.goto(`/section/${folder.id}`)
   await page.getByTestId('file-input').setInputFiles([
-    { name: 'Foto.png', mimeType: 'image/png', buffer: PNG },
+    { name: 'Garten.png', mimeType: 'image/png', buffer: PNG },
     { name: 'Plan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF') },
     { name: 'Liste.txt', mimeType: 'text/plain', buffer: Buffer.from('Mehl\nZucker\n') },
   ])
@@ -50,7 +50,7 @@ test('shows files in the tree and on their own page', async ({ page, isMobile },
 
   const drawer = await openDrawer(page, isMobile)
   const files = drawer.getByTestId('tree-resource')
-  await expect(files.filter({ hasText: 'Foto.png' })).toBeVisible()
+  await expect(files.filter({ hasText: 'Garten.png' })).toBeVisible()
   await expect(files.filter({ hasText: 'Plan.pdf' })).toBeVisible()
   // files can be hidden
   await drawer.getByTestId('tree-toggle-files').click()
@@ -89,9 +89,9 @@ test('the files panel lists and inserts files of the page', async ({
   // upload from the panel: lands in the page's folder and is inserted at the cursor
   await panel
     .getByTestId('panel-file-input')
-    .setInputFiles([{ name: 'Bild (1).png', mimeType: 'image/png', buffer: PNG }])
-  await expect.poll(() => editorText(page)).toContain('![Bild (1)](Bild%20%281%29.png)')
-  await expect(panel.getByTestId('panel-used')).toContainText('Bild (1).png')
+    .setInputFiles([{ name: 'Skizze (1).png', mimeType: 'image/png', buffer: PNG }])
+  await expect.poll(() => editorText(page)).toContain('![Skizze (1)](Skizze%20%281%29.png)')
+  await expect(panel.getByTestId('panel-used')).toContainText('Skizze (1).png')
 
   // another file of the folder (uploaded elsewhere): a click inserts a link to it
   await uploadResource(folder.id, 'Plan.pdf', '%PDF-1.4\n%%EOF', 'application/pdf')

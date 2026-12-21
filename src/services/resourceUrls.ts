@@ -5,9 +5,39 @@ import type { Progress } from '@/api/client'
 /** Per resource, its object URL per version. */
 const cache = new Map<string, Map<string, Promise<string>>>()
 
+type ResourceRef = Pick<ResourceModel, 'id' | 'modtime' | 'filesize' | 'pending'>
+
+/** The bytes of files that are only in this browser (staged uploads); see `setLocalBytes`. */
+let localBytes: ((resource: ResourceRef) => Promise<Blob | undefined>) | null = null
+
+/**
+ * Where the bytes of a file that is not on the server yet (`pending`) come from: the uploads
+ * store. Such files are never downloaded.
+ */
+export function setLocalBytes(source: typeof localBytes): void {
+  localBytes = source
+}
+
+/** The cache key of a file's bytes: the version, or the staged file. */
+function versionOf(resource: ResourceRef): string {
+  return resource.pending ? `local ${resource.pending.reservationId}` : resourceVersion(resource)
+}
+
 /** Changes when the file's content may have changed (replaced by an upload or on disk). */
 export function resourceVersion(resource: Pick<ResourceModel, 'modtime' | 'filesize'>): string {
   return `${resource.modtime} ${resource.filesize}`
+}
+
+/**
+ * The bytes of a resource: from this browser for a file that is not on the server yet, else
+ * downloaded (not cached). `onProgress` hears of the download.
+ */
+export function resourceBlob(resource: ResourceRef, onProgress?: Progress): Promise<Blob> {
+  if (!resource.pending) return useApi().getResourceContent(resource.id, onProgress)
+  return (localBytes?.(resource) ?? Promise.resolve(undefined)).then((blob) => {
+    if (!blob) throw new Error('The file is not in this browser any more.')
+    return blob
+  })
 }
 
 /**
@@ -17,19 +47,14 @@ export function resourceVersion(resource: Pick<ResourceModel, 'modtime' | 'files
  * may still show or download them. `onProgress` only hears of a download that starts with this
  * call.
  */
-export function resourceObjectUrl(
-  resource: Pick<ResourceModel, 'id' | 'modtime' | 'filesize'>,
-  onProgress?: Progress,
-): Promise<string> {
+export function resourceObjectUrl(resource: ResourceRef, onProgress?: Progress): Promise<string> {
   const { id } = resource
-  const version = resourceVersion(resource)
+  const version = versionOf(resource)
   let versions = cache.get(id)
   if (!versions) cache.set(id, (versions = new Map()))
   let url = versions.get(version)
   if (!url) {
-    url = useApi()
-      .getResourceContent(id, onProgress)
-      .then((blob) => URL.createObjectURL(blob))
+    url = resourceBlob(resource, onProgress).then((blob) => URL.createObjectURL(blob))
     url.catch(() => versions.delete(version))
     versions.set(version, url)
   }
@@ -40,10 +65,36 @@ export function resourceObjectUrl(
  * The object URL of a resource's content if it is downloaded already (or on its way), without
  * downloading it.
  */
-export function cachedResourceObjectUrl(
-  resource: Pick<ResourceModel, 'id' | 'modtime' | 'filesize'>,
-): Promise<string> | undefined {
-  return cache.get(resource.id)?.get(resourceVersion(resource))
+export function cachedResourceObjectUrl(resource: ResourceRef): Promise<string> | undefined {
+  return cache.get(resource.id)?.get(versionOf(resource))
+}
+
+/**
+ * The bytes of a file that just arrived on the server, from where they were staged: the preview
+ * switches to the server's file without downloading it again and without a flicker.
+ */
+export function seedResourceUrl(resource: ResourceRef, blob: Blob): void {
+  let versions = cache.get(resource.id)
+  if (!versions) cache.set(resource.id, (versions = new Map()))
+  const version = versionOf(resource)
+  if (!versions.has(version)) versions.set(version, Promise.resolve(URL.createObjectURL(blob)))
+}
+
+/** Lets go of the object URL of a file of this browser: it is uploaded, or given up. */
+export function forgetLocalUrl(reservationId: string): void {
+  const version = `local ${reservationId}`
+  for (const [id, versions] of cache) {
+    const url = versions.get(version)
+    if (!url) continue
+    versions.delete(version)
+    void url
+      .then((u) => URL.revokeObjectURL(u))
+      .catch((error: unknown) => {
+        // nothing to revoke: its bytes never loaded
+        console.warn('mkdocseditor: a local file did not load', error)
+      })
+    if (versions.size === 0) cache.delete(id)
+  }
 }
 
 /** Forgets cached URLs (on logout). */

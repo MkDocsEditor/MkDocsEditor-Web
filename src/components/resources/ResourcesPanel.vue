@@ -8,8 +8,10 @@ import { useDebounced } from '@/composables/useDebounced'
 import type { TextReference } from '@/markdown/references'
 import { formatSize } from '@/services/icons'
 import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
 import { sortByName } from '@/services/treeIndex'
 
+import PendingIcon from './PendingIcon.vue'
 import ResourceThumb from './ResourceThumb.vue'
 
 /**
@@ -32,6 +34,7 @@ const emit = defineEmits<{
 }>()
 
 const tree = useTreeStore()
+const uploads = useUploadsStore()
 const section = computed(() => tree.parentOf(props.documentId))
 
 /** Recomputed at most every 300 ms while typing. */
@@ -48,7 +51,7 @@ const resolved = computed(() => {
   const used = new Map<string, Used>()
   const broken: TextReference[] = []
   const folder = section.value
-  if (!folder) return { used: [], broken }
+  if (!folder) return { used: [], uploading: [], broken }
   for (const reference of references.value) {
     const target = tree.resolve(folder.id, reference.destination)
     if (!target) broken.push(reference)
@@ -58,11 +61,19 @@ const resolved = computed(() => {
       else used.set(target.id, { resource: target, reference, count: 1 })
     }
   }
-  return { used: [...used.values()], broken }
+  const all = [...used.values()]
+  // files the server does not have yet are neither broken nor ready
+  return {
+    used: all.filter((u) => !u.resource.pending),
+    uploading: all.filter((u) => u.resource.pending),
+    broken,
+  }
 })
 
 const others = computed(() => {
-  const usedIds = new Set(resolved.value.used.map((u) => u.resource.id))
+  const usedIds = new Set(
+    [...resolved.value.used, ...resolved.value.uploading].map((u) => u.resource.id),
+  )
   return sortByName(section.value?.resources ?? []).filter((r) => !usedIds.has(r.id))
 })
 
@@ -128,10 +139,36 @@ function onFilesChosen(event: Event): void {
         </template>
       </v-list-item>
       <v-list-item
-        v-if="resolved.used.length === 0"
+        v-if="resolved.used.length === 0 && resolved.uploading.length === 0"
         subtitle="This page uses no files yet."
         class="text-medium-emphasis"
       />
+
+      <template v-if="resolved.uploading.length > 0">
+        <v-list-subheader>Uploading</v-list-subheader>
+        <v-list-item
+          v-for="entry in resolved.uploading"
+          :key="entry.resource.id"
+          :title="entry.resource.name"
+          :subtitle="`${uploads.label(entry.resource)} · line ${entry.reference.line}`"
+          data-testid="panel-uploading"
+          @click="emit('reveal', entry.reference)"
+        >
+          <template #prepend>
+            <ResourceThumb :resource="entry.resource" :size="36" class="me-2" />
+          </template>
+          <template #append>
+            <PendingIcon :resource="entry.resource" class="me-2" />
+            <v-btn
+              :icon="mdiOpenInNew"
+              :to="{ name: 'resource', params: { id: entry.resource.id } }"
+              size="small"
+              :aria-label="`Show ${entry.resource.name}`"
+              @click.stop
+            />
+          </template>
+        </v-list-item>
+      </template>
 
       <template v-if="resolved.broken.length > 0">
         <v-list-subheader>Not found</v-list-subheader>
@@ -152,7 +189,7 @@ function onFilesChosen(event: Event): void {
         v-for="resource in others"
         :key="resource.id"
         :title="resource.name"
-        :subtitle="formatSize(resource.filesize)"
+        :subtitle="resource.pending ? uploads.label(resource) : formatSize(resource.filesize)"
         :disabled="readOnly"
         data-testid="panel-folder"
         @click="emit('insert', resource)"

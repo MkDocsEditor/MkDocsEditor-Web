@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  mdiCloseCircleOutline,
   mdiContentCopy,
   mdiDelete,
   mdiDownload,
@@ -7,14 +8,15 @@ import {
   mdiFolderMoveOutline,
   mdiOpenInNew,
   mdiPencil,
+  mdiRefresh,
 } from '@mdi/js'
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
 
 import PageHeader from '@/components/common/PageHeader.vue'
 import BacklinksList from '@/components/references/BacklinksList.vue'
 import CopySvgButton from '@/components/resources/CopySvgButton.vue'
 import ItemBreadcrumbs from '@/components/tree/ItemBreadcrumbs.vue'
-import { useApi } from '@/api'
 import type { ResourceModel } from '@/api'
 import { copyText } from '@/services/clipboard'
 import { KIND_LABELS, colorFor, formatSize, iconFor, isSvg, resourceKind } from '@/services/icons'
@@ -22,7 +24,7 @@ import { downloadResource } from '@/composables/downloadResource'
 import { openFile } from '@/composables/useOpenFile'
 import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
-import { resourceObjectUrl, resourceVersion } from '@/services/resourceUrls'
+import { resourceBlob, resourceObjectUrl, resourceVersion } from '@/services/resourceUrls'
 import { useMovedRedirect } from '@/composables/useMovedRedirect'
 import { ModelError, isModel, isScad, loadModel, modelRevision } from '@/services/models'
 import { MAX_STL_BYTES, boundsOf, formatDimensions, sizeOf } from '@/services/stl'
@@ -33,6 +35,7 @@ import { useMoveStore } from '@/stores/move'
 import { useNotifyStore } from '@/stores/notify'
 import { useTransfersStore } from '@/stores/transfers'
 import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
 
 const props = defineProps<{ id: string }>()
 
@@ -44,21 +47,39 @@ const notify = useNotifyStore()
 const moveStore = useMoveStore()
 const actions = useItemActionsStore()
 const transfers = useTransfersStore()
+const uploads = useUploadsStore()
+const router = useRouter()
 const showInTreeShortcut = shortcutLabel(SHOW_IN_TREE_KEY)
 
 const resource = computed(() => {
   const item = tree.get(props.id)
   return item?.type === 'resource' ? item : undefined
 })
+/** A file the server does not have yet: shown from this browser, without server calls. */
+const pending = computed(() => resource.value?.pending)
+const STAGED = 'staged:'
 const lookingUp = useMovedRedirect(
   () => props.id,
   'resource',
-  () => !!tree.root && !tree.loading && resource.value === undefined,
+  () =>
+    !!tree.root && !tree.loading && resource.value === undefined && !props.id.startsWith(STAGED),
+)
+// a staged file got its id from the server: the view follows
+watch(
+  () => [props.id, uploads.records] as const,
+  ([id, records]) => {
+    if (!id.startsWith(STAGED)) return
+    const record = records.find((r) => r.reservationId === id.slice(STAGED.length))
+    if (record?.finalId) void router.replace({ name: 'resource', params: { id: record.finalId } })
+  },
+  { immediate: true },
 )
 const ancestors = computed(() => tree.ancestors(props.id))
 const kind = computed(() => (resource.value ? resourceKind(resource.value) : 'other'))
 /** An STL file, or an OpenSCAD file the backend renders (shown as 3D model and as text). */
-const showsModel = computed(() => !!resource.value && isModel(resource.value))
+const showsModel = computed(
+  () => !!resource.value && !resource.value.pending && isModel(resource.value),
+)
 const scad = computed(() => !!resource.value && isScad(resource.value))
 const kindLabel = computed(() =>
   scad.value
@@ -143,8 +164,8 @@ watch(
       if (showsModel.value && !scad.value) {
         // the model is all there is to show
       } else if (kind.value === 'text') {
-        const blob = await transfers.track(`Loading “${resource.value.name}”`, (t) =>
-          useApi().getResourceContent(id, t.progress),
+        const blob = await transfers.track(`Loading “${item.name}”`, (t) =>
+          resourceBlob(item, t.progress),
         )
         const text = await blob.slice(0, MAX_TEXT).text()
         if (current()) previewText.value = text
@@ -154,7 +175,8 @@ watch(
         )
         if (current()) previewUrl.value = url
       }
-    } catch {
+    } catch (error) {
+      console.warn(`mkdocseditor: no preview of ${id}`, error)
       if (current()) previewFailed.value = true
     }
   },
@@ -215,7 +237,53 @@ async function copyPath(): Promise<void> {
         /></template>
       </PageHeader>
 
-      <div class="d-flex flex-wrap ga-2 mb-4">
+      <v-alert
+        v-if="pending"
+        :type="pending.state === 'rejected' ? 'error' : 'info'"
+        variant="tonal"
+        class="mb-4"
+        :title="uploads.label(resource)"
+        data-testid="resource-pending"
+      >
+        {{
+          pending.state === 'rejected'
+            ? 'The server did not take this file. It is kept in this browser until you try again or cancel.'
+            : 'This file is kept in this browser until the server has it. It uploads in the background, also after a reload.'
+        }}
+      </v-alert>
+
+      <div v-if="pending" class="d-flex flex-wrap ga-2 mb-4">
+        <v-btn :prepend-icon="mdiDownload" variant="outlined" @click="download">
+          Save file elsewhere
+        </v-btn>
+        <v-btn
+          v-if="pending.state === 'rejected'"
+          :prepend-icon="mdiRefresh"
+          variant="outlined"
+          data-testid="resource-upload-retry"
+          @click="uploads.retry(pending.reservationId)"
+        >
+          Try again
+        </v-btn>
+        <v-btn :prepend-icon="mdiContentCopy" @click="copyPath">Copy path</v-btn>
+        <v-btn
+          :prepend-icon="mdiFileTreeOutline"
+          :title="`Show in tree (${showInTreeShortcut})`"
+          data-testid="show-in-tree"
+          @click="showInTree(resource.id)"
+        >
+          Show in tree
+        </v-btn>
+        <v-btn
+          :prepend-icon="mdiCloseCircleOutline"
+          color="error"
+          data-testid="resource-upload-cancel"
+          @click="uploads.askCancel(resource)"
+        >
+          Cancel upload
+        </v-btn>
+      </div>
+      <div v-else class="d-flex flex-wrap ga-2 mb-4">
         <v-btn
           :prepend-icon="mdiOpenInNew"
           variant="outlined"
@@ -267,7 +335,7 @@ async function copyPath(): Promise<void> {
         </v-list>
       </v-card>
 
-      <v-card variant="outlined" class="mb-4">
+      <v-card v-if="!pending" variant="outlined" class="mb-4">
         <v-card-subtitle class="pt-4">Used by</v-card-subtitle>
         <BacklinksList :id="resource.id" type="resource" :reload-key="tree.root" />
       </v-card>
@@ -340,7 +408,7 @@ async function copyPath(): Promise<void> {
         <div v-if="previewUrl && kind === 'image'" class="resource-view__image">
           <img :src="previewUrl" :alt="resource.name" />
           <CopySvgButton
-            v-if="isSvg(resource)"
+            v-if="isSvg(resource) && !pending"
             :resource="resource"
             class="resource-view__copy-svg"
           />

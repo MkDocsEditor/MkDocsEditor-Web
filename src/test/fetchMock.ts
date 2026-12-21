@@ -38,3 +38,27 @@ export function json(body: unknown, status = 200): Response {
     headers: { 'Content-Type': 'application/json' },
   })
 }
+
+/**
+ * `POST /reservations/`: registers every file at the path it asks for (`state`), as the server
+ * does without a conflict. The items the client sent are in `items`.
+ */
+export function reservationsRoute(state: 'registered' | 'rejected' = 'registered') {
+  const items: { reservationId: string; path: string; documents?: unknown[] }[] = []
+  const handler: Handler = (request) => {
+    const body = JSON.parse(String(request.body)) as { items: typeof items }
+    items.push(...body.items)
+    return json({
+      results: body.items.map((item, i) => ({
+        reservationId: item.reservationId,
+        state,
+        path: item.path,
+        id: `r-new-${items.length - body.items.length + i}`,
+        renamed: false,
+        received: 0,
+        ...(state === 'rejected' ? { reason: 'too-large', message: 'too large' } : {}),
+      })),
+    })
+  }
+  return { routes: { 'POST /reservations/': handler }, items }
+}

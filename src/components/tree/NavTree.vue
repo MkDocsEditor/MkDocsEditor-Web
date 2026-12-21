@@ -3,6 +3,7 @@ import { mdiChevronDown, mdiChevronRight } from '@mdi/js'
 import { computed } from 'vue'
 
 import type { SectionModel, TreeItem } from '@/api'
+import PendingIcon from '@/components/resources/PendingIcon.vue'
 import { colorFor, iconFor } from '@/services/icons'
 import { statusIcon, statusLabel } from '@/services/materialIcons'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
@@ -204,7 +205,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
     density="compact"
     class="nav-tree__row nav-tree__file"
     :title="resource.name"
-    draggable="true"
+    :draggable="!resource.pending"
     :data-item-id="resource.id"
     data-testid="tree-resource"
     @click="emit('navigate')"
@@ -214,6 +215,7 @@ function onDrop(event: DragEvent, section: SectionModel): void {
     @pointerenter="onPointerEnter($event, resource, resource.name)"
   >
     <template #append>
+      <PendingIcon :resource="resource" size="x-small" class="me-1" />
       <ItemActionsMenu :item="resource" size="x-small" class="nav-tree__actions" />
     </template>
     <template #prepend>

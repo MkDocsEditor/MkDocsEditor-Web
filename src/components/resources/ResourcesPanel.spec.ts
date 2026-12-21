@@ -42,6 +42,30 @@ describe('ResourcesPanel', () => {
     wrapper.unmount()
   })
 
+  it('lists files that are not on the server yet under Uploading, not as missing', async () => {
+    const { wrapper } = await setup('![n](neu.png)')
+    useTreeStore().setPending([
+      {
+        type: 'resource',
+        id: 'staged:r-1',
+        name: 'neu.png',
+        path: 'Rezepte/Kuchen/neu.png',
+        filesize: 10,
+        modtime: '',
+        mimeType: 'image/png',
+        pending: { reservationId: 'r-1', state: 'staged' },
+      },
+    ])
+    await nextTick()
+    expect(wrapper.findAll('[data-testid="panel-broken"]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="panel-used"]')).toHaveLength(0)
+    const uploading = wrapper.findAll('[data-testid="panel-uploading"]')
+    expect(uploading.map((u) => u.text())).toEqual([
+      expect.stringContaining('Not on the server yet · line 1'),
+    ])
+    wrapper.unmount()
+  })
+
   it('emits insert, reveal and upload', async () => {
     const { wrapper } = await setup('![a](apfel.png)')
     const panel = wrapper.findComponent(ResourcesPanel)

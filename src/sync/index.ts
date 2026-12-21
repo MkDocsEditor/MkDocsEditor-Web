@@ -4,6 +4,7 @@ import { serverFeatures } from '@/services/serverFeatures'
 import { loadAutomerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import { localCopies } from './localCopies'
+import { pageActorChanged, uploadGate } from './uploads'
 import type { DocumentSession } from './session'
 
 export interface SessionOptions {
@@ -16,11 +17,27 @@ export interface SessionOptions {
  * (protocol v1, see docs/sync-protocol.md in MkDocsEditor-Backend), with an offline copy per
  * account in IndexedDB.
  */
+/** The sessions open in this tab, with the id they were opened under. */
+const openSessions = new Map<DocumentSession, string>()
+
+/**
+ * Whether the pages open in this tab have edits the server does not have yet, by document id. They
+ * know it better than their stored copy, which is written a moment later.
+ */
+export function openSessionsUnsynced(): Map<string, boolean> {
+  const result = new Map<string, boolean>()
+  for (const [session, openedAs] of openSessions) {
+    const id = session.linkSource()?.documentId ?? openedAs
+    result.set(id, session.status.value.unsynced)
+  }
+  return result
+}
+
 export function createDocumentSession(
   documentId: string,
   options: SessionOptions = {},
 ): DocumentSession {
-  return createAutomergeSession({
+  const session = createAutomergeSession({
     documentId,
     automerge: loadAutomerge(),
     api: useApi(),
@@ -28,6 +45,20 @@ export function createDocumentSession(
     onRenamed: options.onRenamed,
     clientName: `MkDocsEditor-Web/${import.meta.env.VITE_APP_VERSION ?? 'dev'}`,
     features: serverFeatures(),
+    beforeConnect: () => uploadGate(),
+    onActorChanged: (id, actorId, epoch) => {
+      pageActorChanged(id, actorId, epoch).catch((error: unknown) => {
+        console.warn('mkdocseditor: could not register the files of a page again', error)
+      })
+    },
+  })
+  openSessions.set(session, documentId)
+  const close = session.close.bind(session)
+  return Object.assign(session, {
+    close() {
+      openSessions.delete(session)
+      close()
+    },
   })
 }
 

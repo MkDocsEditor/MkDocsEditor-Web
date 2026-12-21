@@ -4,6 +4,93 @@ export type Transact = <T>(
   work: (store: IDBObjectStore) => IDBRequest<T>,
 ) => Promise<T>
 
+/** Runs one request in its own transaction of one of the object stores of a database. */
+export type TransactIn = <T>(
+  storeName: string,
+  mode: IDBTransactionMode,
+  work: (store: IDBObjectStore) => IDBRequest<T>,
+) => Promise<T>
+
+/**
+ * Runs several requests over the object stores `storeNames` in one transaction: all of them
+ * happen, or none (a full disk, a failed request). `work` issues the requests and calls
+ * `finish` with the result, which resolves once the transaction is committed.
+ */
+export type TransactAll = <T>(
+  storeNames: string[],
+  mode: IDBTransactionMode,
+  work: (transaction: IDBTransaction, finish: (value: T) => void) => void,
+) => Promise<T>
+
+export interface IdbDatabase {
+  transact: TransactIn
+  transactAll: TransactAll
+}
+
+/**
+ * Opens an IndexedDB database on first use, at `version`. `upgrade` creates its stores. The result
+ * of a request resolves once its transaction is committed: a full disk only fails at that point.
+ *
+ * The connection closes when another tab wants a newer version (`versionchange`), so that tab is
+ * not kept waiting; the next request opens it again. `onBlocked` hears when this tab waits for
+ * older tabs to let go of the database.
+ */
+export function idbDatabase(
+  databaseName: string,
+  version: number,
+  upgrade: (database: IDBDatabase, oldVersion: number) => void,
+  onBlocked: () => void = () =>
+    console.warn(`mkdocseditor: ${databaseName} waits for other tabs to close it`),
+): IdbDatabase {
+  let database: Promise<IDBDatabase> | null = null
+  const open = () =>
+    (database ??= new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(databaseName, version)
+      request.onupgradeneeded = (event) => upgrade(request.result, event.oldVersion)
+      request.onblocked = onBlocked
+      request.onsuccess = () => {
+        const opened = request.result
+        opened.onversionchange = () => {
+          opened.close()
+          database = null
+        }
+        opened.onclose = () => {
+          database = null
+        }
+        resolve(opened)
+      }
+      request.onerror = () => {
+        database = null
+        reject(request.error)
+      }
+    }))
+
+  const transactAll: TransactAll = async (storeNames, mode, work) => {
+    const transaction = (await open()).transaction(storeNames, mode)
+    return new Promise((resolve, reject) => {
+      let result: unknown
+      transaction.oncomplete = () => resolve(result as never)
+      transaction.onabort = () => reject(transaction.error ?? new Error('Transaction aborted'))
+      transaction.onerror = () => reject(transaction.error)
+      try {
+        work(transaction, (value) => (result = value))
+      } catch (error) {
+        transaction.abort()
+        reject(error)
+      }
+    })
+  }
+
+  return {
+    transactAll,
+    transact: (storeName, mode, work) =>
+      transactAll([storeName], mode, (transaction, finish) => {
+        const request = work(transaction.objectStore(storeName))
+        request.onsuccess = () => finish(request.result)
+      }),
+  }
+}
+
 /**
  * Opens an object store of an IndexedDB database on first use. `upgrade` creates the store. The
  * result resolves once the transaction is committed: a full disk only fails at that point.
@@ -13,22 +100,6 @@ export function idbStore(
   storeName: string,
   upgrade: (database: IDBDatabase) => void,
 ): Transact {
-  let database: Promise<IDBDatabase> | null = null
-  const open = () =>
-    (database ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(databaseName, 1)
-      request.onupgradeneeded = () => upgrade(request.result)
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => reject(request.error)
-    }))
-
-  return async (mode, work) => {
-    const transaction = (await open()).transaction(storeName, mode)
-    return new Promise((resolve, reject) => {
-      const request = work(transaction.objectStore(storeName))
-      transaction.oncomplete = () => resolve(request.result)
-      transaction.onabort = () => reject(transaction.error)
-      transaction.onerror = () => reject(transaction.error)
-    })
-  }
+  const { transact } = idbDatabase(databaseName, 1, (database) => upgrade(database))
+  return (mode, work) => transact(storeName, mode, work)
 }

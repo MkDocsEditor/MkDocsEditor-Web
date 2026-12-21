@@ -3,9 +3,7 @@ import { computed, ref, shallowRef } from 'vue'
 
 import { ApiError, useApi } from '@/api'
 import type { DocumentModel, ResourceModel, SectionModel, TreeItem } from '@/api'
-import { useTransfersStore } from './transfers'
 import type { LinkTarget } from '@/services/linkPath'
-import { sanitizeFileName, shrinkImage, uniqueName } from '@/services/upload'
 import { wikiCopy } from '@/sync/wikiCopy'
 import type { WikiCopy } from '@/sync/wikiCopy'
 
@@ -16,12 +14,23 @@ import {
   pathOf,
   resolveRelative,
   searchTree,
+  withPendingResources,
 } from '@/services/treeIndex'
 import type { SearchHit, TreeIndex } from '@/services/treeIndex'
 
-/** The section/document/resource tree of the wiki. */
+/**
+ * The section/document/resource tree of the wiki: the server's, with the files of this browser
+ * that are not on the server yet (`setPending`) in their folders.
+ */
 export const useTreeStore = defineStore('tree', () => {
-  const root = shallowRef<SectionModel | null>(null)
+  /** The tree as the server sent it (or as it was stored). */
+  const serverRoot = shallowRef<SectionModel | null>(null)
+  /** Files of this browser that are not on the server yet, with their path. */
+  const pendingResources = shallowRef<readonly ResourceModel[]>([])
+  const root = computed<SectionModel | null>({
+    get: () => withPendingResources(serverRoot.value, pendingResources.value),
+    set: (value) => (serverRoot.value = value),
+  })
   const loading = ref(false)
   const error = ref<unknown>(null)
   /** When the tree was last loaded, as milliseconds; null until it was. */
@@ -36,11 +45,11 @@ export const useTreeStore = defineStore('tree', () => {
 
   /** Without an answer from the server, the stored tree is better than nothing. */
   async function restore(failure: unknown, copy: WikiCopy, current: number): Promise<void> {
-    if (root.value) return
+    if (serverRoot.value) return
     if (!(failure instanceof ApiError) || !(failure.isNetworkError || failure.status >= 500)) return
     const stored = await copy.tree()
-    if (!stored || root.value || current !== generation) return
-    root.value = stored.root
+    if (!stored || serverRoot.value || current !== generation) return
+    serverRoot.value = stored.root
     lastSync.value = stored.syncedAt
   }
 
@@ -53,7 +62,7 @@ export const useTreeStore = defineStore('tree', () => {
       try {
         const loaded = await useApi().getTree()
         if (current !== generation) return
-        root.value = loaded
+        serverRoot.value = loaded
         error.value = null
         lastSync.value = Date.now()
         void copy.putTree({ root: loaded, syncedAt: lastSync.value })
@@ -73,7 +82,7 @@ export const useTreeStore = defineStore('tree', () => {
   }
 
   async function ensureLoaded(): Promise<void> {
-    if (!root.value) await load()
+    if (!serverRoot.value) await load()
   }
 
   function get(id: string): TreeItem | undefined {
@@ -143,42 +152,16 @@ export const useTreeStore = defineStore('tree', () => {
 
   const api = () => useApi()
 
-  /**
-   * Uploads files into a section under unique, safe names (large photos are scaled down).
-   * Returns the created resources in order. Reloads the tree once at the end.
-   */
-  /** Uploads one file after the other, with their progress in the transfers indicator. */
-  async function uploadFiles(sectionId: string, files: readonly File[]): Promise<ResourceModel[]> {
-    const created: ResourceModel[] = []
-    const label = (i: number, name: string) =>
-      files.length === 1
-        ? `Uploading “${name}”`
-        : `Uploading ${i + 1} of ${files.length}: “${name}”`
-    try {
-      await useTransfersStore().track(label(0, files[0]?.name ?? ''), async (transfer) => {
-        for (const [i, file] of files.entries()) {
-          const current = section(sectionId)
-          if (!current) throw new Error('Folder not found')
-          const name = uniqueName(
-            { ...current, resources: [...current.resources, ...created] },
-            sanitizeFileName(file.name),
-          )
-          transfer.relabel(label(i, name))
-          const body = await shrinkImage(file)
-          created.push(await api().uploadResource(sectionId, name, body, transfer.progress))
-        }
-      })
-    } finally {
-      await load()
-    }
-    return created
+  /** The files of this browser that are not on the server yet, each with its `path`. */
+  function setPending(resources: readonly ResourceModel[]): void {
+    pendingResources.value = resources
   }
 
   function reset(): void {
     generation++
     pending = null
     loading.value = false
-    root.value = null
+    serverRoot.value = null
     lastSync.value = null
     error.value = null
   }
@@ -204,7 +187,7 @@ export const useTreeStore = defineStore('tree', () => {
     search,
     resolve,
     reset,
-    uploadFiles,
+    setPending,
     createSection: (parentId: string, name: string) =>
       mutate(() => api().createSection(parentId, name)),
     renameSection: (id: string, name: string) => mutate(() => api().renameSection(id, name)),

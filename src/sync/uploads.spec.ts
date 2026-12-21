@@ -1,0 +1,702 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { ApiClient, setApiClient } from '@/api'
+import type { ResourceModel } from '@/api'
+import { createFetchMock, json } from '@/test/fetchMock'
+import type { RecordedRequest } from '@/test/fetchMock'
+import { installLocks } from '@/test/locks'
+
+import { TAB_ID, setUploadQueue, uploadQueue } from './uploadQueue'
+import type { StagedUpload } from './uploadQueue'
+import {
+  CHUNK_BYTES,
+  cancelUpload,
+  cleanUpUploads,
+  currentOwner,
+  discardUploads,
+  onUploads,
+  ownUploads,
+  pageActorChanged,
+  registerStaged,
+  reopenGate,
+  retryUpload,
+  runUploads,
+  stageFile,
+  uploadGate,
+} from './uploads'
+
+type Handler = (request: RecordedRequest) => Response | Promise<Response>
+
+interface FakeServer {
+  /** Bytes the server has, per reservation. */
+  received: Map<string, number>
+  /** Content-Range headers of every PUT. */
+  ranges: string[]
+  /** Items of every registration call. */
+  registered: { reservationId: string; documents?: unknown[] }[][]
+}
+
+/**
+ * A server that registers every file and takes its chunks in order. `put` may answer a PUT
+ * differently (return undefined for the normal answer).
+ */
+function fakeServer(
+  options: {
+    register?: Handler
+    put?: (request: RecordedRequest, id: string) => Response | undefined
+  } = {},
+) {
+  const server: FakeServer = { received: new Map(), ranges: [], registered: [] }
+  const register: Handler = (request) => {
+    const body = JSON.parse(String(request.body)) as {
+      items: { reservationId: string; path: string; documents?: unknown[] }[]
+    }
+    server.registered.push(body.items)
+    return json({
+      results: body.items.map((item) => ({
+        reservationId: item.reservationId,
+        state: 'registered',
+        path: item.path,
+        id: `id-${item.path}`,
+        received: server.received.get(item.reservationId) ?? 0,
+      })),
+    })
+  }
+  const put: Handler = async (request) => {
+    const id = new URL(request.url).pathname.split('/')[2]!
+    const range = request.headers.get('Content-Range')!
+    server.ranges.push(range)
+    const special = options.put?.(request, id)
+    if (special) return special
+    const [, first, last, size] = /bytes (\d+)-(\d+)\/(\d+)/.exec(range)!.map(Number)
+    if (first !== (server.received.get(id) ?? 0))
+      return json(
+        {
+          message: 'offset',
+          details: { reason: 'offset', received: server.received.get(id) ?? 0 },
+        },
+        409,
+      )
+    server.received.set(id, last! + 1)
+    if (last! + 1 < size!)
+      return new Response(null, {
+        status: 204,
+        headers: { 'Reservation-Received': String(last! + 1) },
+      })
+    const resource: ResourceModel = {
+      type: 'resource',
+      id: `final-${id}`,
+      name: 'photo.jpg',
+      path: 'Kitchen/photo.jpg',
+      filesize: size!,
+      modtime: '2026-12-21T10:00:00Z',
+    }
+    return json(resource, 201)
+  }
+  const mock = createFetchMock({
+    'POST /reservations/': options.register ?? register,
+    ...Object.fromEntries(
+      ['r-1', 'r-2', 'r-big'].map((id) => [`PUT /reservations/${id}/content/`, put]),
+    ),
+    ...Object.fromEntries(
+      ['r-1', 'r-2'].map((id) => [
+        `DELETE /reservations/${id}/`,
+        () => new Response(null, { status: 204 }),
+      ]),
+    ),
+  })
+  setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+  return { server, mock }
+}
+
+const bytes = (size: number, type = 'image/jpeg') => new Blob([new Uint8Array(size)], { type })
+
+async function stage(
+  reservationId = 'r-1',
+  blob = bytes(10),
+  documents = [] as StagedUpload['documents'],
+) {
+  return (
+    await stageFile({
+      reservationId,
+      blob,
+      path: 'Kitchen/photo.jpg',
+      mimeType: blob.type,
+      documents,
+    })
+  ).record
+}
+
+describe('uploads', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    reopenGate()
+  })
+  afterEach(() => setUploadQueue(null))
+
+  it('registers a staged file with its page, sends it and drops it only when done', async () => {
+    const { server } = fakeServer()
+    const finished: [StagedUpload, ResourceModel | null][] = []
+    const off = onUploads({ done: (record, resource) => finished.push([record, resource]) })
+    const documents = [
+      {
+        id: 'd-1',
+        epoch: 'e-1',
+        actorId: 'a-1',
+        path: 'Kitchen/index.md',
+        destination: 'photo.jpg',
+      },
+    ]
+    await stage('r-1', bytes(10), documents)
+    expect((await ownUploads())[0]!.state).toBe('staged')
+
+    expect(await runUploads()).toBe('finished')
+    off()
+    expect(server.registered[0]![0]!.documents).toEqual(documents)
+    expect(server.ranges).toEqual(['bytes 0-9/10'])
+    expect(finished[0]![1]!.id).toBe('final-r-1')
+    expect(finished[0]![0].finalId).toBe('final-r-1')
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+    expect(await uploadQueue().blob(finished[0]![0].sha256)).toBeUndefined()
+  })
+
+  it('sends large files in chunks and resumes where the server is', async () => {
+    const size = CHUNK_BYTES + 100
+    let failOnce = true
+    const { server } = fakeServer({
+      put: () => {
+        if (!failOnce) return undefined
+        failOnce = false
+        // the first chunk arrived, but the answer got lost
+        server.received.set('r-big', CHUNK_BYTES)
+        return json(
+          { message: 'offset', details: { reason: 'offset', received: CHUNK_BYTES } },
+          409,
+        )
+      },
+    })
+    await stage('r-big', bytes(size))
+    const progress: number[] = []
+    expect(await runUploads({ progress: (_, sent) => progress.push(sent) })).toBe('finished')
+    expect(server.ranges).toEqual([
+      `bytes 0-${CHUNK_BYTES - 1}/${size}`,
+      `bytes ${CHUNK_BYTES}-${size - 1}/${size}`,
+    ])
+    expect(await ownUploads()).toEqual([])
+  })
+
+  it('registers again when the server forgot the file, but gives up for this run after three times', async () => {
+    const { server } = fakeServer({ put: () => json({ message: 'gone' }, 404) })
+    await stage()
+    expect(await runUploads()).toBe('finished')
+    // the first registration and three more after each 404
+    expect(server.registered).toHaveLength(4)
+    const [record] = await ownUploads()
+    // registered once more, but not sent again in this run
+    expect(record!.state).toBe('registered')
+    expect(record!.received).toBe(0)
+  })
+
+  it('rejects a file after three wrong checksums in a row and keeps it', async () => {
+    const { server } = fakeServer({ put: () => json({ message: 'hash' }, 422) })
+    await stage()
+    expect(await runUploads()).toBe('finished')
+    expect(server.ranges).toHaveLength(3)
+    const [record] = await ownUploads()
+    expect(record).toMatchObject({ state: 'rejected', reason: 'hash-mismatch' })
+  })
+
+  it('rejects a file the server refuses for good', async () => {
+    fakeServer({
+      put: () => json({ message: 'blocked', details: { reason: 'blocked' } }, 409),
+    })
+    await stage()
+    expect(await runUploads()).toBe('finished')
+    expect((await ownUploads())[0]).toMatchObject({ state: 'rejected', reason: 'blocked' })
+  })
+
+  it('stops offline and keeps the file for the next run', async () => {
+    fakeServer({ register: () => Promise.reject(new TypeError('Failed to fetch')) })
+    await stage()
+    expect(await runUploads()).toBe('offline')
+    expect((await ownUploads())[0]!.state).toBe('staged')
+  })
+
+  it('leaves the files of other accounts alone', async () => {
+    const { mock } = fakeServer()
+    const now = Date.now()
+    await uploadQueue().put({
+      reservationId: 'r-2',
+      type: 'resource',
+      path: 'x.jpg',
+      sha256: 'abc',
+      size: 1,
+      mimeType: 'image/jpeg',
+      mode: 'create',
+      documents: [],
+      owner: { ...currentOwner(), account: 'someone-else' },
+      state: 'staged',
+      createdAt: now,
+      updatedAt: now,
+    })
+    expect(await runUploads()).toBe('finished')
+    await uploadGate()
+    expect(mock.requests).toEqual([])
+    expect(await uploadQueue().get('r-2')).toBeDefined()
+  })
+
+  describe('gate', () => {
+    it('opens at once without staged files', async () => {
+      const { mock } = fakeServer()
+      await uploadGate()
+      expect(mock.requests).toEqual([])
+    })
+
+    it('opens after the registration', async () => {
+      fakeServer()
+      await stage()
+      await uploadGate()
+      expect((await ownUploads())[0]!.state).toBe('registered')
+    })
+
+    it('opens after its time without an answer, then stays open until the network changes', async () => {
+      let answer: (response: Response) => void = () => undefined
+      const { mock } = fakeServer({
+        register: () => new Promise<Response>((resolve) => (answer = resolve)),
+      })
+      await stage()
+      await uploadGate(20)
+      expect(mock.requests).toHaveLength(1)
+      // the registration still hangs: further connects do not wait for it
+      await uploadGate(20)
+      expect(mock.requests).toHaveLength(1)
+      expect((await ownUploads())[0]!.state).toBe('staged')
+      answer(json({ message: 'late' }, 500))
+      await expect(registerStaged()).rejects.toThrow('late')
+    })
+
+    it('stays open after an error until a file is staged', async () => {
+      const { mock } = fakeServer({ register: () => json({ message: 'boom' }, 500) })
+      await stage('r-1')
+      await uploadGate()
+      await uploadGate()
+      expect(mock.requests).toHaveLength(1)
+      await stage('r-2', bytes(3))
+      await uploadGate()
+      expect(mock.requests).toHaveLength(2)
+      reopenGate()
+      await uploadGate()
+      expect(mock.requests).toHaveLength(3)
+    })
+  })
+
+  it('registers the files of a page again when its session has a new actor', async () => {
+    fakeServer()
+    const documents = [{ id: 'd-1', epoch: 'e-1', actorId: 'a-1', path: 'Kitchen/index.md' }]
+    await stage('r-1', bytes(10), documents)
+    await uploadGate()
+    await pageActorChanged('d-1', 'a-2', 'e-2')
+    const [record] = await ownUploads()
+    expect(record!.state).toBe('staged')
+    expect(record!.documents).toEqual([{ ...documents[0], actorId: 'a-2', epoch: 'e-2' }])
+  })
+
+  it('tries a rejected file again from the start', async () => {
+    fakeServer({ put: () => json({ message: 'blocked', details: { reason: 'blocked' } }, 409) })
+    await stage()
+    await runUploads()
+    await retryUpload('r-1')
+    expect((await ownUploads())[0]).toMatchObject({
+      state: 'staged',
+      received: 0,
+      reason: undefined,
+    })
+  })
+
+  it('cancels offline too: the file leaves this browser', async () => {
+    const { mock } = fakeServer()
+    await stage()
+    await uploadGate()
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: () => Promise.reject(new TypeError('offline')),
+      }),
+    )
+    const record = (await ownUploads())[0]!
+    await cancelUpload('r-1')
+    expect(await uploadQueue().get('r-1')).toMatchObject({
+      state: 'cancelled',
+      cancel: 'owner',
+      sha256: '',
+    })
+    expect(await uploadQueue().blob(record.sha256)).toBeUndefined()
+    expect(mock.requests.filter((r) => r.method === 'DELETE')).toEqual([])
+    expect(await ownUploads()).toEqual([])
+
+    // Back online, the next run tells the server first and then forgets the file.
+    setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+    await runUploads()
+    expect(mock.requests.filter((r) => r.method === 'DELETE').map((r) => r.url)).toEqual([
+      'http://b/reservations/r-1/',
+    ])
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
+
+  it('refuses an empty file: the server would refuse the whole registration', async () => {
+    fakeServer()
+    await expect(stage('r-1', bytes(0))).rejects.toThrow('empty')
+    expect(await uploadQueue().all()).toEqual([])
+  })
+
+  it('still sends the registered files when the server refuses the registration', async () => {
+    const { mock, server } = fakeServer()
+    await stage('r-1')
+    await uploadGate()
+    // an empty file of an older version: rejected here, it never reaches the server
+    await uploadQueue().put({
+      ...(await uploadQueue().get('r-1'))!,
+      reservationId: 'r-0',
+      size: 0,
+      state: 'staged',
+    })
+    await stage('r-2', bytes(3))
+    const refuse = vi.fn(() => json({ message: 'items[0]: invalid' }, 400))
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: (input, init) =>
+          init?.method === 'POST' ? Promise.resolve(refuse()) : mock.fetchFn(input, init),
+      }),
+    )
+    const failed: unknown[] = []
+    expect(await runUploads({ registrationFailed: (error) => failed.push(error) })).toBe('failed')
+    expect(failed).toHaveLength(1)
+    expect(refuse).toHaveBeenCalledTimes(1)
+    expect(server.ranges).toEqual(['bytes 0-9/10'])
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+    expect(await uploadQueue().get('r-2')).toMatchObject({ state: 'staged' })
+    expect(await uploadQueue().get('r-0')).toMatchObject({ state: 'rejected', reason: 'empty' })
+  })
+
+  it('stops sending at once when the file is cancelled during a chunk', async () => {
+    const { mock, server } = fakeServer()
+    await stage()
+    await uploadGate()
+    let started = false
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: (input, init) => {
+          if (init?.method !== 'PUT') return mock.fetchFn(input, init)
+          started = true
+          return new Promise((_, reject) =>
+            init.signal?.addEventListener('abort', () => reject(init.signal!.reason)),
+          )
+        },
+      }),
+    )
+    const run = runUploads()
+    await vi.waitFor(() => expect(started).toBe(true))
+    await cancelUpload('r-1')
+    expect(await run).toBe('finished')
+    // not registered again, and the server heard of it
+    expect(server.registered).toHaveLength(1)
+    expect(mock.requests.filter((r) => r.method === 'DELETE')).toHaveLength(1)
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
+
+  it('keeps a file cancelled when the answer of its registration comes after', async () => {
+    let answer: () => void = () => undefined
+    const { mock } = fakeServer({
+      register: (request) =>
+        new Promise<Response>((resolve) => {
+          const body = JSON.parse(String(request.body)) as { items: { reservationId: string }[] }
+          answer = () =>
+            resolve(
+              json({
+                results: body.items.map((item) => ({
+                  reservationId: item.reservationId,
+                  state: 'registered',
+                  received: 0,
+                })),
+              }),
+            )
+        }),
+    })
+    await stage()
+    const registering = registerStaged()
+    await vi.waitFor(() => expect(mock.requests).toHaveLength(1))
+    // the server is busy: the cancel waits as a tombstone
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: (input, init) =>
+          init?.method === 'DELETE'
+            ? Promise.resolve(json({ message: 'busy' }, 503))
+            : mock.fetchFn(input, init),
+      }),
+    )
+    await cancelUpload('r-1')
+    answer()
+    await registering
+    expect(await uploadQueue().get('r-1')).toMatchObject({ state: 'cancelled', cancel: 'owner' })
+  })
+
+  describe('bytes that only one tab holds', () => {
+    let uninstall = () => undefined as void
+    afterEach(() => uninstall())
+
+    const putOtherTabs = async () => {
+      const now = Date.now()
+      await uploadQueue().put({
+        reservationId: 'r-2',
+        type: 'resource',
+        path: 'Kitchen/photo.jpg',
+        sha256: 'not-here',
+        size: 10,
+        mimeType: 'image/jpeg',
+        mode: 'create',
+        documents: [],
+        owner: currentOwner(),
+        state: 'registered',
+        memoryTab: 'other-tab',
+        received: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+    }
+
+    it('are left to their tab while it is open, and lost once it closed', async () => {
+      const { mock } = fakeServer()
+      const installed = installLocks()
+      uninstall = installed.uninstall
+      await putOtherTabs()
+      const release = installed.locks.hold('mkdocseditor-tab-other-tab')
+      expect(await runUploads()).toBe('finished')
+      expect(await uploadQueue().get('r-2')).toMatchObject({ state: 'registered' })
+      expect(mock.requests.filter((r) => r.method === 'PUT')).toEqual([])
+      release()
+      expect(await runUploads()).toBe('finished')
+      expect(await uploadQueue().get('r-2')).toMatchObject({ state: 'rejected', reason: 'lost' })
+    })
+
+    it('are sent by their tab while another tab runs the uploads', async () => {
+      const { server } = fakeServer()
+      await stage()
+      await uploadGate()
+      expect((await uploadQueue().get('r-1'))!.memoryTab).toBe(TAB_ID)
+      await putOtherTabs()
+      const installed = installLocks()
+      uninstall = installed.uninstall
+      installed.locks.hold('mkdocseditor-upload-runner')
+      expect(await runUploads()).toBe('busy')
+      expect(server.ranges).toEqual(['bytes 0-9/10'])
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+      // the other tab's file is not this tab's to send or to give up
+      expect(await uploadQueue().get('r-2')).toMatchObject({ state: 'registered' })
+    })
+  })
+
+  it('cancels the files of other accounts with their hash', async () => {
+    const now = Date.now()
+    const other = (reservationId: string, server = currentOwner().server): StagedUpload => ({
+      reservationId,
+      type: 'resource',
+      path: 'x.jpg',
+      sha256: `sha-${reservationId}`,
+      size: 1,
+      mimeType: 'image/jpeg',
+      mode: 'create',
+      documents: [],
+      owner: { server, account: 'anna' },
+      state: 'registered',
+      createdAt: now,
+      updatedAt: now,
+    })
+    let forbidden = true
+    const mock = createFetchMock({
+      'DELETE /reservations/r-2/': () => new Response(null, { status: 204 }),
+      'DELETE /reservations/r-3/': () =>
+        forbidden ? json({ message: 'readers may not' }, 403) : new Response(null, { status: 204 }),
+    })
+    setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+    for (const record of [other('r-2'), other('r-3'), other('r-4', 'http://elsewhere')])
+      await uploadQueue().put(record)
+    await discardUploads(await uploadQueue().all())
+    expect(mock.requests.map((r) => r.url).sort()).toEqual([
+      'http://b/reservations/r-2/?sha256=sha-r-2',
+      'http://b/reservations/r-3/?sha256=sha-r-3',
+    ])
+    // another server's file just leaves; a refused one waits for the next run
+    expect(await uploadQueue().get('r-4')).toBeUndefined()
+    expect(await uploadQueue().get('r-2')).toBeUndefined()
+    expect(await uploadQueue().get('r-3')).toMatchObject({
+      state: 'cancelled',
+      cancel: 'hash',
+      cancelHash: 'sha-r-3',
+      sha256: '',
+    })
+    forbidden = false
+    expect(await runUploads()).toBe('finished')
+    expect(await uploadQueue().all()).toEqual([])
+  })
+
+  it('registers a file under a new id when its old one belongs to another account', async () => {
+    const { mock } = fakeServer()
+    await stage()
+    await uploadQueue().patch('r-1', { state: 'rejected', reason: 'foreign-reservation' })
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue('r-2-0000-0000-0000-000000000000')
+    await retryUpload('r-1')
+    vi.restoreAllMocks()
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+    const copy = await uploadQueue().get('r-2-0000-0000-0000-000000000000')
+    expect(copy).toMatchObject({ state: 'staged', reason: undefined })
+    expect(await uploadQueue().blob(copy!.sha256)).toBeDefined()
+    // not this account's registration: nothing to cancel
+    expect(mock.requests.filter((r) => r.method === 'DELETE')).toEqual([])
+  })
+
+  it('registers changed bytes under a new id and cancels the old registration', async () => {
+    const { mock } = fakeServer()
+    await stage()
+    await uploadQueue().patch('r-1', { state: 'rejected', reason: 'changed' })
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue('r-2' as ReturnType<typeof crypto.randomUUID>)
+    await retryUpload('r-1')
+    vi.restoreAllMocks()
+    expect(mock.requests.filter((r) => r.method === 'DELETE').map((r) => r.url)).toEqual([
+      'http://b/reservations/r-1/',
+    ])
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+    const copy = await uploadQueue().get('r-2')
+    expect(await uploadQueue().blob(copy!.sha256)).toBeDefined()
+  })
+
+  it('drops files the server finished whose removal was cut short', async () => {
+    fakeServer()
+    await stage('r-1')
+    await stage('r-2', bytes(3))
+    await uploadQueue().patch('r-1', { state: 'done' })
+    await cleanUpUploads()
+    expect((await uploadQueue().all()).map((r) => r.reservationId)).toEqual(['r-2'])
+  })
+
+  it('counts a chunk as taken when the answer lacks Reservation-Received', async () => {
+    const size = CHUNK_BYTES + 100
+    const { server } = fakeServer({
+      put: (request, id) => {
+        if (!request.headers.get('Content-Range')!.startsWith('bytes 0-')) return undefined
+        server.received.set(id, CHUNK_BYTES)
+        return new Response(null, { status: 204 })
+      },
+    })
+    await stage('r-big', bytes(size))
+    expect(await runUploads()).toBe('finished')
+    expect(server.ranges).toEqual([
+      `bytes 0-${CHUNK_BYTES - 1}/${size}`,
+      `bytes ${CHUNK_BYTES}-${size - 1}/${size}`,
+    ])
+  })
+
+  it('stages a file again under a new id when the server says its id is another account’s', async () => {
+    let refused = false
+    const { server } = fakeServer({
+      put: (_, id) => {
+        if (id !== 'r-1' || refused) return undefined
+        refused = true
+        return json({ message: 'not yours', details: { reason: 'foreign-reservation' } }, 403)
+      },
+    })
+    await stage()
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue('r-2' as ReturnType<typeof crypto.randomUUID>)
+    expect(await runUploads()).toBe('finished')
+    vi.restoreAllMocks()
+    // registered again as r-2 and sent; nothing of r-1 is cancelled, it is not this account's
+    expect(server.registered.map((items) => items.map((i) => i.reservationId))).toEqual([
+      ['r-1'],
+      ['r-2'],
+    ])
+    expect(server.received.get('r-2')).toBe(10)
+    expect(await uploadQueue().all()).toEqual([])
+  })
+
+  it('stages a file again when its registration names another account', async () => {
+    let first = true
+    const { server } = fakeServer({
+      register: (request) => {
+        const body = JSON.parse(String(request.body)) as {
+          items: { reservationId: string; path: string }[]
+        }
+        server.registered.push(body.items)
+        const refuse = first
+        first = false
+        return json({
+          results: body.items.map((item) =>
+            refuse
+              ? {
+                  reservationId: item.reservationId,
+                  state: 'rejected',
+                  reason: 'foreign-reservation',
+                }
+              : {
+                  reservationId: item.reservationId,
+                  state: 'registered',
+                  path: item.path,
+                  received: 0,
+                },
+          ),
+        })
+      },
+    })
+    await stage()
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue('r-2' as ReturnType<typeof crypto.randomUUID>)
+    expect(await runUploads()).toBe('finished')
+    vi.restoreAllMocks()
+    expect(server.registered).toHaveLength(2)
+    expect(server.received.get('r-2')).toBe(10)
+    expect(await uploadQueue().all()).toEqual([])
+  })
+
+  it('keeps a file the server refuses as malformed, with the field it names', async () => {
+    fakeServer({
+      register: (request) => {
+        const body = JSON.parse(String(request.body)) as { items: { reservationId: string }[] }
+        return json({
+          results: body.items.map((item) => ({
+            reservationId: item.reservationId,
+            state: 'rejected',
+            reason: 'invalid',
+            field: 'mimeType',
+            message: 'mimeType has control characters',
+          })),
+        })
+      },
+    })
+    await stage()
+    expect(await runUploads()).toBe('finished')
+    expect(await uploadQueue().get('r-1')).toMatchObject({
+      state: 'rejected',
+      reason: 'invalid',
+      message: 'mimeType',
+    })
+  })
+
+  it('drops a cancel the server refuses as another account’s upload', async () => {
+    const { mock } = fakeServer()
+    await stage()
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: (input, init) =>
+          init?.method === 'DELETE'
+            ? Promise.resolve(
+                json({ message: 'not yours', details: { reason: 'foreign-reservation' } }, 403),
+              )
+            : mock.fetchFn(input, init),
+      }),
+    )
+    await cancelUpload('r-1')
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
+})

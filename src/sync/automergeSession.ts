@@ -13,7 +13,14 @@ import { createPresence } from './presence'
 import { fromBase64, toBase64 } from './protocol'
 import type { ServerMessage } from './protocol'
 import { rebaseChanges } from './rebase'
-import { CLOSE_DELETED, CLOSE_PROTOCOL_ERROR, CLOSE_REFUSED, CLOSE_RENAMED } from './socket'
+import {
+  CLOSE_DELETED,
+  CLOSE_PROTOCOL_ERROR,
+  CLOSE_RATE_LIMITED,
+  CLOSE_REFUSED,
+  CLOSE_RENAMED,
+  CLOSE_TOO_LARGE,
+} from './socket'
 import type { SocketLike } from './socket'
 import { diffText } from './session'
 import type { DocumentSession, SessionMe, SessionStatus, TextChange, WrittenRange } from './session'
@@ -55,6 +62,10 @@ export interface AutomergeSessionOptions {
   clientName?: string
   /** The features of the server, for `presence-indexes`; none without. */
   features?: Promise<readonly string[]>
+  /** Waited for before every connect, after a rename: the uploads' gate. */
+  beforeConnect?: () => Promise<void>
+  /** The session's actor in the page changed (a new epoch): files linked from it register again. */
+  onActorChanged?: (documentId: string, actorId: string, epoch: string) => void
 }
 
 const DEFAULT_TIMING = {
@@ -76,12 +87,18 @@ const DEFAULT_TIMING = {
   persistMs: 300,
   authorshipRefetchMs: 3_000,
   backoffMs: [500, 1_000, 2_000, 5_000, 10_000, 15_000],
+  /** The least wait after the server closed with `1013` (`rate-limited`). */
+  rateLimitedMs: 10_000,
 }
 
 const SYNC_FAILURES_FORGOTTEN_MS = 60_000
 
 const DELETED_MESSAGE =
   'This page was deleted. Your text is still here – copy it if you want to keep it.'
+
+const TOO_LARGE_MESSAGE =
+  'The server does not take the changes of this page: they are too large. They stay in this ' +
+  'browser – copy the text if you want to keep it.'
 
 /** 16 random bytes as lower-case hex, the format of Automerge actor ids. */
 const randomActorId = randomHexId
@@ -148,7 +165,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     api: options.api,
     documentId: () => documentId,
     hasDocument: () => doc !== null,
-    beforeConnect: () => renaming,
+    beforeConnect: async () => {
+      await renaming
+      await options.beforeConnect?.()
+    },
     hello: (ticket) => {
       const hello: Record<string, unknown> = {
         type: 'hello',
@@ -318,6 +338,14 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       case CLOSE_PROTOCOL_ERROR:
         fail('Connection error (protocol). Please reload the page.')
         return
+      case CLOSE_RATE_LIMITED:
+        // the server takes the changes again later: no attempt before then, not even on a key
+        connection.scheduleReconnect(timing.rateLimitedMs)
+        return
+      case CLOSE_TOO_LARGE:
+        // no reconnect: it would send the same changes again; they stay in the stored copy
+        fail(TOO_LARGE_MESSAGE)
+        return
       case CLOSE_RENAMED:
         // reconnect with the new id
         connection.reconnectNow()
@@ -479,10 +507,13 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           })
         }
       }
+      const previousActor = doc ? actorId : null
       actorId = A.getActorId(next)
       serverHeads = A.getHeads(loaded)
       doc = next
       epoch = serverEpoch
+      if (previousActor !== null && previousActor !== actorId)
+        options.onActorChanged?.(documentId, actorId, serverEpoch)
       authors.reset()
       // a new lineage: announced changes and their hashes mean nothing here
       agentChanges.clear()
@@ -604,6 +635,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     ready,
     getText: text,
     sharedRevision: () => (serverHeads.length > 0 ? [...serverHeads].sort().join('.') : null),
+    linkSource: () => (epoch ? { documentId, actorId, epoch } : null),
     applyLocalChanges(changes) {
       if (!doc || changes.length === 0) return
       if (readOnly || status.value.connection === 'closed') return
