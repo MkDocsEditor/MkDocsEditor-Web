@@ -45,10 +45,29 @@ function locate(text: string, before: string, removed: string, after: string): n
 }
 
 /**
+ * Where text that sat between `before` and `after` goes in `text` when `locate` did not find what
+ * it replaced: right after the nearest `before` context, else right before the nearest `after`
+ * context. The old position counts in another text, so it is only the last resort (clamped).
+ * `following` says whether what is in `text` there now (the other version) follows the position.
+ */
+function anchor(text: string, before: string, after: string): { at: number; following: boolean } {
+  if (!before) return { at: 0, following: true }
+  if (!after) return { at: text.length, following: false }
+  const prefix = before.slice(-CONTEXT)
+  const atPrefix = nearestIndex(text, prefix, before.length - prefix.length)
+  if (atPrefix >= 0) return { at: atPrefix + prefix.length, following: true }
+  const suffix = after.slice(0, CONTEXT)
+  const atSuffix = nearestIndex(text, suffix, before.length)
+  if (atSuffix >= 0) return { at: atSuffix, following: false }
+  return { at: Math.min(before.length, text.length), following: true }
+}
+
+/**
  * Re-applies `unsynced` (changes made on top of `base`) to `target`, a text that may differ from
- * `base`. Each change is placed by its surrounding text when possible, otherwise at the same
- * position (clamped). Text is never dropped: neither the inserted text nor text that only exists
- * in `target`.
+ * `base`. Each change is placed by its surrounding text when possible, otherwise next to what is
+ * left of that text, or at the same position (clamped). Text is never dropped: neither the inserted text nor text that only exists
+ * in `target`. A change whose removed text was changed in `target` therefore only inserts: both
+ * versions stay, apart by a line break.
  */
 export function rebaseChanges(
   base: string,
@@ -59,13 +78,24 @@ export function rebaseChanges(
   let text = target
   let baseText = base
   for (const change of unsynced) {
+    const before = baseText.slice(0, change.from)
     const removed = baseText.slice(change.from, change.to)
-    const found = locate(text, baseText.slice(0, change.from), removed, baseText.slice(change.to))
-    // Not found: the removed text is gone or changed there, so only insert, at the old position.
-    const from = found >= 0 ? found : Math.min(change.from, text.length)
-    const to = found >= 0 ? found + removed.length : from
-    result.push({ from, to, insert: change.insert })
-    text = applyChanges(text, [{ from, to, insert: change.insert }])
+    const after = baseText.slice(change.to)
+    const found = locate(text, before, removed, after)
+    let next: TextChange
+    if (found >= 0) {
+      next = { from: found, to: found + removed.length, insert: change.insert }
+    } else {
+      // Not found: the removed text is gone or changed there, so only insert, next to its
+      // context. A replacement then stands next to the other version: a line break keeps the two
+      // apart instead of gluing them into one word.
+      const { at, following } = anchor(text, before, after)
+      let insert = change.insert
+      if (removed && insert) insert = following ? `${insert}\n` : `\n${insert}`
+      next = { from: at, to: at, insert }
+    }
+    result.push(next)
+    text = applyChanges(text, [next])
     baseText = applyChanges(baseText, [change])
   }
   return result

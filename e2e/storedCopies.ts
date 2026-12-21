@@ -54,11 +54,16 @@ export function makeStoredCopyOwnerless(page: Page, documentId: string): Promise
 /**
  * The text of the stored copy of a document, or null without one. Read from the copy itself:
  * when it was written says nothing about which edits it holds, a copy can be written while
- * typing (the switch to offline writes one, for example).
+ * typing (the switch to offline writes one, for example). `aside` reads the copy set aside
+ * (`refused:`) instead of the one in use.
  */
-export async function storedCopyText(page: Page, documentId: string): Promise<string | null> {
+export async function storedCopyText(
+  page: Page,
+  documentId: string,
+  aside = false,
+): Promise<string | null> {
   const bytes = await page.evaluate(
-    (id) =>
+    ([id, wantAside]) =>
       new Promise<number[] | null>((resolve, reject) => {
         const open = indexedDB.open('mkdocseditor')
         open.onerror = () => reject(open.error as Error)
@@ -69,12 +74,54 @@ export async function storedCopyText(page: Page, documentId: string): Promise<st
           all.onsuccess = () => {
             open.result.close()
             const copies = all.result as { documentId: string; bytes: Uint8Array }[]
-            const copy = copies.find((c) => c.documentId.endsWith(id))
+            const copy = copies.find(
+              (c) => c.documentId.endsWith(id) && c.documentId.includes('refused:') === wantAside,
+            )
             resolve(copy ? [...copy.bytes] : null)
           }
         }
       }),
-    documentId,
+    [documentId, aside] as const,
   )
   return bytes ? A.load<{ content: string }>(new Uint8Array(bytes)).content : null
+}
+
+/** Replaces the server heads of the stored copy of a document (not of a copy set aside). */
+export function setStoredServerHeads(
+  page: Page,
+  documentId: string,
+  heads: string[],
+): Promise<void> {
+  return page.evaluate(
+    ([id, serverHeads]) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('mkdocseditor')
+        open.onerror = () => reject(open.error as Error)
+        open.onsuccess = () => {
+          const transaction = open.result.transaction('documents', 'readwrite')
+          const store = transaction.objectStore('documents')
+          const all = store.getAll()
+          all.onsuccess = () => {
+            const copies = all.result as { documentId: string }[]
+            const copy = copies.find(
+              (c) => c.documentId.endsWith(id) && !c.documentId.includes('refused:'),
+            )
+            if (!copy) {
+              transaction.abort()
+              open.result.close()
+              reject(new Error(`no stored copy of ${id}`))
+              return
+            }
+            store.put({ ...copy, serverHeads })
+          }
+          all.onerror = () => reject(all.error as Error)
+          transaction.onerror = () => reject(transaction.error as Error)
+          transaction.oncomplete = () => {
+            open.result.close()
+            resolve()
+          }
+        }
+      }),
+    [documentId, heads] as const,
+  )
 }
