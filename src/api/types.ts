@@ -147,20 +147,26 @@ export interface ReservationDocument {
   destination?: string
 }
 
-/** A file to register at `POST /reservations/`. */
+/**
+ * An item to register at `POST /reservations/`: a file (`resource`, with `sha256`, `size`,
+ * `mimeType`, `mode`), a page created offline (`document`, with `documentState`) or a folder
+ * created offline (`section`, the path only).
+ */
 export interface ReservationItem {
   reservationId: string
-  type: 'resource'
+  type: 'resource' | 'document' | 'section'
   path: string
-  sha256: string
-  size: number
+  sha256?: string
+  size?: number
   mimeType?: string
   /**
    * `replace`: a new version of the file the client knew at `path`, with `base`, the version it
    * replaced, and no `documents` (`docs/offline-resources.md` section 14).
    */
-  mode: 'create' | 'replace'
+  mode?: 'create' | 'replace'
   base?: { sha256: string }
+  /** Pages: base64 of the Automerge `save()` of the page. */
+  documentState?: string
   documents?: ReservationDocument[]
 }
 
@@ -194,6 +200,10 @@ export interface ReservationResult {
   keptBoth?: KeptBothVersion
   /** A replace whose file had been deleted: the new version brings it back. */
   recreated?: boolean
+  /** Pages, `done`: the epoch of the adopted page. */
+  epoch?: string
+  /** Pages, `done`: the heads the server adopted, those of the bytes of the first registration. */
+  heads?: string[]
   reason?: string
   message?: string
   /** `rejected` with `invalid`: the malformed field (`size`, `documents[0].actorId`, ...). */

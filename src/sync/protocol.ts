@@ -114,6 +114,8 @@ export type ServerMessage =
   | {
       type: 'initial-content'
       epoch?: string
+      /** The uuid of the document state (servers with offline pages). */
+      uuid?: string
       documentState?: string
       readOnly?: boolean
       you?: SessionUser & { username: string; instanceId?: string; accountId?: string }

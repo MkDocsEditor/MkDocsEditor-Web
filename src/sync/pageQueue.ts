@@ -1,0 +1,214 @@
+import { idbDatabase } from './idb'
+import type { UploadOwner } from './uploadQueue'
+
+/**
+ * Pages and folders this browser created that the server does not have yet
+ * (`docs/offline-resources.md` of the backend, sections 7 and 20): one record each, keyed by its
+ * reservation id. The text of a page is its stored copy (`offlineStore`) under `localId`. The
+ * record stays for a while after the server created the item, as the map from `localId` to the
+ * final id (routes, other tabs, a stored answer to apply).
+ *
+ * A database of its own, `mkdocseditor-pages`, next to the files of `mkdocseditor-uploads`, so that
+ * neither needs an upgrade of the other.
+ */
+export interface StagedPage {
+  /** UUID v4 made here; for a page also the uuid of its Automerge state on the server. */
+  reservationId: string
+  type: 'document' | 'section'
+  /**
+   * `local:<reservationId>` of the first registration: the id of the item here. It stays when
+   * the page is created again under a new reservation id (`page-deleted`).
+   */
+  localId: string
+  /** The intended path, relative to the docs folder (`garten/beete.md`, `garten/neu`). */
+  path: string
+  owner: UploadOwner
+  /** `staged` until the server answers `done`; `rejected` with `reason`. */
+  state: 'staged' | 'done' | 'rejected'
+  reason?: string
+  message?: string
+  /** A registration was sent: its answer may have been lost, so the server may have the item. */
+  sent?: boolean
+  /** From the server's answer. */
+  finalPath?: string
+  finalId?: string
+  /** Pages: the epoch of the adopted page and the heads it adopted. */
+  epoch?: string
+  heads?: string[]
+  renamed?: boolean
+  /** Pages: the stored copy took the answer and lives under `finalId` now. */
+  applied?: boolean
+  /** The user closed the notice of its rejection. */
+  dismissed?: boolean
+  /** Being discarded: the session of the page stops writing its copy. */
+  discarded?: boolean
+  doneAt?: number
+  createdAt: number
+  updatedAt: number
+}
+
+/** The id of a page or folder of this browser that the server does not have yet. */
+export function isLocalId(id: string): boolean {
+  return id.startsWith(LOCAL_PREFIX)
+}
+
+export const LOCAL_PREFIX = 'local:'
+
+export function localIdOf(reservationId: string): string {
+  return `${LOCAL_PREFIX}${reservationId}`
+}
+
+/** A change of a record: fields to set, or a function of the current record (null: none). */
+export type PageChange =
+  Partial<StagedPage> | ((record: StagedPage) => Partial<StagedPage> | null)
+
+export interface PageQueue {
+  all(): Promise<StagedPage[]>
+  get(reservationId: string): Promise<StagedPage | undefined>
+  put(record: StagedPage): Promise<void>
+  /** Changes a record in one transaction; undefined when it is gone. */
+  patch(reservationId: string, change: PageChange): Promise<StagedPage | undefined>
+  remove(reservationId: string): Promise<StagedPage | undefined>
+  /** Puts `record` in place of the record `oldId`, in one transaction (a new reservation id). */
+  replace(oldId: string, record: StagedPage): Promise<void>
+  /** Called when the queue changed, `remote` when another tab changed it. */
+  onChange(listener: (remote: boolean) => void): () => void
+}
+
+function applyChange(record: StagedPage, change: PageChange): StagedPage | null {
+  const fields = typeof change === 'function' ? change(record) : change
+  return fields ? { ...record, ...fields, updatedAt: Date.now() } : null
+}
+
+/** The queue in memory, for browsers without IndexedDB (private mode) and for tests. */
+export function memoryPageQueue(): PageQueue {
+  const records = new Map<string, StagedPage>()
+  const listeners = new Set<(remote: boolean) => void>()
+  const changed = () => listeners.forEach((listener) => listener(false))
+  return {
+    all: async () => [...records.values()].map((r) => structuredClone(r)),
+    get: async (id) => {
+      const record = records.get(id)
+      return record && structuredClone(record)
+    },
+    put: async (record) => {
+      records.set(record.reservationId, structuredClone(record))
+      changed()
+    },
+    patch: async (id, change) => {
+      const record = records.get(id)
+      if (!record) return undefined
+      const next = applyChange(record, change)
+      if (!next) return structuredClone(record)
+      records.set(id, structuredClone(next))
+      changed()
+      return structuredClone(next)
+    },
+    remove: async (id) => {
+      const record = records.get(id)
+      if (!record) return undefined
+      records.delete(id)
+      changed()
+      return record
+    },
+    replace: async (oldId, record) => {
+      records.delete(oldId)
+      records.set(record.reservationId, structuredClone(record))
+      changed()
+    },
+    onChange: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
+const DB_NAME = 'mkdocseditor-pages'
+const STORE = 'queue'
+const CHANNEL = 'mkdocseditor-pages'
+
+/** The queue in IndexedDB. */
+export function indexedDbPageQueue(): PageQueue {
+  const { transact, transactAll } = idbDatabase(DB_NAME, 1, (database) => {
+    database.createObjectStore(STORE, { keyPath: 'reservationId' })
+  })
+  const listeners = new Set<(remote: boolean) => void>()
+  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(CHANNEL)
+  if (channel) channel.onmessage = () => listeners.forEach((listener) => listener(true))
+  const told = () => {
+    listeners.forEach((listener) => listener(false))
+    channel?.postMessage('changed')
+  }
+  return {
+    all: () => transact(STORE, 'readonly', (store) => store.getAll() as IDBRequest<StagedPage[]>),
+    get: (id) =>
+      transact(STORE, 'readonly', (store) => store.get(id) as IDBRequest<StagedPage | undefined>),
+    async put(record) {
+      await transact(STORE, 'readwrite', (store) => store.put(record))
+      told()
+    },
+    async patch(id, change) {
+      let changed = false
+      const next = await transactAll<StagedPage | undefined>(
+        [STORE],
+        'readwrite',
+        (transaction, finish) => {
+          const store = transaction.objectStore(STORE)
+          const read = store.get(id) as IDBRequest<StagedPage | undefined>
+          read.onsuccess = () => {
+            const record = read.result
+            if (!record) return finish(undefined)
+            const updated = applyChange(record, change)
+            if (!updated) return finish(record)
+            changed = true
+            store.put(updated).onsuccess = () => finish(updated)
+          }
+        },
+      )
+      if (changed) told()
+      return next
+    },
+    async remove(id) {
+      const removed = await transactAll<StagedPage | undefined>(
+        [STORE],
+        'readwrite',
+        (transaction, finish) => {
+          const store = transaction.objectStore(STORE)
+          const read = store.get(id) as IDBRequest<StagedPage | undefined>
+          read.onsuccess = () => {
+            finish(read.result)
+            if (read.result) store.delete(id)
+          }
+        },
+      )
+      if (removed) told()
+      return removed
+    },
+    async replace(oldId, record) {
+      await transactAll<void>([STORE], 'readwrite', (transaction, finish) => {
+        const store = transaction.objectStore(STORE)
+        store.delete(oldId)
+        store.put(record)
+        finish()
+      })
+      told()
+    },
+    onChange(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
+let queue: PageQueue | null = null
+
+/** The queue of this browser; in memory where IndexedDB is missing. */
+export function pageQueue(): PageQueue {
+  queue ??= typeof indexedDB === 'undefined' ? memoryPageQueue() : indexedDbPageQueue()
+  return queue
+}
+
+/** For tests: another queue, or a fresh one in memory. */
+export function setPageQueue(next: PageQueue | null): void {
+  queue = next
+}

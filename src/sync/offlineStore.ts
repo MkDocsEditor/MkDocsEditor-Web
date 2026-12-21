@@ -21,6 +21,17 @@ export interface StoredCopy {
   serverHeads: string[]
   /** Last known answer of the server; the editor stays read-only until it says otherwise. */
   readOnly?: boolean
+  /**
+   * The uuid of the document state on the server (`initial-content`), for the pages a file is
+   * linked from; the reservation id of a page created here.
+   */
+  uuid?: string
+  /**
+   * The server heads are not in this copy (a page created here whose document lacks the heads
+   * the server adopted, which should not happen): the next connection takes the server's text as
+   * the base of its rebase, so the local text survives as it is.
+   */
+  serverHeadsUnusable?: boolean
   /** For display and debugging. */
   savedAt: number
 }
