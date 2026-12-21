@@ -94,3 +94,50 @@ export function blankFrontMatter(source: string, lines: number): string {
   const parts = source.split('\n')
   return '\n'.repeat(lines) + parts.slice(lines).join('\n')
 }
+
+/**
+ * The name with a capital first letter when it is all lower case: the simple uppercase mapping of
+ * the first code point, kept when that is more than one code point (`ß` stays `ß`), as Go's
+ * `unicode.ToUpper` does (`docs/page-meta.md` of the backend, "New pages").
+ */
+export function capitalizeLowerCase(name: string): string {
+  if (!name || name.toLowerCase() !== name) return name
+  const first = String.fromCodePoint(name.codePointAt(0)!)
+  const upper = first.toUpperCase()
+  return ([...upper].length === 1 ? upper : first) + name.slice(first.length)
+}
+
+/**
+ * The name MkDocs makes from the file: `-` and `_` become spaces, and a name in lower case gets
+ * a capital first letter. `index.md` and `README.md` take the name of their folder, and the index
+ * of the docs folder is "Home".
+ */
+export function titleFromPath(path: string): string {
+  const parts = path.split('/')
+  let name = parts.pop()!.replace(/\.md$/i, '')
+  if (/^(index|readme)$/i.test(name)) {
+    const folder = parts.pop()
+    if (!folder) return 'Home'
+    name = folder
+  }
+  return capitalizeLowerCase(name.replace(/[-_]/g, ' '))
+}
+
+const PLAIN_TITLE = /^\p{L}[\p{L}\p{N} _.,()'!?&+/-]*$/u
+const YAML_WORDS = new Set(['y', 'yes', 'n', 'no', 'true', 'false', 'on', 'off', 'null'])
+
+/**
+ * The text of a new page at `path` (relative to the docs folder): front matter with its title and
+ * an empty line. The same text as the backend's and the Android app's, pinned by the shared
+ * fixture `page-template.json` (`docs/page-meta.md` of the backend, "New pages"): the title is the
+ * file name as typed (an index page takes the name of its folder), written plain when YAML reads
+ * it as text, else in single quotes.
+ */
+export function newPageText(path: string): string {
+  const name = path.split('/').pop()!.replace(/\.md$/i, '')
+  const title = /^(index|readme)$/i.test(name) ? titleFromPath(path) : name
+  const plain =
+    PLAIN_TITLE.test(title) && !title.endsWith(' ') && !YAML_WORDS.has(title.toLowerCase())
+  const written = plain ? title : `'${title.replace(/'/g, "''")}'`
+  return `---\ntitle: ${written}\n---\n\n`
+}

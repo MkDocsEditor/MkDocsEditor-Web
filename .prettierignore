@@ -10,3 +10,5 @@ public
 dist-e2e
 # the print fixture keeps the exact MkDocs syntax it tests
 src/test/data/print
+# copied unchanged from the backend (internal/wiki/testdata), shared with the Android app
+src/test/data/page-template.json

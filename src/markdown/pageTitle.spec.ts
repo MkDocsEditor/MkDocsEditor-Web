@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { firstHeading, pageTitle, titleFromPath } from './pageTitle'
+import { titleFromPath } from './frontMatter'
+import { firstHeading, pageTitle } from './pageTitle'
 
 describe('page title', () => {
   it('takes the front matter title, then the first heading, then the file name', () => {
