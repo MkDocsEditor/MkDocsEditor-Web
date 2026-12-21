@@ -16,6 +16,7 @@ import { rebaseChanges } from './rebase'
 import {
   CLOSE_DELETED,
   CLOSE_PROTOCOL_ERROR,
+  CLOSE_RATE_LIMITED,
   CLOSE_REFUSED,
   CLOSE_RENAMED,
   CLOSE_TOO_LARGE,
@@ -86,6 +87,8 @@ const DEFAULT_TIMING = {
   persistMs: 300,
   authorshipRefetchMs: 3_000,
   backoffMs: [500, 1_000, 2_000, 5_000, 10_000, 15_000],
+  /** The least wait after the server closed with `1013` (`rate-limited`). */
+  rateLimitedMs: 10_000,
 }
 
 const SYNC_FAILURES_FORGOTTEN_MS = 60_000
@@ -334,6 +337,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         return
       case CLOSE_PROTOCOL_ERROR:
         fail('Connection error (protocol). Please reload the page.')
+        return
+      case CLOSE_RATE_LIMITED:
+        // the server takes the changes again later: no attempt before then, not even on a key
+        connection.scheduleReconnect(timing.rateLimitedMs)
         return
       case CLOSE_TOO_LARGE:
         // no reconnect: it would send the same changes again; they stay in the stored copy

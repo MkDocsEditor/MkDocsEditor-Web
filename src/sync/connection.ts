@@ -66,6 +66,8 @@ export function createConnection(options: ConnectionOptions) {
   let heartbeat: ReturnType<typeof setInterval> | null = null
   let stopWatchingPage: (() => void) | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  /** No attempt before this time (the server asked to wait, `1013`), not even on a keystroke. */
+  let notBefore = 0
 
   function send(message: Record<string, unknown>): void {
     if (socket?.readyState !== SOCKET_OPEN) return
@@ -154,10 +156,18 @@ export function createConnection(options: ConnectionOptions) {
     reconnectTimer = null
   }
 
-  function scheduleReconnect(): void {
-    if (stopped || reconnectTimer) return
+  /** Reconnects after the backoff; after at least `minDelayMs` when the server asked to wait. */
+  function scheduleReconnect(minDelayMs = 0): void {
+    if (stopped) return
+    const now = Date.now()
+    if (minDelayMs > 0) {
+      notBefore = Math.max(notBefore, now + minDelayMs)
+      clearReconnectTimer()
+    }
+    if (reconnectTimer) return
     options.onState(options.hasDocument() ? 'offline' : 'connecting')
-    const delay = timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!
+    const backoff = timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!
+    const delay = Math.max(backoff, notBefore - now)
     attempt++
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
@@ -200,7 +210,7 @@ export function createConnection(options: ConnectionOptions) {
       abandonConnection()
     }
     if (userWaits) attempt = 0
-    if (now - lastAttemptAt < timing.retryNowMs) {
+    if (now < notBefore || now - lastAttemptAt < timing.retryNowMs) {
       if (connectingSince === null) scheduleReconnect()
       return
     }
@@ -249,6 +259,7 @@ export function createConnection(options: ConnectionOptions) {
     /** Starts over right away, with a fresh backoff. */
     reconnectNow(): void {
       attempt = 0
+      notBefore = 0
       void connect()
     },
     /** The next reconnect waits as if this many attempts had failed. */
