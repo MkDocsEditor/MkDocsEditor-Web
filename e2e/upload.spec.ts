@@ -6,6 +6,7 @@ import {
   documentContent,
   editorText,
   login,
+  menuAction,
   openEditor,
   testName,
 } from './helpers'
@@ -72,7 +73,9 @@ test('uploads files into a folder and pasted images into a page', async ({ page 
   await expect.poll(async () => (await folder(name))?.resources.map((r) => r.name)).toContain(file)
 
   await page.getByRole('button', { name: 'Preview', exact: true }).click()
-  const image = page.getByTestId('markdown-preview').locator('img').first()
+  const image = page
+    .getByTestId('markdown-preview')
+    .locator(`img[alt="${file.replace(/\.png$/, '')}"]`)
   await expect(image).toBeVisible()
   await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1)
 })
@@ -174,4 +177,42 @@ test('a pasted wide image gets the width last chosen, a small one its own', asyn
       return width > 300 && width <= 640
     })
     .toBe(true)
+})
+
+test('a file cancelled offline never reaches the server, which hears of it once back online', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Abbruch', testInfo)
+  const root = (await (await backendRequest('GET', '/section/')).json()) as Section
+  const section = (await (
+    await backendRequest('POST', '/section/', { parent: root.id, name })
+  ).json()) as Section
+
+  await login(page)
+  await page.goto(`/section/${section.id}`)
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+  await page.context().setOffline(true)
+  await page
+    .getByTestId('file-input')
+    .setInputFiles([{ name: 'Kiste.png', mimeType: 'image/png', buffer: PNG }])
+  const main = page.locator('main')
+  const entry = main.getByText(/^Kiste-[0-9a-f]{4}\.png$/)
+  await expect(entry).toBeVisible()
+  const file = (await entry.textContent())!.trim()
+
+  const confirm = page.getByTestId('confirm-button').filter({ hasText: 'Cancel upload' })
+  await menuAction(page, file, 'Cancel upload…', confirm)
+  await confirm.click()
+  await expect(main.getByText(file, { exact: true })).toHaveCount(0)
+
+  // the server may have heard of it before: it is told to drop it once back online
+  const deleted = page.waitForRequest(
+    (request) => request.method() === 'DELETE' && /\/reservations\/[^/]+\/$/.test(request.url()),
+  )
+  await page.context().setOffline(false)
+  await deleted
+  await page.reload()
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+  await expect(main.getByText(file, { exact: true })).toHaveCount(0)
+  expect((await folder(name))?.resources).toEqual([])
 })

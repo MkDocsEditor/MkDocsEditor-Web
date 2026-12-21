@@ -8,8 +8,8 @@ import type { ReservationDocument, ReservationResult, ResourceModel } from '@/ap
 import { getConfig } from '@/config'
 
 import { accountKey } from './account'
-import { sameOwner, uploadQueue } from './uploadQueue'
-import type { StagedUpload, UploadOwner } from './uploadQueue'
+import { TAB_ID, sameOwner, tabAlive, uploadQueue } from './uploadQueue'
+import type { RecordChange, StagedUpload, UploadOwner } from './uploadQueue'
 
 /** Items per `POST /reservations/`. */
 const REGISTER_BATCH = 100
@@ -64,8 +64,11 @@ export function deviceLabel(
 
 /** Events of the uploads, for the stores: a file is done, or the queue changed. */
 export interface UploadListeners {
-  /** The server has the file: `resource` when it is in the tree. */
-  done(record: StagedUpload, resource: ResourceModel | null): void
+  /**
+   * The server has the file: `resource` when it is in the tree, `blob` its bytes from here (gone
+   * from the queue right after).
+   */
+  done(record: StagedUpload, resource: ResourceModel | null, blob: Blob | undefined): void
 }
 
 const listeners = new Set<UploadListeners>()
@@ -83,15 +86,22 @@ export interface StageOptions {
   path: string
   mimeType: string
   documents?: ReservationDocument[]
+  /**
+   * Whether the bytes may stay in memory when the browser refuses to store them. Offline that
+   * is no choice: the file could be lost before it is ever sent, so it is refused instead.
+   */
+  allowMemory?: boolean
 }
 
 /**
  * Stages a file: its bytes and its record go into the queue. Resolves with the record and whether
  * the browser stored the bytes (`memory`: lost if the tab closes before the upload is done).
+ * Rejects for an empty file, which the server refuses.
  */
 export async function stageFile(
   options: StageOptions,
 ): Promise<{ record: StagedUpload; kept: 'stored' | 'memory' }> {
+  if (options.blob.size === 0) throw new RangeError('An empty file cannot be uploaded.')
   const queue = uploadQueue()
   if (!persistAsked) {
     persistAsked = true
@@ -101,7 +111,6 @@ export async function stageFile(
     })
   }
   const sha256 = await sha256Hex(options.blob)
-  const kept = await queue.putBlob(sha256, options.blob)
   const now = Date.now()
   const record: StagedUpload = {
     reservationId: options.reservationId,
@@ -117,34 +126,45 @@ export async function stageFile(
     createdAt: now,
     updatedAt: now,
   }
-  await queue.put(record)
+  const kept = await queue.stage(record, options.blob, options.allowMemory ?? true)
   // new staging: the gate asks the server again
   gateBypass.clear()
-  return { record, kept }
+  return { record: (await queue.get(record.reservationId)) ?? record, kept }
 }
 
-/** The records of the current account on this server that are not done. */
+/** The records of the current account on this server that are under way. */
 export async function ownUploads(): Promise<StagedUpload[]> {
   const owner = currentOwner()
-  return (await uploadQueue().all()).filter((r) => sameOwner(r.owner, owner) && r.state !== 'done')
+  return (await uploadQueue().all()).filter(
+    (r) => sameOwner(r.owner, owner) && r.state !== 'done' && r.state !== 'cancelled',
+  )
 }
 
-async function update(record: StagedUpload, change: Partial<StagedUpload>): Promise<StagedUpload> {
-  const next = { ...record, ...change, updatedAt: Date.now() }
-  await uploadQueue().put(next)
-  return next
+/** Changes a record in one transaction; undefined when it is gone (cancelled meanwhile). */
+function update(reservationId: string, change: RecordChange): Promise<StagedUpload | undefined> {
+  return uploadQueue().patch(reservationId, change)
+}
+
+/** Drops records the server finished whose removal was cut short (the tab closed). */
+export async function cleanUpUploads(): Promise<void> {
+  const queue = uploadQueue()
+  for (const record of await queue.all())
+    if (record.state === 'done') await queue.remove(record.reservationId)
 }
 
 /** The server has the file: the record and its bytes go, after the stores took them. */
 async function finish(record: StagedUpload, resource: ResourceModel | null): Promise<void> {
-  const done = await update(record, {
-    state: 'done',
-    ...(resource ? { finalId: resource.id, finalPath: resource.path ?? record.finalPath } : {}),
-  })
-  for (const listener of listeners) listener.done(done, resource)
-  const queue = uploadQueue()
-  await queue.delete(record.reservationId)
-  await queue.dropBlobIfUnused(record.sha256)
+  const final = resource
+    ? { finalId: resource.id, finalPath: resource.path ?? record.finalPath }
+    : {}
+  const done = (await update(record.reservationId, { state: 'done', ...final })) ?? {
+    ...record,
+    ...final,
+    state: 'done' as const,
+  }
+  const blob = await stagedBlob(record)
+  for (const listener of listeners) listener.done(done, resource, blob)
+  await uploadQueue().remove(record.reservationId)
 }
 
 async function apply(record: StagedUpload, result: ReservationResult): Promise<void> {
@@ -152,23 +172,35 @@ async function apply(record: StagedUpload, result: ReservationResult): Promise<v
     ...(result.path ? { finalPath: result.path } : {}),
     ...(result.id ? { finalId: result.id } : {}),
   }
+  // an answer for a file cancelled meanwhile changes nothing (`update` finds no record)
   if (result.state === 'done') {
-    await finish({ ...record, ...final }, result.resource ?? null)
+    const current = await update(record.reservationId, (r) =>
+      r.state === 'cancelled' ? null : final,
+    )
+    if (current && current.state !== 'cancelled') await finish(current, result.resource ?? null)
   } else if (result.state === 'registered') {
-    await update(record, {
-      ...final,
-      state: 'registered',
-      received: result.received ?? 0,
-      reason: undefined,
-      message: undefined,
-    })
+    await update(record.reservationId, (r) =>
+      r.state === 'staged'
+        ? {
+            ...final,
+            state: 'registered',
+            received: result.received ?? 0,
+            reason: undefined,
+            message: undefined,
+          }
+        : null,
+    )
   } else {
-    await update(record, {
-      ...final,
-      state: 'rejected',
-      reason: result.reason ?? 'rejected',
-      message: result.message,
-    })
+    await update(record.reservationId, (r) =>
+      r.state === 'cancelled'
+        ? null
+        : {
+            ...final,
+            state: 'rejected',
+            reason: result.reason ?? 'rejected',
+            message: result.message,
+          },
+    )
   }
 }
 
@@ -177,7 +209,7 @@ const registering = new Map<string, Promise<void>>()
 
 /**
  * Registers every staged file of the current owner (`POST /reservations/`, at most 100 per call)
- * and stores the answers. Rejects when the server could not be asked.
+ * and stores the answers. Rejects when the server could not be asked, or refused the whole call.
  */
 export function registerStaged(): Promise<void> {
   const owner = currentOwner()
@@ -185,7 +217,14 @@ export function registerStaged(): Promise<void> {
   let running = registering.get(key)
   if (!running) {
     running = (async () => {
-      const staged = (await ownUploads()).filter((r) => r.state === 'staged')
+      const staged: StagedUpload[] = []
+      for (const record of await ownUploads()) {
+        if (record.state !== 'staged') continue
+        // the server refuses the whole call for an empty file (records of older versions)
+        if (record.size <= 0)
+          await update(record.reservationId, { state: 'rejected', reason: 'empty' })
+        else staged.push(record)
+      }
       for (let i = 0; i < staged.length; i += REGISTER_BATCH) {
         const batch = staged.slice(i, i + REGISTER_BATCH)
         const results = await useApi().registerReservations(
@@ -270,11 +309,14 @@ export async function pageActorChanged(
 ): Promise<void> {
   for (const record of await ownUploads()) {
     if (!record.documents.some((d) => d.id === documentId)) continue
-    if (record.state === 'rejected') continue
-    await update(record, {
-      state: 'staged',
-      documents: record.documents.map((d) => (d.id === documentId ? { ...d, actorId, epoch } : d)),
-    })
+    await update(record.reservationId, (r) =>
+      r.state === 'rejected' || r.state === 'cancelled' || r.state === 'done'
+        ? null
+        : {
+            state: 'staged',
+            documents: r.documents.map((d) => (d.id === documentId ? { ...d, actorId, epoch } : d)),
+          },
+    )
   }
 }
 
@@ -284,6 +326,11 @@ export type RunOutcome = 'finished' | 'offline' | 'busy' | 'failed'
 export interface RunOptions {
   /** Progress of the file being sent. */
   progress?(record: StagedUpload, sent: number): void
+  /**
+   * The server refused to register the staged files at all (not one by one): they wait, and
+   * the registered ones are still sent.
+   */
+  registrationFailed?(error: unknown): void
 }
 
 /** Images first, then the others, each oldest first. */
@@ -295,116 +342,214 @@ function sendOrder(a: StagedUpload, b: StagedUpload): number {
 /** Final answers of a `PUT`: the registration is rejected, only the user can act. */
 const FINAL_CONFLICTS = ['parent-is-file', 'blocked', 'invalid-name']
 
+/** The uploads under way in this tab, to stop them on cancel. */
+const sending = new Map<string, AbortController>()
+
+function isAbort(error: unknown): boolean {
+  // by name: a DOMException of another realm (a worker, a test) fails instanceof
+  return (
+    typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+  )
+}
+
 /**
  * Sends the bytes of one registered file in chunks, resuming where the server is. Resolves with
- * `again` when it needs a new registration first.
+ * `again` when it needs a new registration first, `skipped` when another open tab holds its
+ * bytes, `cancelled` when it was given up meanwhile.
  */
 async function send(
   record: StagedUpload,
   options: RunOptions,
-): Promise<'done' | 'again' | 'rejected'> {
+): Promise<'done' | 'again' | 'rejected' | 'skipped' | 'cancelled'> {
+  const id = record.reservationId
   const blob = await uploadQueue().blob(record.sha256)
   if (!blob) {
-    await update(record, {
-      state: 'rejected',
-      reason: 'lost',
-      message: 'The file is not in this browser any more.',
-    })
+    if (record.memoryTab && (await tabAlive(record.memoryTab))) return 'skipped'
+    await update(id, (r) =>
+      r.state === 'cancelled'
+        ? null
+        : {
+            state: 'rejected',
+            reason: 'lost',
+            message: 'The file is not in this browser any more.',
+          },
+    )
     return 'rejected'
   }
-  let current = await update(record, { state: 'uploading' })
-  let offset = current.received ?? 0
-  for (;;) {
-    const chunk = blob.slice(offset, Math.min(offset + CHUNK_BYTES, blob.size))
-    try {
-      const start = offset
-      const answer = await useApi().putReservationContent(
-        record.reservationId,
-        chunk,
-        start,
-        blob.size,
-        (loaded) => options.progress?.(current, start + loaded),
-      )
-      if (answer.kind === 'done') {
-        await finish(current, answer.resource)
-        return 'done'
-      }
-      offset = answer.received
-      current = await update(current, { received: offset, hashFailures: 0 })
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error
-      const reason = String(error.details.reason ?? '')
-      if (error.status === 409 && reason === 'offset') {
-        offset = Number(error.details.received ?? 0)
-        current = await update(current, { received: offset })
-        continue
-      }
-      if (error.status === 409 && FINAL_CONFLICTS.includes(reason)) {
-        await update(current, { state: 'rejected', reason, message: error.message })
-        return 'rejected'
-      }
-      if (
-        error.status === 404 ||
-        (error.status === 409 && ['size', 'state', 'changed'].includes(reason))
-      ) {
-        await update(current, { state: 'staged', received: 0 })
-        return 'again'
-      }
-      if (error.status === 422) {
-        const failures = (current.hashFailures ?? 0) + 1
-        if (failures >= MAX_HASH_FAILURES) {
-          await update(current, {
-            state: 'rejected',
-            reason: 'hash-mismatch',
-            message: error.message,
-          })
+  const controller = new AbortController()
+  sending.set(id, controller)
+  try {
+    if (!(await update(id, (r) => (r.state === 'registered' ? { state: 'uploading' } : null))))
+      return 'cancelled'
+    for (;;) {
+      // read again before every chunk: a cancel or a new registration may have come meanwhile
+      const current = await uploadQueue().get(id)
+      if (!current || current.state === 'cancelled') return 'cancelled'
+      if (current.state !== 'uploading') return 'again'
+      const offset = current.received ?? 0
+      const chunk = blob.slice(offset, Math.min(offset + CHUNK_BYTES, blob.size))
+      try {
+        const answer = await useApi().putReservationContent(
+          id,
+          chunk,
+          offset,
+          blob.size,
+          (loaded) => options.progress?.(current, offset + loaded),
+          controller.signal,
+        )
+        if (answer.kind === 'done') {
+          await finish(current, answer.resource)
+          return 'done'
+        }
+        await update(id, (r) =>
+          r.state === 'uploading' ? { received: answer.received, hashFailures: 0 } : null,
+        )
+      } catch (error) {
+        if (isAbort(error)) return 'cancelled'
+        if (!(error instanceof ApiError)) throw error
+        const reason = String(error.details.reason ?? '')
+        if (error.status === 409 && reason === 'offset') {
+          const received = Number(error.details.received ?? 0)
+          await update(id, (r) => (r.state === 'uploading' ? { received } : null))
+          continue
+        }
+        if (error.status === 409 && FINAL_CONFLICTS.includes(reason)) {
+          await update(id, (r) =>
+            r.state === 'cancelled' ? null : { state: 'rejected', reason, message: error.message },
+          )
           return 'rejected'
         }
-        offset = 0
-        current = await update(current, { received: 0, hashFailures: failures })
-        continue
+        if (
+          error.status === 404 ||
+          (error.status === 409 && ['size', 'state', 'changed'].includes(reason))
+        ) {
+          await update(id, (r) =>
+            r.state === 'cancelled' ? null : { state: 'staged', received: 0 },
+          )
+          return 'again'
+        }
+        if (error.status === 422) {
+          const failures = (current.hashFailures ?? 0) + 1
+          if (failures >= MAX_HASH_FAILURES) {
+            await update(id, (r) =>
+              r.state === 'cancelled'
+                ? null
+                : { state: 'rejected', reason: 'hash-mismatch', message: error.message },
+            )
+            return 'rejected'
+          }
+          await update(id, (r) =>
+            r.state === 'uploading' ? { received: 0, hashFailures: failures } : null,
+          )
+          continue
+        }
+        if (error.status === 413) {
+          await update(id, (r) =>
+            r.state === 'cancelled'
+              ? null
+              : { state: 'rejected', reason: 'too-large', message: error.message },
+          )
+          return 'rejected'
+        }
+        throw error
       }
-      if (error.status === 413) {
-        await update(current, { state: 'rejected', reason: 'too-large', message: error.message })
-        return 'rejected'
-      }
-      throw error
     }
+  } finally {
+    if (sending.get(id) === controller) sending.delete(id)
   }
 }
 
 /**
+ * Tells the server of the files given up while it was out of reach (`cancelled` records), and
+ * drops each record once it heard. `offline` when it could not be reached.
+ */
+export async function sendCancels(): Promise<'sent' | 'offline'> {
+  const owner = currentOwner()
+  const queue = uploadQueue()
+  for (const record of await queue.all()) {
+    if (record.state !== 'cancelled') continue
+    const own = record.cancel !== 'hash' && sameOwner(record.owner, owner)
+    // another account's file: any editor of the same server may cancel it with its hash
+    const byHash = record.cancel === 'hash' && record.owner.server === owner.server
+    if (!own && !byHash) continue
+    try {
+      await useApi().cancelReservation(record.reservationId, byHash ? record.cancelHash : undefined)
+      await queue.remove(record.reservationId)
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error
+      if (error.isNetworkError) return 'offline'
+      // the server keeps it (a busy server; a reader may not cancel another account's file)
+      if (error.status >= 500 || error.status === 429 || error.status === 403) {
+        console.warn('mkdocseditor: the server did not take a cancelled upload yet', error)
+        continue
+      }
+      console.warn('mkdocseditor: the server refused a cancelled upload, it is dropped', error)
+      await queue.remove(record.reservationId)
+    }
+  }
+  return 'sent'
+}
+
+/**
  * Registers what is staged, then sends the registered files one at a time: images first, oldest
- * first. Runs in one tab at a time (`navigator.locks`); `busy` when another tab runs it.
+ * first. Runs in one tab at a time (`navigator.locks`); `busy` when another tab runs it, after
+ * sending the files whose bytes only this tab holds (`memoryTab`).
  */
 export async function runUploads(options: RunOptions = {}): Promise<RunOutcome> {
-  const run = async (): Promise<RunOutcome> => {
+  const run = async (all: boolean): Promise<RunOutcome> => {
+    if (all && (await sendCancels()) === 'offline') return 'offline'
     const registrations = new Map<string, number>()
+    const skipped = new Set<string>()
+    let registrationError: unknown = null
     for (;;) {
-      try {
-        if ((await ownUploads()).some((r) => r.state === 'staged')) await registerStaged()
-      } catch (error) {
-        return outcomeOf(error)
+      if (all && registrationError === null) {
+        try {
+          if ((await ownUploads()).some((r) => r.state === 'staged')) await registerStaged()
+        } catch (error) {
+          if (error instanceof ApiError && error.isNetworkError) return 'offline'
+          // the registered files still go
+          registrationError = error
+          console.warn('mkdocseditor: registering the new files failed', error)
+          options.registrationFailed?.(error)
+        }
       }
       const next = (await ownUploads())
         .filter((r) => r.state === 'registered' || r.state === 'uploading')
+        .filter((r) => all || r.memoryTab === TAB_ID)
+        .filter((r) => !skipped.has(r.reservationId))
         .filter((r) => (registrations.get(r.reservationId) ?? 0) < MAX_REREGISTRATIONS)
         .sort(sendOrder)[0]
-      if (!next) return 'finished'
+      if (!next) return registrationError === null ? 'finished' : 'failed'
       try {
         const result = await send(next, options)
-        if (result === 'again')
+        if (result === 'skipped') skipped.add(next.reservationId)
+        if (result === 'again') {
           registrations.set(next.reservationId, (registrations.get(next.reservationId) ?? 0) + 1)
+          // in this tab, without the runner's lock: no registration, so not again
+          if (!all) skipped.add(next.reservationId)
+        }
       } catch (error) {
         return outcomeOf(error)
       }
     }
   }
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
-  if (!locks) return run()
-  return locks.request('mkdocseditor-upload-runner', { ifAvailable: true }, async (lock) =>
-    lock ? run() : ('busy' as const),
+  if (!locks) return run(true)
+  const outcome = await locks.request(RUNNER_LOCK, { ifAvailable: true }, async (lock) =>
+    lock ? run(true) : null,
   )
+  if (outcome !== null) return outcome
+  const own = await run(false)
+  return own === 'finished' ? 'busy' : own
+}
+
+const RUNNER_LOCK = 'mkdocseditor-upload-runner'
+
+/** Resolves once no tab runs the uploads any more (`busy`), at once without `navigator.locks`. */
+export async function runnerFree(): Promise<void> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  if (!locks) return
+  await locks.request(RUNNER_LOCK, async () => undefined)
 }
 
 function outcomeOf(error: unknown): RunOutcome {
@@ -413,43 +558,105 @@ function outcomeOf(error: unknown): RunOutcome {
   return 'failed'
 }
 
-/** Try again: a rejected file is registered anew. */
+/**
+ * Try again: a rejected file is registered anew. A file whose registration belongs to another
+ * account, or whose bytes differ from what the server has under it, gets a new reservation id.
+ */
 export async function retryUpload(reservationId: string): Promise<void> {
-  const record = await uploadQueue().get(reservationId)
-  if (!record) return
-  // the server keeps the other bytes of this reservation: they go first
-  if (record.reason === 'changed') await useApi().cancelReservation(reservationId)
-  await update(record, {
-    state: 'staged',
-    received: 0,
-    hashFailures: 0,
-    reason: undefined,
-    message: undefined,
-  })
+  const queue = uploadQueue()
+  const record = await queue.get(reservationId)
+  if (!record || record.state === 'cancelled') return
+  if (record.reason === 'foreign-reservation' || record.reason === 'changed') {
+    const blob = await queue.blob(record.sha256)
+    if (!blob) throw new Error('The file is not in this browser any more.')
+    await queue.stage(
+      {
+        ...record,
+        reservationId: crypto.randomUUID(),
+        state: 'staged',
+        received: 0,
+        hashFailures: 0,
+        reason: undefined,
+        message: undefined,
+        dismissed: undefined,
+        finalId: undefined,
+        finalPath: undefined,
+        memoryTab: undefined,
+        updatedAt: Date.now(),
+      },
+      blob,
+    )
+    // the old one is not this account's on the server; a changed one is, and goes
+    if (record.reason === 'changed') await cancelUpload(reservationId)
+    else await queue.remove(reservationId)
+  } else {
+    await update(reservationId, (r) =>
+      r.state === 'rejected'
+        ? {
+            state: 'staged',
+            received: 0,
+            hashFailures: 0,
+            reason: undefined,
+            message: undefined,
+            dismissed: undefined,
+          }
+        : null,
+    )
+  }
   gateBypass.clear()
 }
 
-/** Gives a file up: the server drops its registration, the browser its bytes. */
+/**
+ * Gives a file up: its bytes go, and the server drops its registration (`DELETE`, fine for one it
+ * does not know). When the server cannot be reached, the record stays as `cancelled` until the
+ * runner could tell it.
+ */
 export async function cancelUpload(reservationId: string): Promise<void> {
+  sending.get(reservationId)?.abort()
   const queue = uploadQueue()
-  const record = await queue.get(reservationId)
+  const record = await queue.patch(reservationId, (r) =>
+    r.state === 'cancelled'
+      ? null
+      : { state: 'cancelled', cancel: 'owner', sha256: '', memoryTab: undefined },
+  )
   if (!record) return
-  // a file staged again (a new actor) may be registered already
-  if (record.state !== 'staged' || record.finalId) {
-    try {
-      await useApi().cancelReservation(reservationId)
-    } catch (error) {
-      // offline or unknown there: the registration expires on the server by itself
-      if (!(error instanceof ApiError) || !(error.isNetworkError || error.status === 404))
-        throw error
-      console.warn('mkdocseditor: the server did not hear of the cancelled upload', error)
+  if (!sameOwner(record.owner, currentOwner())) return
+  // also a staged one: the answer of its registration may have been lost
+  if ((await sendCancels()) === 'offline')
+    console.warn('mkdocseditor: offline, the server hears of the cancelled upload later')
+}
+
+/**
+ * Drops the files of other accounts from this browser. Those of this server are cancelled there
+ * too, as far as possible: any editor may, with the file's hash (`DELETE …?sha256=`).
+ */
+export async function discardUploads(records: readonly StagedUpload[]): Promise<void> {
+  const queue = uploadQueue()
+  const server = currentOwner().server
+  for (const record of records) {
+    if (record.owner.server !== server) {
+      await queue.remove(record.reservationId)
+      continue
     }
+    const hash = record.sha256
+    await queue.patch(record.reservationId, (r) =>
+      r.state === 'cancelled'
+        ? null
+        : {
+            state: 'cancelled',
+            cancel: 'hash',
+            cancelHash: hash,
+            sha256: '',
+            memoryTab: undefined,
+          },
+    )
   }
-  await queue.delete(reservationId)
-  await queue.dropBlobIfUnused(record.sha256)
+  await sendCancels().catch((error: unknown) => {
+    console.warn('mkdocseditor: could not cancel the discarded uploads on the server', error)
+  })
 }
 
 /** The bytes of a staged file, for the preview, downloads and printing. */
 export async function stagedBlob(record: Pick<StagedUpload, 'sha256'>): Promise<Blob | undefined> {
-  return uploadQueue().blob(record.sha256)
+  return record.sha256 ? uploadQueue().blob(record.sha256) : undefined
 }

@@ -12,6 +12,8 @@ export interface SocketLike {
 export const SOCKET_OPEN = 1
 
 /** Close codes of the websockets (`docs/sync-protocol.md` section 5). */
+/** A sync message above the server's limits (`too-large`): reconnecting would send it again. */
+export const CLOSE_TOO_LARGE = 1009
 export const CLOSE_TICKET_REFUSED = 4001
 export const CLOSE_REFUSED = 4003
 export const CLOSE_DELETED = 4004

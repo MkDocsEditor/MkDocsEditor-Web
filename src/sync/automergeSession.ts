@@ -13,7 +13,13 @@ import { createPresence } from './presence'
 import { fromBase64, toBase64 } from './protocol'
 import type { ServerMessage } from './protocol'
 import { rebaseChanges } from './rebase'
-import { CLOSE_DELETED, CLOSE_PROTOCOL_ERROR, CLOSE_REFUSED, CLOSE_RENAMED } from './socket'
+import {
+  CLOSE_DELETED,
+  CLOSE_PROTOCOL_ERROR,
+  CLOSE_REFUSED,
+  CLOSE_RENAMED,
+  CLOSE_TOO_LARGE,
+} from './socket'
 import type { SocketLike } from './socket'
 import { diffText } from './session'
 import type { DocumentSession, SessionMe, SessionStatus, TextChange, WrittenRange } from './session'
@@ -86,6 +92,10 @@ const SYNC_FAILURES_FORGOTTEN_MS = 60_000
 
 const DELETED_MESSAGE =
   'This page was deleted. Your text is still here – copy it if you want to keep it.'
+
+const TOO_LARGE_MESSAGE =
+  'The server does not take the changes of this page: they are too large. They stay in this ' +
+  'browser – copy the text if you want to keep it.'
 
 /** 16 random bytes as lower-case hex, the format of Automerge actor ids. */
 const randomActorId = randomHexId
@@ -324,6 +334,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         return
       case CLOSE_PROTOCOL_ERROR:
         fail('Connection error (protocol). Please reload the page.')
+        return
+      case CLOSE_TOO_LARGE:
+        // no reconnect: it would send the same changes again; they stay in the stored copy
+        fail(TOO_LARGE_MESSAGE)
         return
       case CLOSE_RENAMED:
         // reconnect with the new id

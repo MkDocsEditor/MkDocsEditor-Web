@@ -48,3 +48,28 @@ export function pendingLabel(pending: PendingResource, size: number, sent?: numb
       return `Failed: ${rejectionText(pending.reason, pending.message)}`
   }
 }
+
+function escapeXml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+}
+
+/** Text that fits a line of the placeholder, with an ellipsis. */
+function fit(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+/**
+ * A picture for a file that cannot show yet (a 3D model not on the server yet): a dashed box
+ * with its name and `text` ("Uploading 40 %"), as a `data:` URL.
+ */
+export function placeholderUrl(name: string, text: string): string {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96" viewBox="0 0 360 96">' +
+    '<rect x="1" y="1" width="358" height="94" rx="6" fill="#f5f5f5" stroke="#9e9e9e" ' +
+    'stroke-width="2" stroke-dasharray="6 4"/>' +
+    '<text x="16" y="40" font-family="sans-serif" font-size="15" font-weight="bold" fill="#424242">' +
+    `${escapeXml(fit(name, 40))}</text>` +
+    '<text x="16" y="66" font-family="sans-serif" font-size="13" fill="#616161">' +
+    `${escapeXml(fit(text, 48))}</text></svg>`
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+}

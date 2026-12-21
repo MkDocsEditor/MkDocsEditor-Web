@@ -42,7 +42,10 @@ describe('uploads store', () => {
     setActivePinia(createPinia())
     vi.spyOn(crypto, 'randomUUID').mockReturnValue('r-1-0000-0000-0000-000000000000')
   })
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
 
   it('shows a file in its folder at once and drops it once the server has it', async () => {
     const { mock, items } = backend({
@@ -115,5 +118,76 @@ describe('uploads store', () => {
     await uploads.discardForeign()
     expect(uploads.foreignText).toBe('')
     expect(await uploadQueue().all()).toEqual([])
+  })
+
+  it('refuses an empty file with a message', async () => {
+    backend()
+    await useTreeStore().load()
+    const error = vi.spyOn(useNotifyStore(), 'error')
+    expect(await useUploadsStore().stage('s-kuchen', [png('leer.png', 0)])).toEqual([])
+    expect(error).toHaveBeenCalledWith(expect.any(Error), 'Empty file')
+    expect(await uploadQueue().all()).toEqual([])
+  })
+
+  it('takes the last known limit offline', async () => {
+    backend({ 'GET /server-info/': () => json({ maxUploadBytes: 2 }) })
+    await useTreeStore().load()
+    await useUploadsStore().stage('s-kuchen', [png('gross.png', 3)])
+    setActivePinia(createPinia())
+    backend({ 'GET /server-info/': () => Promise.reject(new TypeError('offline')) })
+    await useTreeStore().load()
+    const error = vi.spyOn(useNotifyStore(), 'error')
+    expect(await useUploadsStore().stage('s-kuchen', [png('gross.png', 3)])).toEqual([])
+    expect(error).toHaveBeenCalledWith(expect.any(Error), 'File too large')
+  })
+
+  it('tells once that the server refused the registration of the new files', async () => {
+    backend({ 'POST /reservations/': () => json({ message: 'items[0]: invalid' }, 400) })
+    await useTreeStore().load()
+    const error = vi.spyOn(useNotifyStore(), 'error')
+    const uploads = useUploadsStore()
+    await uploads.stage('s-kuchen', [png()])
+    await vi.waitFor(() =>
+      expect(error).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'items[0]: invalid' }),
+        'The server did not take the new files',
+      ),
+    )
+    await uploads.run()
+    expect(error).toHaveBeenCalledOnce()
+    expect(uploads.records.map((r) => r.state)).toEqual(['staged'])
+  })
+
+  it('counts files for other servers apart and keeps them out of Discard', async () => {
+    backend()
+    const now = Date.now()
+    const record = {
+      type: 'resource' as const,
+      path: 'x.png',
+      sha256: 'abc',
+      size: 1,
+      mimeType: 'image/png',
+      mode: 'create' as const,
+      documents: [],
+      state: 'staged' as const,
+      createdAt: now,
+      updatedAt: now,
+    }
+    await uploadQueue().put({
+      ...record,
+      reservationId: 'r-elsewhere',
+      owner: { server: 'https://elsewhere.example', account: '' },
+    })
+    await uploadQueue().put({
+      ...record,
+      reservationId: 'r-other',
+      owner: { ...currentOwner(), account: 'anna' },
+    })
+    const uploads = useUploadsStore()
+    await uploads.refresh()
+    expect(uploads.foreignText).toBe('1 file of another account is waiting in this browser.')
+    expect(uploads.otherServersText).toBe('1 file for another server is waiting in this browser.')
+    await uploads.discardForeign()
+    expect((await uploadQueue().all()).map((r) => r.reservationId)).toEqual(['r-elsewhere'])
   })
 })

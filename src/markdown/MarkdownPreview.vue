@@ -10,6 +10,7 @@ import { useDebounced } from '@/composables/useDebounced'
 import { isSvg } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
+import { pendingLabel, placeholderUrl } from '@/services/pendingUploads'
 import { resourceObjectUrl } from '@/services/resourceUrls'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
@@ -148,7 +149,8 @@ async function loadImages(): Promise<void> {
     // the place among the images of the wiki, as `shownImages` counts them
     if (element.dataset.resourceSrc !== undefined) index++
     const item = resolve(src)
-    if (item?.type === 'resource' && isModel(item)) {
+    // a model not on the server yet has no viewer: its box says why
+    if (item?.type === 'resource' && isModel(item) && !item.pending) {
       const holder = element instanceof HTMLImageElement ? modelHolder(element, src) : element
       // A viewer follows the image of its model with its alt text: the same one again (by
       // count) when the text changes elsewhere. A new image of the same model with the same
@@ -190,6 +192,16 @@ async function loadImages(): Promise<void> {
       continue
     }
     delete img.dataset.keepUntil
+    if (item.pending && isModel(item)) {
+      const label = pendingLabel(item.pending, item.filesize)
+      const pendingKey = `${item.id} pending ${label}`
+      if (img.dataset.resourceKey === pendingKey) continue
+      img.dataset.resourceKey = pendingKey
+      img.dataset.resourceId = item.id
+      img.classList.remove('preview-image-missing')
+      img.src = placeholderUrl(img.alt || item.name, label)
+      continue
+    }
     const key = `${item.id} ${item.modtime} ${item.filesize}`
     // a failed image is asked for again: the server may be back
     if (img.dataset.resourceKey === key && !img.classList.contains('preview-image-missing'))

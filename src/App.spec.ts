@@ -115,8 +115,7 @@ describe('App', () => {
       mode: 'create',
       documents: [],
       owner: currentOwner(),
-      state: 'rejected',
-      reason: 'quota',
+      state: 'staged',
       createdAt: now,
       updatedAt: now,
     })

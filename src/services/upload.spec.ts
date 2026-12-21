@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest'
 
 import { sampleTree } from '@/test/fixtures'
 
-import { markdownFor, sanitizeFileName, shrinkImage, uniqueName } from './upload'
+import {
+  isGenericName,
+  markdownFor,
+  sanitizeFileName,
+  shrinkImage,
+  stagedName,
+  uniqueName,
+} from './upload'
 
 describe('upload helpers', () => {
   it('makes file names safe', () => {
@@ -33,5 +40,46 @@ describe('upload helpers', () => {
   it('keeps files it does not shrink', async () => {
     const png = new File(['x'], 'a.png', { type: 'image/png' })
     expect(await shrinkImage(png)).toBe(png)
+  })
+
+  it('tells names that say nothing about the file', () => {
+    const generic = [
+      'image.png',
+      'Image (2).png',
+      'IMG_1234.jpg',
+      'IMG-20261221-WA0001.jpg',
+      'DSC01234.JPG',
+      'PXL_20261221_101010.jpg',
+      'P1234567.jpg',
+      'Screenshot 2026-12-21 at 10.00.00.png',
+      'Bildschirmfoto vom 2026-12-21 10-00-00.png',
+      'Screenshot from 2026-12-21 10-00-00.png',
+      'WhatsApp Image 2026-12-21 at 10.00.jpeg',
+      'Foto.jpg',
+      'download.pdf',
+      '20261221_101010.jpg',
+      'image-3fa2.png',
+    ]
+    expect(generic.filter((name) => !isGenericName(name))).toEqual([])
+    const telling = [
+      'Photo-Album.jpg',
+      'file-list.pdf',
+      'Download-Anleitung.pdf',
+      'Fotobuch.pdf',
+      'Imagefilm.mp4',
+      'Gartenplan.png',
+      'Pizza 2.jpg',
+      'Bilderrahmen 3.stl',
+    ]
+    expect(telling.filter((name) => isGenericName(name))).toEqual([])
+  })
+
+  it('tags generic and offline names with the reservation id', () => {
+    const root = sampleTree()
+    const id = '3fa2c0de-0000-4000-8000-000000000000'
+    expect(stagedName(root, 'Gartenplan.png', id, false)).toBe('Gartenplan.png')
+    expect(stagedName(root, 'image.png', id, false)).toBe('image-3fa2.png')
+    expect(stagedName(root, 'Gartenplan.png', id, true)).toBe('Gartenplan-3fa2.png')
+    expect(stagedName(root, 'README', id, true)).toBe('README-3fa2')
   })
 })

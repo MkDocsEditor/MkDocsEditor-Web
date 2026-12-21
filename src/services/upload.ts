@@ -33,12 +33,17 @@ export function uniqueName(section: SectionModel, name: string): string {
  */
 export function isGenericName(name: string): boolean {
   const stem = name.replace(/\.[^.]+$/, '').trim()
+  // the word alone, or with a number, date or time after it ("Screenshot 2026-12-21 at 10.00",
+  // "Bildschirmfoto vom 2026-12-21")
+  const word =
+    /^(image|img|screenshot|screen shot|bildschirmfoto|photo|foto|picture|bild|pasted image|pasted|clipboard|unnamed|untitled|file|download|blob)(?:[ _-]*(?:from|vom|von)?[ _-]*[(\d].*)?$/i
   return (
-    /^(image|img|screenshot|screen shot|bildschirmfoto|photo|foto|picture|bild|pasted|clipboard|unnamed|untitled|file|download|blob)\b/i.test(
-      stem,
-    ) ||
-    /^(IMG|DSC|DSCN|DSCF|PXL|MVIMG|VID|PANO|P\d{3}|DCIM|GOPR|WhatsApp)[-_ ]/i.test(stem) ||
-    /^[\d_ -]+$/.test(stem)
+    word.test(stem) ||
+    // camera and messenger names: IMG_1234, DSC01234, PXL_20261221_…, WhatsApp Image 2026-…
+    /^(IMG|DSC|DSCN|DSCF|PXL|MVIMG|VID|PANO|DCIM|GOPR)[-_ ]?\d/i.test(stem) ||
+    /^P\d{7}$/i.test(stem) ||
+    /^WhatsApp (Image|Video)\b/i.test(stem) ||
+    /^[\d_ .-]+$/.test(stem)
   )
 }
 

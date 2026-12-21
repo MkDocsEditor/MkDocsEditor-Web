@@ -235,6 +235,8 @@ watch(
 const signOutText = ref('')
 /** The notice about files of other accounts, closed until the next reload. */
 const foreignDismissed = ref(false)
+/** The notice about files for other servers, closed until the next reload. */
+const otherServersDismissed = ref(false)
 const signOutOpen = ref(false)
 
 async function logout(): Promise<void> {
@@ -467,6 +469,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <v-btn variant="text" @click="uploads.discarding = true">Discard…</v-btn>
         </template>
       </v-alert>
+      <v-alert
+        v-if="showWiki && uploads.otherServersText && !otherServersDismissed"
+        type="info"
+        variant="tonal"
+        density="compact"
+        class="ma-4"
+        closable
+        :text="uploads.otherServersText"
+        data-testid="other-server-uploads"
+        @click:close="otherServersDismissed = true"
+      />
       <router-view v-if="!showWiki || tree.root || route.meta.standalone" />
     </v-main>
 

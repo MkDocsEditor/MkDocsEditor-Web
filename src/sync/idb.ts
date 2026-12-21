@@ -12,6 +12,22 @@ export type TransactIn = <T>(
 ) => Promise<T>
 
 /**
+ * Runs several requests over the object stores `storeNames` in one transaction: all of them
+ * happen, or none (a full disk, a failed request). `work` issues the requests and calls
+ * `finish` with the result, which resolves once the transaction is committed.
+ */
+export type TransactAll = <T>(
+  storeNames: string[],
+  mode: IDBTransactionMode,
+  work: (transaction: IDBTransaction, finish: (value: T) => void) => void,
+) => Promise<T>
+
+export interface IdbDatabase {
+  transact: TransactIn
+  transactAll: TransactAll
+}
+
+/**
  * Opens an IndexedDB database on first use, at `version`. `upgrade` creates its stores. The result
  * of a request resolves once its transaction is committed: a full disk only fails at that point.
  *
@@ -25,7 +41,7 @@ export function idbDatabase(
   upgrade: (database: IDBDatabase, oldVersion: number) => void,
   onBlocked: () => void = () =>
     console.warn(`mkdocseditor: ${databaseName} waits for other tabs to close it`),
-): TransactIn {
+): IdbDatabase {
   let database: Promise<IDBDatabase> | null = null
   const open = () =>
     (database ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -49,14 +65,29 @@ export function idbDatabase(
       }
     }))
 
-  return async (storeName, mode, work) => {
-    const transaction = (await open()).transaction(storeName, mode)
+  const transactAll: TransactAll = async (storeNames, mode, work) => {
+    const transaction = (await open()).transaction(storeNames, mode)
     return new Promise((resolve, reject) => {
-      const request = work(transaction.objectStore(storeName))
-      transaction.oncomplete = () => resolve(request.result)
-      transaction.onabort = () => reject(transaction.error)
+      let result: unknown
+      transaction.oncomplete = () => resolve(result as never)
+      transaction.onabort = () => reject(transaction.error ?? new Error('Transaction aborted'))
       transaction.onerror = () => reject(transaction.error)
+      try {
+        work(transaction, (value) => (result = value))
+      } catch (error) {
+        transaction.abort()
+        reject(error)
+      }
     })
+  }
+
+  return {
+    transactAll,
+    transact: (storeName, mode, work) =>
+      transactAll([storeName], mode, (transaction, finish) => {
+        const request = work(transaction.objectStore(storeName))
+        request.onsuccess = () => finish(request.result)
+      }),
   }
 }
 
@@ -69,6 +100,6 @@ export function idbStore(
   storeName: string,
   upgrade: (database: IDBDatabase) => void,
 ): Transact {
-  const transact = idbDatabase(databaseName, 1, (database) => upgrade(database))
+  const { transact } = idbDatabase(databaseName, 1, (database) => upgrade(database))
   return (mode, work) => transact(storeName, mode, work)
 }

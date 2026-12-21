@@ -80,6 +80,23 @@ export function seedResourceUrl(resource: ResourceRef, blob: Blob): void {
   if (!versions.has(version)) versions.set(version, Promise.resolve(URL.createObjectURL(blob)))
 }
 
+/** Lets go of the object URL of a file of this browser: it is uploaded, or given up. */
+export function forgetLocalUrl(reservationId: string): void {
+  const version = `local ${reservationId}`
+  for (const [id, versions] of cache) {
+    const url = versions.get(version)
+    if (!url) continue
+    versions.delete(version)
+    void url
+      .then((u) => URL.revokeObjectURL(u))
+      .catch((error: unknown) => {
+        // nothing to revoke: its bytes never loaded
+        console.warn('mkdocseditor: a local file did not load', error)
+      })
+    if (versions.size === 0) cache.delete(id)
+  }
+}
+
 /** Forgets cached URLs (on logout). */
 export function clearResourceUrls(id?: string): void {
   const ids = id === undefined ? [...cache.keys()] : [id]

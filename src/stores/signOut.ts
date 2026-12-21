@@ -20,7 +20,8 @@ import { clearViews } from '@/sync/viewMemory'
 export async function unsyncedAtSignOut(): Promise<string> {
   const uploads = useUploadsStore()
   await uploads.refresh()
-  const files = uploads.records.length
+  // a refused file waits for the user, not for the next sign-in
+  const files = uploads.records.filter((r) => r.state !== 'rejected').length
   let pages = 0
   try {
     pages = await countUnsyncedCopies(openSessionsUnsynced())

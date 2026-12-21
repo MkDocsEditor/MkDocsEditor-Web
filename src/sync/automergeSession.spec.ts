@@ -423,6 +423,19 @@ describe('Automerge session', () => {
     expect(server.ticketsIssued).toBe(ticketsBefore)
   })
 
+  it('does not reconnect when the server refuses changes as too large, keeping the text', async () => {
+    const server = new FakeSyncServer(A, 'groß')
+    const anna = client(server, 'anna')
+    await online(anna)
+    const ticketsBefore = server.ticketsIssued
+    server.disconnectAll(1009)
+    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('closed'))
+    expect(anna.session.status.value.message).toContain('too large')
+    expect(anna.session.getText()).toBe('groß')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(server.ticketsIssued).toBe(ticketsBefore)
+  })
+
   it('reconnects when the server stays silent (heartbeat timeout)', async () => {
     const server = new FakeSyncServer(A, 'still')
     const anna = client(server, 'anna', memoryStore(), { timing: { timeoutMs: 400 } })
