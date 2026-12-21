@@ -20,6 +20,14 @@ describe('pending uploads', () => {
     )
   })
 
+  it('says that a new version of a file is under way', () => {
+    const pending: PendingResource = { reservationId: 'r-1', state: 'uploading', replaces: 'f-1' }
+    expect(pendingLabel(pending, 100, 40)).toBe('New version uploading 40 %')
+    expect(pendingLabel({ ...pending, state: 'staged' }, 100)).toBe(
+      'New version not on the server yet',
+    )
+  })
+
   it('says who uploads a file of another browser, and how far', () => {
     const waiting: PendingResource = {
       reservationId: 'r-1',

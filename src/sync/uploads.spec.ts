@@ -20,6 +20,10 @@ import {
   pageActorChanged,
   registerStaged,
   reopenGate,
+  replaceNotices,
+  closeReplaceNotice,
+  onReplaced,
+  useMineInPages,
   retryUpload,
   runUploads,
   stageFile,
@@ -771,5 +775,116 @@ describe('uploads', () => {
     expect(await runUploads()).toBe('finished')
     expect(server.received.get('r-1')).toBe(10)
     expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
+
+  describe('replace', () => {
+    const KEPT = {
+      id: 'theirs',
+      path: 'Kitchen/photo.jpg',
+      sha256: 'c'.repeat(64),
+      size: 99,
+      modtime: '2026-12-21T09:00:00Z',
+      changedBy: { name: 'Bob', email: 'bob@example.com', username: 'bob' },
+    }
+
+    async function stageReplace(blob = bytes(10)) {
+      return (
+        await stageFile({
+          reservationId: 'r-1',
+          blob,
+          path: 'Kitchen/photo.jpg',
+          mimeType: blob.type,
+          documents: [{ id: 'd-1', epoch: 'e', actorId: 'a' }],
+          replace: { replaces: 'f-1', base: 'b'.repeat(64) },
+        })
+      ).record
+    }
+
+    it('registers a new version with its base and without links, and drops it once there', async () => {
+      const { server } = fakeServer()
+      const record = await stageReplace()
+      expect(record).toMatchObject({ mode: 'replace', replaces: 'f-1', documents: [] })
+      expect(await runUploads()).toBe('finished')
+      const item = server.registered[0]![0] as Record<string, unknown>
+      expect(item.mode).toBe('replace')
+      expect(item.base).toEqual({ sha256: 'b'.repeat(64) })
+      expect(item.documents).toBeUndefined()
+      // how it ended: asked once more after the last chunk
+      expect(server.registered).toHaveLength(2)
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+    })
+
+    it('keeps both: the record stays with its notice and bytes, and "use mine" replaces again', async () => {
+      let calls = 0
+      const { server } = fakeServer({
+        register: (request) => {
+          const body = JSON.parse(String(request.body)) as {
+            items: { reservationId: string; path: string }[]
+          }
+          server.registered.push(body.items)
+          calls++
+          return json({
+            results: body.items.map((item) => ({
+              reservationId: item.reservationId,
+              state: calls === 1 ? 'registered' : 'done',
+              path: 'Kitchen/photo-2.jpg',
+              id: 'mine',
+              renamed: true,
+              received: 0,
+              keptBoth: KEPT,
+            })),
+          })
+        },
+      })
+      const record = await stageReplace()
+      expect(await runUploads()).toBe('finished')
+      const [notice] = await replaceNotices()
+      expect(notice).toMatchObject({ state: 'done', notice: 'kept-both', keptBoth: KEPT })
+      expect(await uploadQueue().blob(record.sha256)).toBeDefined()
+
+      expect(await useMineInPages('r-1')).toBe(true)
+      const again = (await ownUploads())[0]!
+      expect(again).toMatchObject({
+        state: 'staged',
+        mode: 'replace',
+        path: KEPT.path,
+        base: { sha256: KEPT.sha256 },
+        replaces: 'theirs',
+        // the copy the server made of it: the file of the last chunk's answer
+        thenDelete: { id: 'final-r-1', sha256: record.sha256 },
+      })
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+      expect(await uploadQueue().blob(record.sha256)).toBeDefined()
+    })
+
+    it('tells when a new version is there whose earlier copy should go', async () => {
+      fakeServer()
+      await stageFile({
+        reservationId: 'r-2',
+        blob: bytes(10),
+        path: 'Kitchen/photo.jpg',
+        mimeType: 'image/jpeg',
+        replace: {
+          replaces: 'f-1',
+          base: 'c'.repeat(64),
+          thenDelete: { id: 'mine', path: 'Kitchen/photo-2.jpg', sha256: 'd'.repeat(64) },
+        },
+      })
+      const told: string[] = []
+      const off = onReplaced((r) => told.push(r.thenDelete!.id))
+      expect(await runUploads()).toBe('finished')
+      off()
+      expect(told).toEqual(['mine'])
+    })
+
+    it('closing the notice drops the record and its bytes', async () => {
+      const record = await stageReplace()
+      await uploadQueue().patch('r-1', { state: 'done', notice: 'recreated' })
+      await cleanUpUploads()
+      expect(await uploadQueue().get('r-1')).toBeDefined()
+      await closeReplaceNotice('r-1')
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+      expect(await uploadQueue().blob(record.sha256)).toBeUndefined()
+    })
   })
 })

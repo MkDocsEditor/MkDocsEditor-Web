@@ -8,6 +8,7 @@ import {
   mdiFolderMoveOutline,
   mdiOpenInNew,
   mdiPencil,
+  mdiFileReplaceOutline,
   mdiRefresh,
 } from '@mdi/js'
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
@@ -30,6 +31,7 @@ import { ModelError, isModel, isScad, loadModel, modelRevision } from '@/service
 import { MAX_STL_BYTES, boundsOf, formatDimensions, sizeOf } from '@/services/stl'
 import type { Mesh } from '@/services/stl'
 import { formatDate } from '@/services/time'
+import { useAuthStore } from '@/stores/auth'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useMoveStore } from '@/stores/move'
 import { useNotifyStore } from '@/stores/notify'
@@ -48,6 +50,9 @@ const moveStore = useMoveStore()
 const actions = useItemActionsStore()
 const transfers = useTransfersStore()
 const uploads = useUploadsStore()
+const auth = useAuthStore()
+/** Rename and move need the server (`docs/offline-resources.md` section 15). */
+const offline = computed(() => uploads.serverUnreachable())
 const router = useRouter()
 const showInTreeShortcut = shortcutLabel(SHOW_IN_TREE_KEY)
 
@@ -252,9 +257,13 @@ async function copyPath(): Promise<void> {
             ? pending.state === 'rejected'
               ? 'The server did not take this file. Only the browser that added it can try again.'
               : 'Only the browser that added this file has it. It shows here once it is uploaded.'
-            : pending.state === 'rejected'
-              ? 'The server did not take this file. It is kept in this browser until you try again or cancel.'
-              : 'This file is kept in this browser until the server has it. It uploads in the background, also after a reload.'
+            : pending.replaces
+              ? pending.state === 'rejected'
+                ? 'The server did not take the new version. It is kept in this browser until you try again or cancel; the server keeps the version before.'
+                : 'The new version is kept in this browser until the server has it. It uploads in the background, also after a reload; until then the server has the version before.'
+              : pending.state === 'rejected'
+                ? 'The server did not take this file. It is kept in this browser until you try again or cancel.'
+                : 'This file is kept in this browser until the server has it. It uploads in the background, also after a reload.'
         }}
       </v-alert>
 
@@ -320,7 +329,17 @@ async function copyPath(): Promise<void> {
           Show in tree
         </v-btn>
         <v-btn
+          v-if="auth.role !== 'reader'"
+          :prepend-icon="mdiFileReplaceOutline"
+          data-testid="resource-replace"
+          @click="actions.chooseReplacement(resource)"
+        >
+          Replace
+        </v-btn>
+        <v-btn
           :prepend-icon="mdiPencil"
+          :disabled="offline"
+          :title="offline ? 'Needs a connection to the server' : undefined"
           data-testid="resource-rename"
           @click="moveStore.rename(resource)"
         >
@@ -328,6 +347,8 @@ async function copyPath(): Promise<void> {
         </v-btn>
         <v-btn
           :prepend-icon="mdiFolderMoveOutline"
+          :disabled="offline"
+          :title="offline ? 'Needs a connection to the server' : undefined"
           data-testid="resource-move"
           @click="moveStore.open(resource)"
         >

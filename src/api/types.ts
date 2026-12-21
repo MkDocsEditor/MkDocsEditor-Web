@@ -115,6 +115,8 @@ export interface PendingResource {
    * browser has its bytes. Absent for the files of this browser.
    */
   uploader?: ReservationUploader & { device?: string }
+  /** A new version of this file (its id), which keeps showing the old one until it is there. */
+  replaces?: string
   /**
    * The path the links were written with, when the server placed the file elsewhere (a name
    * taken): it resolves there too until the server rewrote the links. Files of this browser only.
@@ -153,8 +155,27 @@ export interface ReservationItem {
   sha256: string
   size: number
   mimeType?: string
-  mode: 'create'
+  /**
+   * `replace`: a new version of the file the client knew at `path`, with `base`, the version it
+   * replaced, and no `documents` (`docs/offline-resources.md` section 14).
+   */
+  mode: 'create' | 'replace'
+  base?: { sha256: string }
   documents?: ReservationDocument[]
+}
+
+/**
+ * The version that stayed when a replace found another version than its base: the new one went
+ * next to it. As it was when the server decided, for the notice.
+ */
+export interface KeptBothVersion {
+  id: string
+  path: string
+  sha256: string
+  size: number
+  modtime: string
+  /** The author of its last commit; absent without git. */
+  changedBy?: RevisionAuthor
 }
 
 /** The answer for one item of `POST /reservations/`. */
@@ -169,6 +190,10 @@ export interface ReservationResult {
   received?: number
   /** `done`: the file. */
   resource?: ResourceModel
+  /** A replace that found another version: that one stayed, the new one is at `path`. */
+  keptBoth?: KeptBothVersion
+  /** A replace whose file had been deleted: the new version brings it back. */
+  recreated?: boolean
   reason?: string
   message?: string
   /** `rejected` with `invalid`: the malformed field (`size`, `documents[0].actorId`, ...). */
@@ -361,7 +386,7 @@ export interface AuthorshipResponse {
   runs: { start: number; end: number; actorId: string; username: string }[]
 }
 
-interface RevisionAuthor {
+export interface RevisionAuthor {
   name: string
   email: string
   /** Empty for authors who are not configured users. */

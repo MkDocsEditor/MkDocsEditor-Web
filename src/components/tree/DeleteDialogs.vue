@@ -5,13 +5,17 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError } from '@/api'
 import type { TreeItem } from '@/api'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import { useBreakWarning } from '@/components/references/backlinks'
+import { useBreakWarning, useExternalBacklinks } from '@/components/references/backlinks'
+import { cachedResourceObjectUrl } from '@/services/resourceUrls'
+import { useDeletesStore } from '@/stores/deletes'
 import { ITEM_LABELS } from '@/services/names'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useNotifyStore } from '@/stores/notify'
 import { useQrStore } from '@/stores/qr'
 import { useTransfersStore } from '@/stores/transfers'
 import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
+import { sha256Hex } from '@/sync/uploads'
 
 /** The delete confirmation of `useItemActionsStore`, once for the whole app. */
 const actions = useItemActionsStore()
@@ -68,18 +72,63 @@ function deleteItem(item: TreeItem, force: boolean): Promise<void> {
 /** How long the server may take to notice that our own editor closed. */
 const CLOSE_GRACE_MS = 500
 
+/**
+ * Without the server, a file is deleted here at once and on the server once it can be reached,
+ * only while it still has the version the user saw (`docs/offline-resources.md` section 14):
+ * that needs its bytes, as this tab loaded them.
+ */
+async function removeOffline(item: TreeItem, pages: string[]): Promise<void> {
+  if (item.type !== 'resource') {
+    notify.error(
+      new Error('Deleting pages and folders needs a connection to the server.'),
+      'Delete failed',
+    )
+    return
+  }
+  const loaded = cachedResourceObjectUrl(item)
+  let sha256: string
+  try {
+    if (!loaded) throw new Error('not loaded')
+    sha256 = await sha256Hex(await (await fetch(await loaded)).blob())
+  } catch (error) {
+    console.warn('mkdocseditor: no loaded version of a file to delete offline', error)
+    notify.error(
+      new Error(
+        `“${item.name}” was not opened in this tab, so it cannot be deleted while the server cannot be reached.`,
+      ),
+      'Delete failed',
+    )
+    return
+  }
+  if (shows(item)) await leave(item)
+  await useDeletesStore().queue({
+    resourceId: item.id,
+    path: item.path ?? tree.path(item.id),
+    sha256,
+    backlinks: pages,
+  })
+  notify.success(`Deleted “${item.name}”: the server hears of it once it can be reached`)
+}
+
+/** Goes to the folder of `item`, or the files, before it goes. */
+async function leave(item: TreeItem): Promise<void> {
+  const parent = tree.parentOf(item.id)?.id
+  await router.replace(
+    parent && parent !== tree.root?.id
+      ? { name: 'section', params: { id: parent } }
+      : { name: 'files' },
+  )
+}
+
 async function remove(item: TreeItem | null, force = false): Promise<void> {
   if (!item) return
+  if (!force && useUploadsStore().serverUnreachable()) {
+    await removeOffline(item, [...new Set((backlinks.value ?? []).map((l) => l.source.id))])
+    return
+  }
   // Leave first: the own editor of the page would count as someone who has it open. Read the
   // parent before, afterwards the tree no longer has the item.
-  if (shows(item)) {
-    const parent = tree.parentOf(item.id)?.id
-    await router.replace(
-      parent && parent !== tree.root?.id
-        ? { name: 'section', params: { id: parent } }
-        : { name: 'files' },
-    )
-  }
+  if (shows(item)) await leave(item)
   try {
     try {
       await deleteItem(item, force)
@@ -97,7 +146,8 @@ async function remove(item: TreeItem | null, force = false): Promise<void> {
 }
 
 const target = shown
-const deleteWarning = useBreakWarning(() => actions.deleting)
+const backlinks = useExternalBacklinks(() => actions.deleting)
+const deleteWarning = useBreakWarning(() => actions.deleting, backlinks)
 const qr = useQrStore()
 
 /** Stickers stop working: say which, and that the codes can go on another page. */

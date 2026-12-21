@@ -35,8 +35,11 @@ export const useTreeStore = defineStore('tree', () => {
   const serverRoot = shallowRef<SectionModel | null>(null)
   /** Files of this browser that are not on the server yet, with their path. */
   const pendingResources = shallowRef<readonly ResourceModel[]>([])
+  /** Files deleted in this browser that the server has not heard of yet: left out. */
+  const hiddenResources = shallowRef<readonly { id: string; path: string }[]>([])
   const root = computed<SectionModel | null>({
-    get: () => withPendingResources(serverRoot.value, pendingResources.value),
+    get: () =>
+      withPendingResources(serverRoot.value, pendingResources.value, hiddenResources.value),
     set: (value) => (serverRoot.value = value),
   })
   const loading = ref(false)
@@ -220,6 +223,17 @@ export const useTreeStore = defineStore('tree', () => {
 
   const api = () => useApi()
 
+  /** What `hiddenResources` holds: the same files again leave the tree as it is. */
+  let hiddenKey = '[]'
+
+  /** The files deleted here that the server has not heard of yet, each with its `path`. */
+  function setHidden(files: readonly { id: string; path: string }[]): void {
+    const key = JSON.stringify(files)
+    if (key === hiddenKey) return
+    hiddenKey = key
+    hiddenResources.value = files
+  }
+
   /** The files of this browser that are not on the server yet, each with its `path`. */
   /** What `pendingResources` holds: the same files again leave the tree as it is. */
   let pendingKey = '[]'
@@ -263,6 +277,7 @@ export const useTreeStore = defineStore('tree', () => {
     pageLinks,
     reset,
     setPending,
+    setHidden,
     createSection: (parentId: string, name: string) =>
       mutate(() => api().createSection(parentId, name)),
     renameSection: (id: string, name: string) => mutate(() => api().renameSection(id, name)),
