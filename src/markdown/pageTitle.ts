@@ -1,4 +1,4 @@
-import { parseFrontMatter } from './frontMatter'
+import { parseFrontMatter, titleFromPath } from './frontMatter'
 
 /**
  * The name of a page as MkDocs shows it, the same rule as the backend's `title`
@@ -31,23 +31,6 @@ export function firstHeading(body: string): string | undefined {
     previous = line
   }
   return undefined
-}
-
-/**
- * The name MkDocs makes from the file: `-` and `_` become spaces, and a name in lower case gets
- * a capital first letter. `index.md` and `README.md` take the name of their folder, and the index
- * of the docs folder is "Home".
- */
-export function titleFromPath(path: string): string {
-  const parts = path.split('/')
-  let name = parts.pop()!.replace(/\.md$/i, '')
-  if (/^(index|readme)$/i.test(name)) {
-    const folder = parts.pop()
-    if (!folder) return 'Home'
-    name = folder
-  }
-  name = name.replace(/[-_]/g, ' ')
-  return name && name.toLowerCase() === name ? name[0]!.toUpperCase() + name.slice(1) : name
 }
 
 /** The name of the page with `text` at `path` (relative to the docs folder). */

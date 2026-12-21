@@ -8,7 +8,20 @@ describe('validateName', () => {
   it('accepts normal names, including umlauts and spaces', () => {
     expect(validateName('Kürbis Suppe')).toBe(true)
   })
-  it.each(['', '  ', '.', '..', '.hidden', 'a/b', 'a\\b', 'a:b', 'a?b'])('rejects %j', (name) => {
+  it.each([
+    '',
+    '  ',
+    '.',
+    '..',
+    '.hidden',
+    'a/b',
+    'a\\b',
+    'a:b',
+    'a?b',
+    'a\u2028b',
+    'a\u2029b',
+    'a\tb',
+  ])('rejects %j', (name) => {
     expect(validateName(name)).not.toBe(true)
   })
 })

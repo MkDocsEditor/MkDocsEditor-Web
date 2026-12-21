@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { blankFrontMatter, parseFrontMatter } from './frontMatter'
+import template from '@/test/data/page-template.json'
+
+import { blankFrontMatter, newPageText, parseFrontMatter, titleFromPath } from './frontMatter'
 import { renderPage } from './render'
 
 const page = (yaml: string, body = '# Inhalt\n') => `---\n${yaml}\n---\n${body}`
@@ -117,5 +119,17 @@ describe('renderPage', () => {
   it('keeps the source lines of the content', () => {
     const { html } = renderPage(page('title: x', 'Erster Absatz.\n'))
     expect(html).toContain('<p data-source-line="3">Erster Absatz.</p>')
+  })
+})
+
+describe('newPageText', () => {
+  // the fixture of the backend, shared with the Android app (docs/page-meta.md, "New pages")
+  it.each(template.cases)('writes the text of a new page at $path', ({ path, text }) => {
+    expect(newPageText(path)).toBe(text)
+  })
+
+  it('keeps a first letter whose capital is two letters', () => {
+    expect(titleFromPath('ßtraße/index.md')).toBe('ßtraße')
+    expect(titleFromPath('äpfel/index.md')).toBe('Äpfel')
   })
 })

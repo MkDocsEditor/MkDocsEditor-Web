@@ -7,6 +7,9 @@ export function validateName(name: string): true | string {
   if (trimmed === '.' || trimmed === '..') return 'This name is not allowed.'
   if (trimmed.startsWith('.')) return 'The name must not start with a dot.'
   if (FORBIDDEN.test(trimmed)) return 'These characters are not allowed: / \\ : * ? " < > |'
+  // the server refuses them: YAML readers end a page title at a line separator, or not
+  if (/[\p{Cc}\u2028\u2029]/u.test(trimmed))
+    return 'The name must not contain line breaks or control characters.'
   return true
 }
 
