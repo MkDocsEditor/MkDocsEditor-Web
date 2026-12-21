@@ -34,12 +34,14 @@ import MoveDialog from '@/components/move/MoveDialog.vue'
 import CreateDialogs from '@/components/tree/CreateDialogs.vue'
 import DeleteDialogs from '@/components/tree/DeleteDialogs.vue'
 import PrintFolderDialog from '@/components/tree/PrintFolderDialog.vue'
+import PendingUploadDialogs from '@/components/resources/PendingUploadDialogs.vue'
 import FeedAudienceSheet from '@/components/tree/FeedAudienceSheet.vue'
 import { canDropInto, dragged, dropTarget } from '@/components/tree/dragState'
 import NavTree from '@/components/tree/NavTree.vue'
 import SearchBar from '@/components/tree/SearchBar.vue'
 import SearchDialog from '@/components/tree/SearchDialog.vue'
-import { signOut } from '@/stores/signOut'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import { signOut, unsyncedAtSignOut } from '@/stores/signOut'
 import { roleLabel } from '@/services/accountRules'
 import { followMovedRoute } from '@/composables/useMovedRedirect'
 import { useAuthStore } from '@/stores/auth'
@@ -52,9 +54,11 @@ import { useSearchHistoryStore } from '@/stores/searchHistory'
 import { useMoveStore } from '@/stores/move'
 import { describeError, useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
 
 const auth = useAuthStore()
 const qr = useQrStore()
+const uploads = useUploadsStore()
 // the menu has "QR codes" on a server with them
 watch(
   () => auth.isLoggedIn,
@@ -159,6 +163,8 @@ watch(
     if (show) live.start({ onUnauthorized: () => auth.endSession() })
     // syncs the search history at start and whenever another account signs in
     if (show) useSearchHistoryStore()
+    // files added in this browser upload in the background, also those of an earlier visit
+    if (show) uploads.start()
     else live.stop()
   },
   { immediate: true },
@@ -225,7 +231,23 @@ watch(
   },
 )
 
+// what waits in this browser: the sign-out keeps it, the dialog only says so
+const signOutText = ref('')
+/** The notice about files of other accounts, closed until the next reload. */
+const foreignDismissed = ref(false)
+const signOutOpen = ref(false)
+
 async function logout(): Promise<void> {
+  const text = await unsyncedAtSignOut()
+  if (text) {
+    signOutText.value = text
+    signOutOpen.value = true
+    return
+  }
+  await confirmedLogout()
+}
+
+async function confirmedLogout(): Promise<void> {
   loggingOut = true
   live.stop()
   try {
@@ -430,16 +452,40 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <v-btn :prepend-icon="mdiRefresh" @click="loadTree">Retry</v-btn>
         </template>
       </v-alert>
+      <v-alert
+        v-if="showWiki && uploads.foreignText && !foreignDismissed"
+        type="info"
+        variant="tonal"
+        density="compact"
+        class="ma-4"
+        closable
+        :text="uploads.foreignText"
+        data-testid="foreign-uploads"
+        @click:close="foreignDismissed = true"
+      >
+        <template #append>
+          <v-btn variant="text" @click="uploads.discarding = true">Discard…</v-btn>
+        </template>
+      </v-alert>
       <router-view v-if="!showWiki || tree.root || route.meta.standalone" />
     </v-main>
 
     <SearchDialog v-if="showWiki" v-model="searchOpen" />
     <MoveDialog v-if="showWiki" />
     <DeleteDialogs v-if="showWiki" />
+    <PendingUploadDialogs v-if="showWiki" />
     <CreateDialogs v-if="showWiki" />
     <PrintFolderDialog v-if="showWiki" />
     <FeedAudienceSheet v-if="showWiki" />
     <ReauthDialog v-if="showShell" />
+    <ConfirmDialog
+      v-model="signOutOpen"
+      title="Sign out?"
+      :text="signOutText"
+      confirm-text="Sign out"
+      data-testid="sign-out-dialog"
+      @confirm="confirmedLogout"
+    />
     <TransferIndicator />
     <NotificationHost />
   </v-app>

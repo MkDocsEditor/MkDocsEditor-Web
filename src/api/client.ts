@@ -20,6 +20,10 @@ import type {
   Pins,
   QrCode,
   QrCodes,
+  Reservation,
+  ReservationItem,
+  ReservationResult,
+  ReservationUpload,
   ResourceModel,
   Revision,
   SearchHistoryChanges,
@@ -110,6 +114,8 @@ export interface RequestInitOptions {
   keepalive?: boolean
   /** Aborts the request, e.g. `AbortSignal.timeout(ms)`. */
   signal?: AbortSignal
+  /** Further request headers (`Content-Range`). */
+  headers?: Record<string, string>
 }
 
 /**
@@ -149,7 +155,7 @@ export class ApiClient {
   async request(method: string, path: string, init: RequestInitOptions = {}): Promise<Response> {
     // The backend needs this header on every changing request (CSRF protection). It also keeps
     // older backends from sending WWW-Authenticate, so the browser shows no login dialog.
-    const headers = new Headers({ 'X-Requested-With': 'XMLHttpRequest' })
+    const headers = new Headers({ ...init.headers, 'X-Requested-With': 'XMLHttpRequest' })
     let body = init.body
     if (init.json !== undefined) {
       headers.set('Content-Type', 'application/json')
@@ -534,6 +540,63 @@ export class ApiClient {
       body: form,
       onUploadProgress: onProgress,
     })
+  }
+
+  /** Registers files before their bytes are sent (`docs/offline-resources.md` section 5). */
+  async registerReservations(
+    items: ReservationItem[],
+    device?: string,
+    signal?: AbortSignal,
+  ): Promise<ReservationResult[]> {
+    const answer = await this.json<{ results: ReservationResult[] }>('POST', '/reservations', {
+      json: { ...(device ? { device } : {}), items },
+      ...(signal ? { signal } : {}),
+    })
+    return answer.results.map((result) =>
+      result.resource
+        ? { ...result, resource: { ...result.resource, type: 'resource' as const } }
+        : result,
+    )
+  }
+
+  /** File registrations that are pending, or finished in the last 24 hours. */
+  async getReservations(): Promise<Reservation[]> {
+    const answer = await this.json<{ reservations: Reservation[] }>('GET', '/reservations')
+    return answer.reservations
+  }
+
+  /**
+   * Sends `chunk`, the bytes from `first` on of a registered file of `size` bytes. The last chunk
+   * is answered with the file (or the reservation's result, when it left the tree right away).
+   */
+  async putReservationContent(
+    reservationId: string,
+    chunk: Blob,
+    first: number,
+    size: number,
+    onProgress?: Progress,
+  ): Promise<ReservationUpload> {
+    const last = first + chunk.size - 1
+    const response = await this.request('PUT', urlPath`/reservations/${reservationId}/content`, {
+      body: chunk,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Range': `bytes ${first}-${last}/${size}`,
+      },
+      onUploadProgress: onProgress,
+    })
+    if (response.status === 204) {
+      return { kind: 'chunk', received: Number(response.headers.get('Reservation-Received')) }
+    }
+    const body = (await response.json()) as ResourceModel | ReservationResult
+    return 'reservationId' in body
+      ? { kind: 'done', resource: null, result: body }
+      : { kind: 'done', resource: { ...body, type: 'resource' }, result: null }
+  }
+
+  /** Gives up a registered file; also fine when the server does not know it. */
+  async cancelReservation(reservationId: string): Promise<void> {
+    await this.request('DELETE', urlPath`/reservations/${reservationId}`)
   }
 
   async renameResource(id: string, name: string): Promise<ResourceModel> {

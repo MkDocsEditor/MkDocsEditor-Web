@@ -9,7 +9,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import LoadError from '@/components/common/LoadError.vue'
 import { useLoad } from '@/composables/useLoad'
 import { plural } from '@/services/names'
-import { signOut } from '@/stores/signOut'
+import { signOut, unsyncedAtSignOut } from '@/stores/signOut'
 import { formatTime } from '@/services/time'
 import { useNotifyStore } from '@/stores/notify'
 
@@ -20,6 +20,9 @@ const router = useRouter()
 const sessions = ref<SessionInfo[]>([])
 const busy = ref(false)
 const confirmOthers = ref(false)
+// signing out this browser: what waits here stays, the dialog only says so
+const signOutText = ref('')
+const confirmSignOut = ref(false)
 
 function isPhone(session: SessionInfo): boolean {
   return /android|iphone|ipad|mobile/i.test(`${session.deviceName} ${session.userAgent ?? ''}`)
@@ -33,10 +36,16 @@ const { loading, loadError, load } = useLoad({
   },
 })
 
-async function revoke(session: SessionInfo): Promise<void> {
+async function revoke(session: SessionInfo, confirmed = false): Promise<void> {
   busy.value = true
   try {
     if (session.current) {
+      const text = confirmed ? '' : await unsyncedAtSignOut()
+      if (text) {
+        signOutText.value = text
+        confirmSignOut.value = true
+        return
+      }
       await signOut()
       await router.push({ name: 'login' })
       return
@@ -49,6 +58,11 @@ async function revoke(session: SessionInfo): Promise<void> {
   } finally {
     busy.value = false
   }
+}
+
+function signOutHere(): void {
+  const current = sessions.value.find((s) => s.current)
+  if (current) void revoke(current, true)
 }
 
 async function revokeOthers(): Promise<void> {
@@ -133,6 +147,14 @@ onMounted(load)
       confirm-text="Sign out"
       danger
       @confirm="revokeOthers"
+    />
+    <ConfirmDialog
+      v-model="confirmSignOut"
+      title="Sign out?"
+      :text="signOutText"
+      confirm-text="Sign out"
+      data-testid="sign-out-dialog"
+      @confirm="signOutHere"
     />
   </v-card>
 </template>

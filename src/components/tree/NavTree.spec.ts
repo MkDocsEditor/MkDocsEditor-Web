@@ -7,7 +7,7 @@ import { ApiClient, setApiClient } from '@/api'
 import { takeCreated } from '@/services/newDocument'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
-import { createFetchMock, json } from '@/test/fetchMock'
+import { createFetchMock, json, reservationsRoute } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 import { mountWithPlugins } from '@/test/mount'
 
@@ -123,10 +123,8 @@ describe('NavTree context menu of a folder', () => {
   })
 
   it('uploads chosen files into the folder', async () => {
-    const { wrapper, requests } = await treeWithDialogs({
-      'POST /resource/s-urlaub/Strand.jpg/': () =>
-        json({ type: 'resource', id: 'r-strand', name: 'Strand.jpg', filesize: 3, modtime: '' }),
-    })
+    const reservations = reservationsRoute()
+    const { wrapper } = await treeWithDialogs(reservations.routes)
     const input = document.querySelector('[data-testid="tree-file-input"]') as HTMLInputElement
     const click = vi.spyOn(input, 'click').mockImplementation(() => {})
     await pick(wrapper, 's-urlaub', 'item-upload')
@@ -136,14 +134,8 @@ describe('NavTree context menu of a folder', () => {
       configurable: true,
     })
     input.dispatchEvent(new Event('change'))
-    await vi.waitFor(() =>
-      expect(
-        requests.some((r) => r.method === 'POST' && r.url.includes('/resource/s-urlaub/')),
-      ).toBe(true),
-    )
-    await vi.waitFor(() =>
-      expect(useNotifyStore().queue.map((n) => n.text)).toContain('Uploaded “Strand.jpg”'),
-    )
+    await vi.waitFor(() => expect(reservations.items[0]?.path).toBe('Urlaub/Strand.jpg'))
+    expect(useNotifyStore().queue.map((n) => n.text)).toContain('Added “Strand.jpg”')
     wrapper.unmount()
   })
 })

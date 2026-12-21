@@ -67,8 +67,17 @@ export async function openAdminUsers(page: Page): Promise<void> {
   await settingsSection(page, 'users')
 }
 
-export async function logout(page: Page): Promise<void> {
+/**
+ * Signs out. `unsynced`: what the dialog says waits in this browser ("1 page will sync…"), which
+ * is then confirmed; without it, no dialog may come.
+ */
+export async function logout(page: Page, unsynced?: RegExp): Promise<void> {
   await accountMenu(page, 'menu-logout')
+  if (unsynced) {
+    const dialog = page.getByRole('dialog').filter({ hasText: 'Sign out?' })
+    await expect(dialog).toContainText(unsynced)
+    await dialog.getByTestId('confirm-button').click()
+  }
   await expect(page).toHaveURL(/\/login/)
 }
 

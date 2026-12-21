@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {
   mdiAccountGroupOutline,
+  mdiCloseCircleOutline,
+  mdiRefresh,
   mdiDelete,
   mdiDownload,
   mdiFileDocumentPlusOutline,
@@ -21,10 +23,12 @@ import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useMoveStore } from '@/stores/move'
 import { usePinsStore } from '@/stores/pins'
+import { useUploadsStore } from '@/stores/uploads'
 
 /**
  * New page, folder and upload (folders only), print (folders only), pin (pages only), download
- * (files only), rename, move and delete of an item, as entries of a menu.
+ * (files only), rename, move and delete of an item, as entries of a menu. A file the server does
+ * not have yet offers saving it, trying again after a failure and cancelling its upload instead.
  */
 defineProps<{ item: TreeItem }>()
 
@@ -36,6 +40,7 @@ const audiences = useFeedAudiencesStore()
 audiences.ensureLoaded()
 // readers cannot add anything; the server refuses it too
 const auth = useAuthStore()
+const uploads = useUploadsStore()
 </script>
 
 <template>
@@ -85,7 +90,29 @@ const auth = useAuthStore()
     />
     <v-divider />
   </template>
-  <template v-if="item.type === 'resource'">
+  <template v-if="item.type === 'resource' && item.pending">
+    <v-list-item
+      :prepend-icon="mdiDownload"
+      title="Save file elsewhere"
+      data-testid="item-download"
+      @click="downloadResource(item)"
+    />
+    <v-list-item
+      v-if="item.pending.state === 'rejected'"
+      :prepend-icon="mdiRefresh"
+      title="Try again"
+      data-testid="item-upload-retry"
+      @click="uploads.retry(item.pending.reservationId)"
+    />
+    <v-list-item
+      :prepend-icon="mdiCloseCircleOutline"
+      title="Cancel upload…"
+      base-color="error"
+      data-testid="item-upload-cancel"
+      @click="uploads.askCancel(item)"
+    />
+  </template>
+  <template v-if="item.type === 'resource' && !item.pending">
     <v-list-item
       :prepend-icon="mdiDownload"
       title="Download"
@@ -105,23 +132,25 @@ const auth = useAuthStore()
     />
     <v-divider />
   </template>
-  <v-list-item
-    :prepend-icon="mdiPencil"
-    title="Rename…"
-    data-testid="item-rename"
-    @click="move.rename(item)"
-  />
-  <v-list-item
-    :prepend-icon="mdiFolderMoveOutline"
-    title="Move to…"
-    data-testid="item-move"
-    @click="move.open(item)"
-  />
-  <v-list-item
-    :prepend-icon="mdiDelete"
-    title="Delete…"
-    base-color="error"
-    data-testid="item-delete"
-    @click="actions.remove(item)"
-  />
+  <template v-if="item.type !== 'resource' || !item.pending">
+    <v-list-item
+      :prepend-icon="mdiPencil"
+      title="Rename…"
+      data-testid="item-rename"
+      @click="move.rename(item)"
+    />
+    <v-list-item
+      :prepend-icon="mdiFolderMoveOutline"
+      title="Move to…"
+      data-testid="item-move"
+      @click="move.open(item)"
+    />
+    <v-list-item
+      :prepend-icon="mdiDelete"
+      title="Delete…"
+      base-color="error"
+      data-testid="item-delete"
+      @click="actions.remove(item)"
+    />
+  </template>
 </template>

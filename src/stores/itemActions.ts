@@ -3,7 +3,7 @@ import { ref } from 'vue'
 
 import type { ResourceModel, SectionModel, TreeItem } from '@/api'
 import { useNotifyStore } from '@/stores/notify'
-import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
 
 /** A page or folder being named for a folder. */
 export interface Creating {
@@ -24,20 +24,22 @@ export const useItemActionsStore = defineStore('itemActions', () => {
   /** The folder being printed (`PrintFolderDialog`). */
   const printingFolder = ref<SectionModel | null>(null)
 
-  /** Uploads `files` into `section` and says how it went. */
+  /**
+   * Adds `files` to `section`: they show at once and upload in the background (`uploads`), also
+   * offline.
+   */
   async function upload(section: SectionModel, files: File[]): Promise<ResourceModel[]> {
     if (files.length === 0) return []
     const notify = useNotifyStore()
     try {
-      const created = await useTreeStore().uploadFiles(section.id, files)
-      notify.success(
-        created.length === 1
-          ? `Uploaded “${created[0]!.name}”`
-          : `Uploaded ${created.length} files`,
-      )
+      const created = await useUploadsStore().stage(section.id, files)
+      if (created.length > 0)
+        notify.success(
+          created.length === 1 ? `Added “${created[0]!.name}”` : `Added ${created.length} files`,
+        )
       return created
     } catch (error) {
-      notify.error(error, 'Upload failed', () => void upload(section, files))
+      notify.error(error, 'Adding the files failed', () => void upload(section, files))
       return []
     }
   }

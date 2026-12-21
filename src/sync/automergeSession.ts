@@ -55,6 +55,10 @@ export interface AutomergeSessionOptions {
   clientName?: string
   /** The features of the server, for `presence-indexes`; none without. */
   features?: Promise<readonly string[]>
+  /** Waited for before every connect, after a rename: the uploads' gate. */
+  beforeConnect?: () => Promise<void>
+  /** The session's actor in the page changed (a new epoch): files linked from it register again. */
+  onActorChanged?: (documentId: string, actorId: string, epoch: string) => void
 }
 
 const DEFAULT_TIMING = {
@@ -148,7 +152,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     api: options.api,
     documentId: () => documentId,
     hasDocument: () => doc !== null,
-    beforeConnect: () => renaming,
+    beforeConnect: async () => {
+      await renaming
+      await options.beforeConnect?.()
+    },
     hello: (ticket) => {
       const hello: Record<string, unknown> = {
         type: 'hello',
@@ -479,10 +486,13 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           })
         }
       }
+      const previousActor = doc ? actorId : null
       actorId = A.getActorId(next)
       serverHeads = A.getHeads(loaded)
       doc = next
       epoch = serverEpoch
+      if (previousActor !== null && previousActor !== actorId)
+        options.onActorChanged?.(documentId, actorId, serverEpoch)
       authors.reset()
       // a new lineage: announced changes and their hashes mean nothing here
       agentChanges.clear()
@@ -604,6 +614,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     ready,
     getText: text,
     sharedRevision: () => (serverHeads.length > 0 ? [...serverHeads].sort().join('.') : null),
+    linkSource: () => (epoch ? { documentId, actorId, epoch } : null),
     applyLocalChanges(changes) {
       if (!doc || changes.length === 0) return
       if (readOnly || status.value.connection === 'closed') return

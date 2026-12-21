@@ -80,6 +80,8 @@ import { useNotifyStore } from '@/stores/notify'
 import { usePageMetaStore } from '@/stores/pageMeta'
 import { useQrStore } from '@/stores/qr'
 import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
+import type { LinkSource } from '@/stores/uploads'
 
 import { connectionBadge } from './document/connectionBadge'
 import { useChangesSinceVisit } from './document/useChangesSinceVisit'
@@ -93,6 +95,7 @@ import { useSearchText } from './document/useSearchText'
 const props = defineProps<{ id: string }>()
 
 const tree = useTreeStore()
+const uploads = useUploadsStore()
 const notify = useNotifyStore()
 const router = useRouter()
 const { mobile } = useDisplay()
@@ -252,6 +255,12 @@ const memory = useViewMemory({
 const { selectedText, replaceSelection, insertSnippets, reveal, revealLine, revealEnd } =
   useEditorInsertion(editorView, () => text.value, showEditor)
 
+/** Who inserts links to new files here, for their registration; null before the first sync. */
+function linkSource(): LinkSource | null {
+  const source = session.value?.linkSource()
+  return source ? { ...source, path: tree.path(props.id) || `${page.value?.name}.md` } : null
+}
+
 /** Pasted or dropped files go into the folder of the page. */
 const uploading = ref(0)
 async function upload(files: File[]): Promise<string[]> {
@@ -259,7 +268,7 @@ async function upload(files: File[]): Promise<string[]> {
   if (!folder) return []
   uploading.value++
   try {
-    const created = await tree.uploadFiles(folder, files)
+    const created = await uploads.stage(folder, files, linkSource())
     // images get the width last chosen in the picker, if they are wider
     const width = imageWidth.value
     return await Promise.all(
@@ -980,6 +989,7 @@ async function share(): Promise<void> {
       v-model="resourceOpen"
       :document-id="id"
       :selection="pickerSelection"
+      :link-source="linkSource"
       @insert="insertFromPicker"
     />
     <PageQrDialog

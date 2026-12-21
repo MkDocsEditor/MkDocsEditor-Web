@@ -1,8 +1,13 @@
 import { afterEach, vi } from 'vitest'
 
 import { setApiClient } from '@/api'
+import { setUploadQueue } from '@/sync/uploadQueue'
 
-afterEach(() => setApiClient(null))
+afterEach(() => {
+  setApiClient(null)
+  // a fresh upload queue in memory for the next test
+  setUploadQueue(null)
+})
 
 // vi.waitFor gives up after 1 s by default, which a busy machine (CI, parallel runs) exceeds
 // while rendering. It returns as soon as the condition holds, so a longer limit costs nothing.

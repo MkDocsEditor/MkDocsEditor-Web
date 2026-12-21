@@ -144,17 +144,36 @@ describe('tree store', () => {
     expect(store.section('s-urlaub')).toBeUndefined()
   })
 
-  it('uploads files under free names and reloads the tree', async () => {
-    const { requests } = backend()
+  it('shows files that are only in this browser in their folders, the tree files first', async () => {
+    backend()
     const store = useTreeStore()
     await store.load()
-    const files = [new File(['a'], 'logo.png'), new File(['b'], 'logo.png')]
-    const created = await store.uploadFiles('root', files)
-    expect(created.map((r) => r.name)).toEqual(['logo (2).png', 'logo (3).png'])
-    expect(store.get('r3')).toBeDefined()
-    const upload = requests.find((r) => r.method === 'POST')!
-    expect(upload.body).toBeInstanceOf(FormData)
-    expect(((upload.body as FormData).get('file') as File).name).toBe('logo (2).png')
+    const staged = (id: string, path: string) => ({
+      type: 'resource' as const,
+      id,
+      name: path.split('/').pop()!,
+      path,
+      filesize: 1,
+      modtime: '',
+      pending: { reservationId: id, state: 'staged' as const },
+    })
+    store.setPending([
+      staged('staged:a', 'Rezepte/Kuchen/neu.png'),
+      // the tree has a file of that name: it wins
+      staged('staged:b', 'Rezepte/Kuchen/apfel.png'),
+      // a folder the tree does not have
+      staged('staged:c', 'Nowhere/x.png'),
+    ])
+    expect(store.parentOf('staged:a')?.id).toBe('s-kuchen')
+    expect(store.resolve('s-kuchen', 'neu.png')?.id).toBe('staged:a')
+    expect(store.resolve('s-kuchen', 'apfel.png')?.id).toBe('r-apfel')
+    expect(store.get('staged:c')).toBeUndefined()
+    // sections without new files stay the same objects
+    const urlaub = store.section('s-urlaub')
+    store.setPending([staged('staged:a', 'Rezepte/Kuchen/neu.png')])
+    expect(store.section('s-urlaub')).toBe(urlaub)
+    store.setPending([])
+    expect(store.get('staged:a')).toBeUndefined()
   })
 
   it('keeps the error of a failed load', async () => {

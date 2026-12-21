@@ -6,7 +6,7 @@ import { createFetchMock } from '@/test/fetchMock'
 
 import { PrintPictures, isPhoto, printDocumentHtml, printFolder, printPage } from './printPage'
 import type { PrintPageOptions } from './printPage'
-import { clearResourceUrls, resourceObjectUrl } from './resourceUrls'
+import { clearResourceUrls, resourceObjectUrl, setLocalBytes } from './resourceUrls'
 
 const resource = (fields: Partial<ResourceModel>): ResourceModel => ({
   type: 'resource',
@@ -69,6 +69,19 @@ describe('PrintPictures', () => {
     const original = await resourceObjectUrl(resource({}))
     expect(await pictures().image(resource({}))).toBe(original)
     expect(paths(mock)).toEqual(['/resource/r1/content/'])
+  })
+
+  it('takes a file the server does not have yet from this browser', async () => {
+    const mock = api()
+    setLocalBytes(async () => new Blob(['local']))
+    const pending = resource({
+      id: 'staged:r-9',
+      pending: { reservationId: 'r-9', state: 'staged' },
+    })
+    expect(await pictures().image(pending)).toMatch(/^blob:/)
+    expect(await pictures().still({ ...pending, name: 'part.stl' })).toBeNull()
+    expect(paths(mock)).toEqual([])
+    setLocalBytes(null)
   })
 
   it('prints line art as the original', async () => {

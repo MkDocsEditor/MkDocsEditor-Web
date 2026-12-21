@@ -28,6 +28,40 @@ export function uniqueName(section: SectionModel, name: string): string {
 }
 
 /**
+ * A name that says nothing about the file: a pasted `image.png`, a screenshot, a camera's
+ * `IMG_1234.jpg`. Two such files of different people collide easily.
+ */
+export function isGenericName(name: string): boolean {
+  const stem = name.replace(/\.[^.]+$/, '').trim()
+  return (
+    /^(image|img|screenshot|screen shot|bildschirmfoto|photo|foto|picture|bild|pasted|clipboard|unnamed|untitled|file|download|blob)\b/i.test(
+      stem,
+    ) ||
+    /^(IMG|DSC|DSCN|DSCF|PXL|MVIMG|VID|PANO|P\d{3}|DCIM|GOPR|WhatsApp)[-_ ]/i.test(stem) ||
+    /^[\d_ -]+$/.test(stem)
+  )
+}
+
+/**
+ * The name a new file gets in the wiki (`docs/offline-resources.md` of the backend, section 4):
+ * offline, or with a generic name, 4 hex digits of its reservation id go before the extension
+ * (`image-3fa2.png`), so that files of different people do not collide; otherwise the name stays,
+ * made unique in the folder.
+ */
+export function stagedName(
+  section: SectionModel,
+  name: string,
+  reservationId: string,
+  offline: boolean,
+): string {
+  if (!offline && !isGenericName(name)) return uniqueName(section, name)
+  const ext = name.slice(name.length - extensionOf(name).length)
+  const base = ext ? name.slice(0, -(ext.length + 1)) : name
+  const tag = reservationId.replace(/-/g, '').slice(0, 4)
+  return uniqueName(section, ext ? `${base}-${tag}.${ext}` : `${base}-${tag}`)
+}
+
+/**
  * Markdown that embeds (images) or links (other files) a resource, like the backend's
  * `GET /link/`: `![name without extension](dest)` or `[file name](dest)`. The destination
  * defaults to a file in the same folder.

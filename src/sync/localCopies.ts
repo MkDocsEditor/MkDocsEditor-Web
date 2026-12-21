@@ -1,4 +1,6 @@
 import { currentAccount } from './account'
+import { loadAutomerge, sameHeads } from './automerge'
+import type { DocContent } from './automerge'
 import { accountStore, getOfflineStore, unownedStore } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
 
@@ -31,4 +33,36 @@ export function localCopies(): LocalCopies {
 export function movableCopies(): OfflineStore[] {
   const { store, unowned } = localCopies()
   return unowned ? [store, unowned] : [store]
+}
+
+/**
+ * How many pages have edits in this browser that the server does not have yet, for the current
+ * user. A copy that cannot be read counts too: its edits are not lost either. `open` has what
+ * the sessions open in this tab know (`openSessionsUnsynced`), which wins over their copies.
+ */
+export async function countUnsyncedCopies(
+  open: ReadonlyMap<string, boolean> = new Map(),
+): Promise<number> {
+  const unsynced = new Set([...open].filter(([, edited]) => edited).map(([id]) => id))
+  const copies = []
+  for (const store of movableCopies()) {
+    for (const id of await store.keys()) {
+      if (open.has(id)) continue
+      const copy = await store.get(id)
+      if (copy) copies.push(copy)
+    }
+  }
+  if (copies.length > 0) {
+    const A = await loadAutomerge()
+    for (const copy of copies) {
+      try {
+        const doc = A.load<DocContent>(copy.bytes)
+        if (!sameHeads(A.getHeads(doc), copy.serverHeads)) unsynced.add(copy.documentId)
+      } catch (error) {
+        console.warn(`mkdocseditor: could not read the stored copy of ${copy.documentId}`, error)
+        unsynced.add(copy.documentId)
+      }
+    }
+  }
+  return unsynced.size
 }

@@ -16,6 +16,7 @@ import ShowInTreeItem from '@/components/tree/ShowInTreeItem.vue'
 import FeedAudienceIndicator from '@/components/tree/FeedAudienceIndicator.vue'
 import ItemBreadcrumbs from '@/components/tree/ItemBreadcrumbs.vue'
 import SyncStatus from '@/components/tree/SyncStatus.vue'
+import PendingIcon from '@/components/resources/PendingIcon.vue'
 import ResourceThumb from '@/components/resources/ResourceThumb.vue'
 import { colorFor, formatSize } from '@/services/icons'
 import { statusIcon, statusLabel } from '@/services/materialIcons'
@@ -28,6 +29,7 @@ import { useMovedRedirect } from '@/composables/useMovedRedirect'
 import { useNotifyStore } from '@/stores/notify'
 import { usePageMetaStore } from '@/stores/pageMeta'
 import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
 import { sortByName, sortByText } from '@/services/treeIndex'
 
 const props = defineProps<{ id?: string }>()
@@ -38,6 +40,7 @@ const notify = useNotifyStore()
 const pageMeta = usePageMetaStore()
 const actions = useItemActionsStore()
 const audiences = useFeedAudiencesStore()
+const uploads = useUploadsStore()
 audiences.ensureLoaded()
 
 const section = computed(() =>
@@ -62,12 +65,20 @@ const entries = computed<TreeItem[]>(() =>
     : [],
 )
 
+/** "2 files are not on the server yet", or ''. */
+const pendingText = computed(() => {
+  const count = section.value?.resources.filter((r) => r.pending).length ?? 0
+  if (count === 0) return ''
+  return `${plural(count, 'file')} ${count === 1 ? 'is' : 'are'} not on the server yet.`
+})
+
 function subtitle(item: TreeItem): string {
   if (item.type === 'section') {
     const count = item.subsections.length + item.documents.length + item.resources.length
     return plural(count, 'item')
   }
-  if (item.type === 'resource') return formatSize(item.filesize)
+  if (item.type === 'resource')
+    return item.pending ? uploads.label(item) : formatSize(item.filesize)
   return pageMeta.meta(item.id).description ?? ''
 }
 
@@ -150,6 +161,13 @@ function onDrop(event: DragEvent): void {
           </ItemActionsMenu>
         </template>
         <SyncStatus class="mt-1" />
+        <div
+          v-if="pendingText"
+          class="text-body-medium text-medium-emphasis mt-1"
+          data-testid="section-pending"
+        >
+          {{ pendingText }}
+        </div>
         <FeedAudienceIndicator v-if="!isRoot" :item="section" labelled class="mt-2" />
       </PageHeader>
       <v-progress-linear
@@ -202,6 +220,7 @@ function onDrop(event: DragEvent): void {
             >
               {{ statusLabel(pageMeta.meta(item.id).status!) }}
             </v-chip>
+            <PendingIcon v-if="item.type === 'resource'" :resource="item" class="mr-2" />
             <OnlineAvatars
               v-if="item.type === 'document'"
               :users="live.usersOf(item.id)"
@@ -209,7 +228,7 @@ function onDrop(event: DragEvent): void {
             />
             <ItemActionsMenu :item="item">
               <v-list-item
-                v-if="item.type === 'resource'"
+                v-if="item.type === 'resource' && !item.pending"
                 :prepend-icon="mdiOpenInNew"
                 title="Open in a new tab"
                 @click="open(item)"

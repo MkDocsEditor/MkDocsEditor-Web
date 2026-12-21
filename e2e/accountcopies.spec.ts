@@ -34,7 +34,8 @@ async function aliceLeavesUnsyncedEdits(page: Page, id: string) {
     'title',
     'Offline – changes stay here',
   )
-  await logout(page)
+  // the sign-out keeps them, and says so
+  await logout(page, /1 page will sync at your next sign-in/)
   // the copy is written when the session closes
   await expect.poll(() => storedCopyText(page, id)).toBe(`Server.${OFFLINE}`)
   sockets.unblock()
