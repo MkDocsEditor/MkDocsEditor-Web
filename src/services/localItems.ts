@@ -8,6 +8,7 @@ const REASONS: Record<string, string> = {
   'invalid-document': 'The server cannot take this page',
   'foreign-actor': 'Written in another account',
   'not-allowed': 'You may not create it',
+  refused: 'The server refused it',
 }
 
 /**
@@ -15,7 +16,10 @@ const REASONS: Record<string, string> = {
  * server yet", or why the server refused it.
  */
 export function localLabel(local: LocalItem): string {
-  if (local.state !== 'rejected') return 'Not on the server yet'
+  if (local.state !== 'rejected')
+    return local.reason === 'quota'
+      ? 'Not on the server yet: too many new pages and folders, it is tried again later'
+      : 'Not on the server yet'
   const reason = (local.reason && REASONS[local.reason]) ?? local.message ?? local.reason
   return reason ? `Failed: ${reason}` : 'Failed'
 }

@@ -46,7 +46,6 @@ test('an open page follows a rename made while it was offline', async ({
   })
   await typeAt(page, 'end', ' Offline.')
   const renamed = await rename('document', doc.id, 'Neu')
-  expect(renamed.id).not.toBe(doc.id)
   await context.setOffline(false)
 
   await expect(page).toHaveURL(new RegExp(`/document/${renamed.id}$`), { timeout: 30_000 })

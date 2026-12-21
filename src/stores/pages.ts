@@ -3,6 +3,7 @@ import { ref, shallowRef, triggerRef } from 'vue'
 
 import { ApiError, useApi } from '@/api'
 import type { DocumentModel, SectionModel } from '@/api'
+import { localPageText } from '@/sync/localPages'
 import { wikiCopy } from '@/sync/wikiCopy'
 import type { StoredPage } from '@/sync/wikiCopy'
 
@@ -45,7 +46,18 @@ export const usePagesStore = defineStore('pages', () => {
     }
     triggerRef(pages)
 
-    // pages of this browser the server does not have yet: their text comes from here (`edited`)
+    // pages of this browser the server does not have yet: their text comes from here (`edited`),
+    // after a reload from their stored copy
+    for (const { id } of documents.filter((d) => d.local && !pages.value.has(d.id))) {
+      const text = await localPageText(id).catch((error: unknown) => {
+        console.warn('mkdocseditor: could not read a new page for the search', id, error)
+        return null
+      })
+      if (current !== generation) return
+      if (text !== null && !pages.value.has(id)) pages.value.set(id, { text, modtime: '' })
+    }
+    triggerRef(pages)
+
     const outdated = documents.filter(
       (d) => !d.local && pages.value.get(d.id)?.modtime !== d.modtime,
     )

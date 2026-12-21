@@ -10,22 +10,27 @@ import { useNotifyStore } from '@/stores/notify'
 import { usePagesStore } from '@/stores/pages'
 import { useTreeStore } from '@/stores/tree'
 import { useUploadsStore } from '@/stores/uploads'
+import { downloadText } from '@/services/clipboard'
 import {
   cleanUpPages,
   createLocalFolder,
   createLocalPage,
   discardPage,
+  localPageText,
   onPages,
   ownPages,
   retryPage,
+  setPageContext,
 } from '@/sync/localPages'
 import type { DiscardOutcome } from '@/sync/localPages'
-import { pageQueue } from '@/sync/pageQueue'
+import { landedElsewhere, pageQueue } from '@/sync/pageQueue'
 import type { StagedPage } from '@/sync/pageQueue'
-import { registerStaged } from '@/sync/uploads'
+import { registerStaged, reopenGate } from '@/sync/uploads'
 
 /** After a registration that could not reach the server, the next one starts this much later. */
 const RETRY_MS = 60_000
+/** Pages and folders that got a new reservation id go again at once, this often in a run. */
+const MAX_RENEWALS = 5
 
 /**
  * Pages and folders created in this browser (`docs/offline-resources.md` of the backend,
@@ -46,10 +51,15 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     records.value.filter((r) => r.state === 'rejected' && !r.dismissed),
   )
 
-  watch(records, (next) =>
+  /** Pages the server created under another name, because theirs was taken. */
+  const keptBoth = computed(() => records.value.filter((r) => landedElsewhere(r) && !r.dismissed))
+
+  watch([records, () => tree.loadedFrom], ([next, loadedFrom]) =>
     tree.setLocal(
       next
         .filter((r) => !r.discarded)
+        // the server's tree has them, or they moved or went since
+        .filter((r) => r.state !== 'done' || (loadedFrom ?? 0) < (r.doneAt ?? 0))
         .map((r): LocalTreeItem => ({
           type: r.type,
           id: r.finalId ?? r.reservationId,
@@ -80,19 +90,28 @@ export const useLocalPagesStore = defineStore('localPages', () => {
       return running
     }
     clearTimeout(retryTimer)
+    const staged = () => records.value.filter((r) => r.state === 'staged' && !r.discarded)
     running = (async () => {
+      let renewals = 0
       do {
         again = false
         await refresh()
-        if (!records.value.some((r) => r.state === 'staged')) return
+        const before = new Set(staged().map((r) => r.reservationId))
+        if (before.size === 0) return
         try {
           await registerStaged()
         } catch (error) {
           if (!(error instanceof ApiError && error.isNetworkError))
             console.warn('mkdocseditor: registering the new pages failed', error)
-          retryTimer = setTimeout(() => void run(), RETRY_MS)
         }
         await refresh()
+        const left = staged()
+        if (left.some((r) => !before.has(r.reservationId)) && ++renewals <= MAX_RENEWALS)
+          again = true
+        else if (left.length > 0) {
+          clearTimeout(retryTimer)
+          retryTimer = setTimeout(() => void run(), RETRY_MS)
+        }
         // files that waited for these pages go now
         void useUploadsStore().run()
       } while (again)
@@ -100,21 +119,45 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     return running
   }
 
+  /** Loads the tree until it is one the server sent after it created `created`. */
+  async function loadTreeWith(created: StagedPage): Promise<void> {
+    // a load that was running already may have started before
+    for (let i = 0; i < 2 && (tree.loadedFrom ?? 0) < (created.doneAt ?? 0); i++) await tree.load()
+  }
+
+  /** Folders that got a new id before the server had them, for routes that name the old one. */
+  const renewedIds = shallowRef<ReadonlyMap<string, string>>(new Map())
+
+  /** The id a route should name instead of `id`: of a folder joined or registered anew. */
+  function currentId(id: string): string {
+    const renewed = renewedIds.value.get(id)
+    if (renewed !== undefined) return currentId(renewed)
+    return record(id)?.finalId ?? id
+  }
+
   /** Starts watching the queue and registering; once, when the wiki is shown. */
   function start(): void {
     if (started) return
     started = true
     pageQueue().onChange(() => void refresh())
+    setPageContext({
+      pathOf: (id) => tree.path(id) || undefined,
+      connectionLost: () => useLiveStore().connectionLost,
+    })
     onPages({
-      done: () => {
-        void tree
-          .load()
+      done: (created) => {
+        void refresh()
+          .then(() => loadTreeWith(created))
           .catch((error: unknown) => {
             console.warn('mkdocseditor: could not load the tree after a new page', error)
           })
-          .then(refresh)
       },
-      renewed: (oldId, newId) => usePagesStore().moved(oldId, newId),
+      renewed: (oldId, newId) => {
+        renewedIds.value = new Map(renewedIds.value).set(oldId, newId)
+        usePagesStore().moved(oldId, newId)
+        // an open page gets its new id from its session, maybe long after the registration
+        if (!running) void run()
+      },
     })
     window.addEventListener('online', () => void run())
     // the live connection is back, or another account signed in
@@ -125,7 +168,9 @@ export const useLocalPagesStore = defineStore('localPages', () => {
         else void refresh()
       },
     )
-    void cleanUpPages()
+    // shown at once; the cleanup may wait for copies
+    void refresh()
+      .then(() => cleanUpPages())
       .catch((error: unknown) => console.warn('mkdocseditor: could not clean up new pages', error))
       .then(refresh)
       .then(run)
@@ -139,6 +184,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     const path = parentPath ? `${parentPath}/${name}.md` : `${name}.md`
     const created = await createLocalPage(path)
     usePagesStore().edited(created.reservationId, newPageText(path))
+    reopenGate()
     await refresh()
     void run()
     return created.reservationId
@@ -148,6 +194,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
   async function createFolder(parentPath: string, name: string): Promise<string> {
     const path = parentPath ? `${parentPath}/${name}` : name
     const created = await createLocalFolder(path)
+    reopenGate()
     await refresh()
     void run()
     return created.reservationId
@@ -156,11 +203,25 @@ export const useLocalPagesStore = defineStore('localPages', () => {
   /** "Try again", or "Create again" for a page the server deleted since it was registered. */
   async function retry(id: string): Promise<void> {
     await retryPage(id)
+    reopenGate()
     await refresh()
     void run()
   }
 
-  /** Closes the notice of a refused page or folder; it stays in the tree until discarded. */
+  /** Saves the text of a refused page as a file. */
+  async function saveAsFile(record: StagedPage): Promise<void> {
+    const text = await localPageText(record.reservationId)
+    if (text === null) {
+      useNotifyStore().error(new Error('The page is not in this browser any more.'))
+      return
+    }
+    downloadText(record.path.split('/').pop() ?? record.path, text)
+  }
+
+  /**
+   * Closes a notice: a refused page or folder stays in the tree until discarded, and one that
+   * got another name keeps it.
+   */
   async function dismiss(id: string): Promise<void> {
     await pageQueue().patch(id, { dismissed: true })
     await refresh()
@@ -183,7 +244,10 @@ export const useLocalPagesStore = defineStore('localPages', () => {
   return {
     records,
     notices,
+    keptBoth,
     record,
+    currentId,
+    saveAsFile,
     start,
     run,
     refresh,

@@ -45,8 +45,8 @@ async function create(name: string): Promise<void> {
   const fileName = target.kind === 'section' ? name : stripMarkdownExtension(name)
   const taken =
     target.kind === 'section'
-      ? parent.subsections.some((s) => s.name.toLowerCase() === fileName.toLowerCase())
-      : parent.documents.some((d) => d.name.toLowerCase() === fileName.toLowerCase())
+      ? parent.subsections.some((s) => s.name === fileName)
+      : parent.documents.some((d) => d.name === fileName)
   // the dialog says so, as for a name the server refuses
   if (taken) throw new ApiError('This name already exists.', 409)
   const parentPath = tree.path(parent.id)

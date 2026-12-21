@@ -54,6 +54,8 @@ export const useTreeStore = defineStore('tree', () => {
   const error = ref<unknown>(null)
   /** When the tree was last loaded, as milliseconds; null until it was. */
   const lastSync = ref<number | null>(null)
+  /** When the request started whose tree this is: it has what the server created before. */
+  const loadedFrom = ref<number | null>(null)
   const index = computed<TreeIndex>(() =>
     root.value ? indexTree(root.value) : { items: new Map(), parents: new Map() },
   )
@@ -78,10 +80,12 @@ export const useTreeStore = defineStore('tree', () => {
       const current = generation
       const copy = wikiCopy()
       loading.value = true
+      const startedAt = Date.now()
       try {
         const loaded = await useApi().getTree()
         if (current !== generation) return
         serverRoot.value = loaded
+        loadedFrom.value = startedAt
         error.value = null
         lastSync.value = Date.now()
         void copy.putTree({ root: loaded, syncedAt: lastSync.value })
@@ -270,6 +274,7 @@ export const useTreeStore = defineStore('tree', () => {
     loading.value = false
     serverRoot.value = null
     lastSync.value = null
+    loadedFrom.value = null
     error.value = null
   }
 
@@ -279,6 +284,7 @@ export const useTreeStore = defineStore('tree', () => {
     loading,
     error,
     lastSync,
+    loadedFrom,
     load,
     ensureLoaded,
     get,
@@ -298,12 +304,8 @@ export const useTreeStore = defineStore('tree', () => {
     setPending,
     setHidden,
     setLocal,
-    createSection: (parentId: string, name: string) =>
-      mutate(() => api().createSection(parentId, name)),
     renameSection: (id: string, name: string) => mutate(() => api().renameSection(id, name)),
     deleteSection: (id: string, force = false) => mutate(() => api().deleteSection(id, force)),
-    createDocument: (parentId: string, name: string) =>
-      mutate(() => api().createDocument(parentId, name)),
     renameDocument: (id: string, name: string) => mutate(() => api().renameDocument(id, name)),
     deleteDocument: (id: string, force = false) => mutate(() => api().deleteDocument(id, force)),
     renameResource: (id: string, name: string) => mutate(() => api().renameResource(id, name)),

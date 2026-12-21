@@ -4,9 +4,10 @@ import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { Browser, TestInfo } from '@playwright/test'
 
+import { logout } from './accounts'
 import { backendBinary, createWiki, startBackend, TMP, writeConfig } from './backend'
 import type { RunningBackend } from './backend'
-import { bearerToken, editorText, forgetBearer, login, typeAt } from './helpers'
+import { bearerToken, editorText, forgetBearer, login, openFiles, typeAt } from './helpers'
 import { backendBase, extraBackendPort, USERS } from './ports'
 import { setStoredServerHeads, storedCopyText } from './storedCopies'
 
@@ -33,22 +34,25 @@ async function epochBackend(name: string) {
     port,
     file,
     docId,
-    content: async () =>
+    content: async (id = docId) =>
       (
-        await fetch(`${baseUrl}/document/${docId}/content/`, {
+        await fetch(`${baseUrl}/document/${id}/content/`, {
           headers: { Authorization: auth },
         })
       ).text(),
-    /** The server loses its state, and the file gets `appended` on disk meanwhile. */
-    async loseState(appended: string) {
+    /**
+     * The server loses its state, and the file gets `appended` on disk meanwhile. The accounts,
+     * the sessions and the ids of the items stay.
+     */
+    async loseState(appended: string, changed = file) {
       await backend.stop()
-      // the document state goes, the accounts and sessions (auth.db, auth.key) stay
+      // the document state goes; auth.db, auth.key, items.db and items.migrated stay
       const stateDir = path.join(wiki, '.mkdocseditor')
       for (const entry of readdirSync(stateDir)) {
-        if (!/^auth\./.test(entry))
+        if (!/^(auth|items)\./.test(entry))
           rmSync(path.join(stateDir, entry), { recursive: true, force: true })
       }
-      appendFileSync(file, appended)
+      appendFileSync(changed, appended)
       backend = await startBackend(bin, config, workDir, port)
     },
     stop: () => backend.stop(),
@@ -164,6 +168,85 @@ test('offline edits of a copy without server heads are kept aside in a new epoch
     await again.getByTestId('confirm-button').click()
     await expect(again.getByTestId('kept-copies')).toHaveCount(0)
     await expect.poll(() => storedCopyText(again, server.docId, true)).toBeNull()
+  } finally {
+    await server.stop()
+  }
+})
+
+test('a page created offline keeps its kept copies: they are offered in the page, only to its author', async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000)
+  const server = await epochBackend(`epoch-local-${testInfo.project.name}`)
+  try {
+    const context = await clientOf(browser, testInfo, server.port)
+    const page = await context.newPage()
+    await login(page, USERS.alice)
+    await openFiles(page)
+    // the app loads the editor in the background, a second after the tree
+    await page.waitForTimeout(1_200)
+    await page.waitForLoadState('networkidle')
+    await context.setOffline(true)
+    await page.getByTestId('create-fab').click()
+    await page.getByTestId('create-document').click()
+    await page.getByTestId('name-input').locator('input').fill('Neu')
+    await page.getByTestId('name-confirm').click()
+    await expect(page).toHaveURL(/\/document\/[0-9a-f-]{36}/)
+    const id = new URL(page.url()).pathname.split('/').pop()!
+    await expect(page.getByTestId('connection-state')).toHaveAttribute(
+      'title',
+      'Not on the server yet',
+    )
+    await typeAt(page, 'end', 'Vom Zug aus.')
+    await context.setOffline(false)
+    await expect.poll(() => server.content(id), { timeout: 30_000 }).toContain('Vom Zug aus.')
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+
+    // offline again, with edits whose base is lost
+    await context.setOffline(true)
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', /Offline/, {
+      timeout: 20_000,
+    })
+    await typeAt(page, 'end', ' Und vom Bahnhof.')
+    await expect.poll(() => storedCopyText(page, id)).toContain('Und vom Bahnhof.')
+    const offlineText = (await storedCopyText(page, id))!
+    await page.close()
+    await context.setOffline(false)
+    const editor = await context.newPage()
+    await editor.goto('/config.json')
+    await setStoredServerHeads(editor, id, [])
+    await editor.close()
+    await server.loseState('\nVon Git.\n', path.join(path.dirname(server.file), 'Neu.md'))
+
+    const again = await context.newPage()
+    await again.goto(`/document/${id}`)
+    await again.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect(again.getByTestId('session-message')).toContainText('could not be merged', {
+      timeout: 40_000,
+    })
+    await expect(again.getByTestId('kept-copy')).toHaveCount(1)
+    await again.getByTestId('kept-view').click()
+    await expect(again.getByTestId('kept-text')).toHaveText(offlineText)
+    expect(await editorText(again)).not.toContain('Und vom Bahnhof.')
+    await again.keyboard.press('Escape')
+
+    // another account in the same browser does not see it
+    await logout(again)
+    await login(again, USERS.bob)
+    await again.goto(`/document/${id}`)
+    await expect(again.getByTestId('document-title')).toHaveText('Neu')
+    await expect(again.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await expect(again.getByTestId('kept-copies')).toHaveCount(0)
+
+    // it is still there for its author, and discarding deletes it
+    await logout(again)
+    await login(again, USERS.alice)
+    await again.goto(`/document/${id}`)
+    await expect(again.getByTestId('kept-copy')).toHaveCount(1, { timeout: 30_000 })
+    await again.getByTestId('kept-discard').click()
+    await again.getByTestId('confirm-button').click()
+    await expect(again.getByTestId('kept-copies')).toHaveCount(0)
+    await expect.poll(() => storedCopyText(again, id, true)).toBeNull()
   } finally {
     await server.stop()
   }

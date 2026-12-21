@@ -161,7 +161,10 @@ function isLocal(item: TreeItem | null): boolean {
 async function discard(item: TreeItem): Promise<void> {
   if (item.type === 'resource' || !item.local) return
   if (item.type === 'section' && hasLocalItems(item)) {
-    notify.error(new Error('Discard the new pages and folders in it first.'), 'Discard failed')
+    notify.error(
+      new Error('Discard the new pages, folders and files in it first.'),
+      'Discard failed',
+    )
     return
   }
   if (shows(item)) await leave(item)
@@ -183,6 +186,7 @@ function hasLocalItems(section: TreeItem): boolean {
   if (section.type !== 'section') return false
   return (
     section.documents.some((d) => d.local) ||
+    section.resources.some((r) => r.pending) ||
     section.subsections.some((s) => s.local || hasLocalItems(s))
   )
 }

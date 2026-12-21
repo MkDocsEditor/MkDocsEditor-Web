@@ -44,6 +44,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { signOut, unsyncedAtSignOut } from '@/stores/signOut'
 import { roleLabel } from '@/services/accountRules'
 import { followMovedRoute } from '@/composables/useMovedRedirect'
+import { loadAutomerge } from '@/sync/automerge'
 import { useAuthStore } from '@/stores/auth'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useDeletesStore } from '@/stores/deletes'
@@ -176,6 +177,28 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => live.stop())
+
+/**
+ * The page view and Automerge load in parts of their own on the first open page. A page can be
+ * created without a connection, when neither could be loaded any more: they come in the
+ * background once the wiki is there.
+ */
+const PRELOAD_AFTER_MS = 1_000
+let preloadTimer: ReturnType<typeof setTimeout> | undefined
+watch(
+  () => showWiki.value && tree.root !== null,
+  (ready) => {
+    clearTimeout(preloadTimer)
+    if (!ready) return
+    preloadTimer = setTimeout(() => {
+      Promise.all([loadAutomerge(), import('@/views/DocumentView.vue')]).catch((error: unknown) =>
+        console.warn('mkdocseditor: could not load the editor for offline use', error),
+      )
+    }, PRELOAD_AFTER_MS)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => clearTimeout(preloadTimer))
 
 /** Access requests that wait for this admin: a badge, and a message when there are more. */
 const pendingRequests = computed(() => (auth.isAdmin ? live.pendingAccessRequests : 0))

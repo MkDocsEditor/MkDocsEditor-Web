@@ -9,8 +9,15 @@ import { getConfig } from '@/config'
 
 import { accountKey } from './account'
 import { queueDelete } from './deletes'
-import { registerPages, stagedPages, waitsForPage } from './localPages'
-import { RetiredGoneError, TAB_ID, sameOwner, tabAlive, uploadQueue } from './uploadQueue'
+import { ownPages, registerPages, stagedPages, waitsForPage } from './localPages'
+import {
+  RetiredGoneError,
+  TAB_ID,
+  askForPersistence,
+  sameOwner,
+  tabAlive,
+  uploadQueue,
+} from './uploadQueue'
 import type { RecordChange, StagedUpload, UploadOwner } from './uploadQueue'
 
 /** Items per `POST /reservations/`. */
@@ -86,8 +93,6 @@ export function onUploads(listener: UploadListeners): () => void {
   return () => listeners.delete(listener)
 }
 
-let persistAsked = false
-
 export interface StageOptions {
   reservationId: string
   blob: Blob
@@ -113,13 +118,7 @@ export async function stageFile(
 ): Promise<{ record: StagedUpload; kept: 'stored' | 'memory' }> {
   if (options.blob.size === 0) throw new RangeError('An empty file cannot be uploaded.')
   const queue = uploadQueue()
-  if (!persistAsked) {
-    persistAsked = true
-    // asked once: the browser may then keep the files when it runs short of space
-    void navigator.storage?.persist?.().catch((error: unknown) => {
-      console.warn('mkdocseditor: no persistent storage', error)
-    })
-  }
+  askForPersistence()
   const sha256 = await sha256Hex(options.blob)
   const now = Date.now()
   const record: StagedUpload = {
@@ -350,7 +349,7 @@ export function registerStaged(): Promise<void> {
     running = (async () => {
       // pages and folders first: files may link from them, and the server looks for them
       await registerPages(deviceLabel())
-      const pages = await stagedPages()
+      const pages = await ownPages()
       const staged: StagedUpload[] = []
       for (const record of await ownUploads()) {
         if (record.state !== 'staged') continue

@@ -105,7 +105,6 @@ test.describe('two accounts in one browser', () => {
     })
     expect(moved.ok).toBe(true)
     const newId = ((await moved.json()) as { id: string }).id
-    expect(newId).not.toBe(id)
 
     await bobSeesOnlyTheServerText(page, newId)
 

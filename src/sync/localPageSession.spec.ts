@@ -38,6 +38,7 @@ const hooks: LocalPageHooks = {
   record: (id) => pageQueue().get(id),
   onChange: (listener) => pageQueue().onChange(listener),
   completeRenew,
+  saved: () => pageQueue().copySaved(),
   applied: async (id) => {
     await pageQueue().patch(id, { applied: true })
   },
@@ -52,6 +53,7 @@ function open(
   store: OfflineStore,
   documentId: string,
   onRenamed?: (id: string) => void,
+  retryClaimMs = timing.retryClaimMs,
 ) {
   const sockets: FakeSocket[] = []
   const session = createAutomergeSession({
@@ -64,7 +66,7 @@ function open(
       sockets.push(socket)
       return socket
     },
-    timing,
+    timing: { ...timing, retryClaimMs },
     onRenamed,
     localPages: hooks,
   })
@@ -162,6 +164,54 @@ describe('a page of this browser the server does not have yet', () => {
     expect(second.session.status.value).toMatchObject({ connection: 'local', readOnly: true })
     expect(second.session.status.value.message).toContain('open in another tab')
     expect(second.session.getText()).toBe(first.session.getText())
+  })
+
+  it('follows the first tab in the second one, and edits once the first one closed', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const id = page.reservationId
+    const server = new FakeSyncServer(A, '', id)
+    const first = open(server, store, id)
+    await first.session.ready
+    const second = open(server, store, id, undefined, 5)
+    await second.session.ready
+    first.session.applyLocalChanges([{ from: 0, to: 0, insert: 'Eins\n' }])
+    await vi.waitFor(() => expect(second.session.getText()).toBe(first.session.getText()))
+    expect(second.session.status.value.readOnly).toBe(true)
+
+    first.session.close()
+    await vi.waitFor(() => expect(second.session.status.value.readOnly).toBe(false))
+    second.session.applyLocalChanges([{ from: 0, to: 0, insert: 'Zwei\n' }])
+    await vi.waitFor(async () =>
+      expect(A.load<DocContent>((await store.get(id))!.bytes).content).toMatch(/^Zwei\nEins\n/),
+    )
+  })
+
+  it('never puts the older text of a second tab over what the server adopted', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const id = page.reservationId
+    const server = new FakeSyncServer(A, '', id)
+    const release = (await store.claim(id))!
+    const second = open(server, store, id)
+    await second.session.ready
+    // the first tab registered newer text than this one read, and its copy is the server's now
+    const copy = (await store.get(id))!
+    server.doc = A.change(A.load<DocContent>(copy.bytes), (d) =>
+      A.splice(d, ['content'], 0, 0, 'Neuer\n'),
+    )
+    server.epoch = 'epoch-new'
+    const text = server.text
+    await store.put({ ...copy, epoch: 'epoch-new', bytes: A.save(server.doc) })
+    await pageQueue().patch(id, {
+      state: 'done',
+      epoch: 'epoch-new',
+      heads: A.getHeads(server.doc),
+    })
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('online'))
+    await vi.waitFor(() => expect(second.session.getText()).toBe(text))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(server.text).toBe(text)
+    expect(second.session.status.value.readOnly).toBe(false)
+    release()
   })
 
   it('ends without writing its copy again when the page is discarded', async () => {

@@ -43,7 +43,7 @@ export interface StagedPage {
    * then the record takes the new id.
    */
   renewTo?: string
-  /** The user closed the notice of its rejection. */
+  /** The user closed the notice of its rejection, or of its new name (`landedElsewhere`). */
   dismissed?: boolean
   /** Being discarded: the session of the page stops writing its copy. */
   discarded?: boolean
@@ -64,6 +64,16 @@ export function isPlaceholderEpoch(epoch: string | null | undefined): boolean {
 
 const PLACEHOLDER_PREFIX = 'local:'
 
+/**
+ * Whether the name of a page was taken when the server created it, so it got another one
+ * (`Beete-2.md`): its creator hears of it. A folder that moved meanwhile takes its pages along,
+ * under their names.
+ */
+export function landedElsewhere(record: StagedPage): boolean {
+  if (record.type !== 'document' || record.state !== 'done' || !record.finalPath) return false
+  return record.finalPath.split('/').pop() !== record.path.split('/').pop()
+}
+
 /** A change of a record: fields to set, or a function of the current record (null: none). */
 export type PageChange = Partial<StagedPage> | ((record: StagedPage) => Partial<StagedPage> | null)
 
@@ -76,7 +86,9 @@ export interface PageQueue {
   remove(reservationId: string): Promise<StagedPage | undefined>
   /** Puts `record` in place of the record `oldId`, in one transaction (a new reservation id). */
   replace(oldId: string, record: StagedPage): Promise<void>
-  /** Called when the queue changed, `remote` when another tab changed it. */
+  /** Tells other tabs that the stored copy of a page changed: one that only reads it follows. */
+  copySaved(): void
+  /** Called when the queue or a copy changed, `remote` when another tab changed it. */
   onChange(listener: (remote: boolean) => void): () => void
 }
 
@@ -121,6 +133,7 @@ export function memoryPageQueue(): PageQueue {
       records.set(record.reservationId, structuredClone(record))
       changed()
     },
+    copySaved: changed,
     onChange: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -198,6 +211,7 @@ export function indexedDbPageQueue(): PageQueue {
       })
       told()
     },
+    copySaved: () => channel?.postMessage('copy'),
     onChange(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)

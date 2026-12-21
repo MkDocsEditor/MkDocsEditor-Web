@@ -52,6 +52,7 @@ export function createDocumentSession(
       record: (id) => pageQueue().get(id),
       onChange: (listener) => pageQueue().onChange(listener),
       completeRenew,
+      saved: () => pageQueue().copySaved(),
       applied: async (id) => {
         await pageQueue().patch(id, { applied: true })
       },

@@ -24,14 +24,15 @@ const deletes = useDeletesStore()
 const localPages = useLocalPagesStore()
 /**
  * Notices of files, pages and folders: refused uploads, replaces that kept both, deletes that did
- * not happen, new pages and folders the server refused.
+ * not happen, new pages and folders the server refused or gave another name.
  */
 const noticeCount = computed(
   () =>
     uploads.notices.length +
     uploads.replaceNotices.length +
     deletes.notices.length +
-    localPages.notices.length,
+    localPages.notices.length +
+    localPages.keptBoth.length,
 )
 const now = ref(Date.now())
 const ticker = setInterval(() => (now.value = Date.now()), 500)

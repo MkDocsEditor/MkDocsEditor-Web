@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { mdiClose } from '@mdi/js'
+import { ref } from 'vue'
 
 import { localLabel } from '@/services/localItems'
 import { useItemActionsStore } from '@/stores/itemActions'
@@ -7,10 +8,14 @@ import { useLocalPagesStore } from '@/stores/localPages'
 import { useTreeStore } from '@/stores/tree'
 import type { StagedPage } from '@/sync/pageQueue'
 
+import ComparePagesDialog from './ComparePagesDialog.vue'
+
 /**
  * Pages and folders of this browser the server refused (`docs/offline-resources.md` of the
  * backend, sections 7 and 13), one notice each until the user acts or closes it. The page stays
- * in this browser either way, with its text, listed as failed in its folder.
+ * in this browser either way, with its text, listed as failed in its folder. Also the pages the
+ * server gave another name, since theirs was taken (section 12): both are kept, and the notice
+ * offers to compare them.
  */
 const localPages = useLocalPagesStore()
 const tree = useTreeStore()
@@ -29,7 +34,28 @@ function text(record: StagedPage): string {
 
 /** Refused for good: trying again would get the same answer. */
 function canRetry(record: StagedPage): boolean {
-  return !['lost', 'foreign-actor', 'not-allowed'].includes(record.reason ?? '')
+  return !['lost', 'foreign-actor'].includes(record.reason ?? '')
+}
+
+const finalName = (record: StagedPage) => nameOf({ ...record, path: record.finalPath ?? '' })
+
+/** The path of the page that has the name this one asked for, next to where this one is now. */
+const otherPath = (record: StagedPage) =>
+  [...(record.finalPath ?? '').split('/').slice(0, -1), record.path.split('/').pop()].join('/')
+
+function keptBothText(record: StagedPage): string {
+  if (/^(index|readme)$/i.test(nameOf(record)))
+    return `The folder already has an index page, so yours is the page “${finalName(record)}” now.`
+  return `Another page “${nameOf(record)}” was created there meanwhile, so both are kept: yours is “${finalName(record)}”.`
+}
+
+const compareOpen = ref(false)
+const compared = ref<{ mine: string; theirs: string } | null>(null)
+
+function compare(record: StagedPage): void {
+  const theirs = tree.byPath(otherPath(record))
+  compared.value = { mine: record.finalId ?? record.reservationId, theirs: theirs?.id ?? '' }
+  compareOpen.value = true
 }
 
 /** "Discard…" through the delete confirmation, which discards a page of this browser. */
@@ -77,6 +103,14 @@ function discard(record: StagedPage): void {
         Open
       </v-btn>
       <v-btn
+        v-if="record.type === 'document' && record.reason !== 'lost'"
+        size="small"
+        data-testid="local-page-notice-save"
+        @click="localPages.saveAsFile(record)"
+      >
+        Save as file
+      </v-btn>
+      <v-btn
         size="small"
         color="error"
         data-testid="local-page-notice-discard"
@@ -86,4 +120,47 @@ function discard(record: StagedPage): void {
       </v-btn>
     </v-card-actions>
   </v-card>
+  <v-card
+    v-for="record in localPages.keptBoth"
+    :key="record.reservationId"
+    class="mb-2"
+    elevation="3"
+    data-testid="kept-both-notice"
+  >
+    <v-card-text class="d-flex align-start ga-2 pb-0">
+      <span class="flex-grow-1 text-body-medium" data-testid="kept-both-notice-text">
+        {{ keptBothText(record) }}
+      </span>
+      <v-btn
+        :icon="mdiClose"
+        size="x-small"
+        variant="text"
+        aria-label="Close"
+        @click="localPages.dismiss(record.reservationId)"
+      />
+    </v-card-text>
+    <v-card-actions class="flex-wrap">
+      <v-btn
+        size="small"
+        data-testid="kept-both-notice-keep"
+        @click="localPages.dismiss(record.reservationId)"
+      >
+        Keep both
+      </v-btn>
+      <v-btn
+        v-if="tree.byPath(otherPath(record))"
+        size="small"
+        data-testid="kept-both-notice-compare"
+        @click="compare(record)"
+      >
+        Compare
+      </v-btn>
+    </v-card-actions>
+  </v-card>
+  <ComparePagesDialog
+    v-if="compared"
+    v-model="compareOpen"
+    :mine="compared.mine"
+    :theirs="compared.theirs"
+  />
 </template>

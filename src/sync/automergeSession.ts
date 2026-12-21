@@ -84,6 +84,8 @@ export interface LocalPageHooks {
   onChange(listener: () => void): () => void
   /** The copy is under the page's new id now: the record and what names the page follow. */
   completeRenew(oldId: string): Promise<void>
+  /** The session stored its copy: a tab that only reads the page follows. */
+  saved(): void
   /** The session wrote the server's answer into its stored copy. */
   applied(id: string): Promise<void>
   /** Whether a document has the heads the server adopted (`headsUsable`). */
@@ -224,6 +226,9 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       const taken = !existing || mergeStoredCopy(existing)
       if (taken) checkLocal?.()
       return taken
+    },
+    onPersisted: () => {
+      if (isPlaceholderEpoch(epoch)) options.localPages?.saved()
     },
   })
   const connection = createConnection({
@@ -788,6 +793,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
               readOnly = false
               setStatus({ readOnly: false, message: undefined })
             } else if (localReadOnly) {
+              // what the other tab wrote meanwhile
+              const other = await options.store.get(documentId)
+              if (closed) return finish(false)
+              if (other) mergeStoredCopy(other)
               // asks for the copy again in a while
               copy.schedule()
             }
@@ -832,6 +841,16 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   /** The server adopted the page: its epoch and heads come into this copy, which then connects. */
   async function adoptAnswer(record: StagedPage, hooks: LocalPageHooks): Promise<void> {
     const heads = record.heads ?? []
+    if (localReadOnly && !copy.claimed && !(doc && heads.length > 0 && A.hasHeads(doc, heads))) {
+      // Only a reader of the other tab's copy, and behind it: nothing here is unsynced, so this
+      // tab starts on the server's document. It stays read-only until that is here.
+      localReadOnly = false
+      epoch = null
+      serverHeads = []
+      discardLocalEdits = true
+      setStatus({ message: undefined })
+      return
+    }
     const usable = doc !== null && hooks.headsUsable(A, doc, heads)
     epoch = record.epoch ?? null
     serverHeads = usable ? heads : []

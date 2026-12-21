@@ -55,14 +55,14 @@ describe('ApiClient', () => {
     expect(requests[0]?.headers.has('Authorization')).toBe(false)
   })
 
-  it('sends JSON bodies for create and rename', async () => {
+  it('sends JSON bodies for registrations and renames', async () => {
     const { api, requests } = client({
-      'POST /document/': () => json({ type: 'document', id: 'd2', name: 'neu' }),
+      'POST /reservations/': () => json({ results: [] }),
       'PUT /section/s1/': () => json({ ...tree.subsections[0], name: 'Kochen' }),
     })
-    await api.createDocument('root', 'neu')
+    await api.registerReservations([], 'Test')
     await api.renameSection('s1', 'Kochen')
-    expect(JSON.parse(requests[0]?.body as string)).toEqual({ parent: 'root', name: 'neu' })
+    expect(JSON.parse(requests[0]?.body as string)).toEqual({ device: 'Test', items: [] })
     expect(requests[0]?.headers.get('Content-Type')).toBe('application/json')
     expect(JSON.parse(requests[1]?.body as string)).toEqual({ name: 'Kochen' })
   })

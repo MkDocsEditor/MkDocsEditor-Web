@@ -17,9 +17,10 @@ import {
   registerPages,
   renew,
   retryPage,
+  setPageContext,
   waitsForPage,
 } from './localPages'
-import { memoryStore } from './offlineStore'
+import { memoryStore, refusedCopyId } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
 import { isPlaceholderEpoch, memoryPageQueue, pageQueue, setPageQueue } from './pageQueue'
 import { memoryUploadQueue, setUploadQueue, uploadQueue } from './uploadQueue'
@@ -36,6 +37,7 @@ interface Item {
   type: string
   path: string
   documentState?: string
+  documents?: { id: string; actorId: string; path: string; destination: string }[]
 }
 
 /** A server that answers every item with `answer` (by default: created where asked). */
@@ -78,6 +80,7 @@ describe('pages created in this browser', () => {
     store = memoryStore()
   })
   afterEach(() => {
+    setPageContext({ pathOf: () => undefined, connectionLost: () => false })
     setPageQueue(null)
     setUploadQueue(null)
   })
@@ -234,6 +237,104 @@ describe('pages created in this browser', () => {
     )
     expect(outcome.kind).toBe('exists')
     expect(await store.get(kept.reservationId)).toBeDefined()
+  })
+
+  /** A server that refuses every call with `status`. */
+  function refuse(status: number) {
+    const mock = createFetchMock({
+      'POST /reservations/': () => json({ code: 'test', message: 'Nope' }, status),
+    })
+    setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+  }
+
+  it.each([500, 503, 429, 401])('keeps pages waiting after a %i', async (status) => {
+    refuse(status)
+    const page = await createLocalPage('Seite.md', store)
+    await expect(registerPages('Firefox', store)).rejects.toMatchObject({ status })
+    expect((await pageQueue().get(page.reservationId))!).toMatchObject({ state: 'staged' })
+  })
+
+  it.each([
+    [403, 'not-allowed'],
+    [400, 'refused'],
+  ])('rejects pages with a notice after a %i, and they can be tried again', async (status, why) => {
+    refuse(status)
+    const page = await createLocalPage('Seite.md', store)
+    await registerPages('Firefox', store)
+    expect((await pageQueue().get(page.reservationId))!).toMatchObject({
+      state: 'rejected',
+      reason: why,
+    })
+    serve()
+    await retryPage(page.reservationId, store)
+    await registerPages('Firefox', store)
+    expect((await pageQueue().get(page.reservationId))!.state).toBe('done')
+  })
+
+  it('does not try without a connection, so the page can still be discarded', async () => {
+    const calls = serve()
+    setPageContext({ pathOf: () => undefined, connectionLost: () => true })
+    const page = await createLocalPage('Seite.md', store)
+    await expect(registerPages('Firefox', store)).rejects.toMatchObject({ isNetworkError: true })
+    expect(calls).toHaveLength(0)
+    const outcome = await discardPage(page.reservationId, () => Promise.reject(new Error()), store)
+    expect(outcome.kind).toBe('discarded')
+  })
+
+  it('names the pages of this browser that link to a new page', async () => {
+    const calls = serve()
+    setPageContext({
+      pathOf: (id) => (id === 'd-plan' ? 'Garten/Plan.md' : undefined),
+      connectionLost: () => false,
+    })
+    const page = await createLocalPage('Garten/Neue Beete.md', store)
+    await pageQueue().patch(page.reservationId, { createdAt: Date.now() - 60_000 })
+    const copyOf = (id: string, text: string) =>
+      store.put({
+        documentId: id,
+        epoch: 'e1',
+        actorId: 'a1b2',
+        bytes: A.save(A.from({ content: text })),
+        serverHeads: [],
+        savedAt: Date.now(),
+      })
+    await copyOf('d-plan', 'Siehe [Beete](Neue%20Beete.md#tomaten), `[x](Neue%20Beete.md)`')
+    await copyOf('d-unknown', '[Beete](Neue%20Beete.md)')
+    await registerPages('Firefox', store)
+    expect(calls[0]![0]!.documents).toEqual([
+      {
+        id: 'd-plan',
+        actorId: 'a1b2',
+        path: 'Garten/Plan.md',
+        destination: 'Neue%20Beete.md#tomaten',
+      },
+    ])
+  })
+
+  it('finishes a discard that was cut short, and never registers the page', async () => {
+    const calls = serve()
+    const page = await createLocalPage('Seite.md', store)
+    await pageQueue().patch(page.reservationId, { discarded: true })
+    await registerPages('Firefox', store)
+    expect(calls).toHaveLength(0)
+    await cleanUpPages(store)
+    expect(await store.get(page.reservationId)).toBeUndefined()
+    expect(await pageQueue().all()).toEqual([])
+  })
+
+  it('moves the kept copies of a page along to its new id', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const copy = (await store.get(page.reservationId))!
+    await store.put({ ...copy, documentId: refusedCopyId(page.reservationId, 'ab12') })
+    const newId = (await renew(page.reservationId, store))!
+    expect(await store.keptKeys()).toEqual([refusedCopyId(newId, 'ab12')])
+  })
+
+  it('lets files wait also while the server refuses their page', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    await pageQueue().patch(page.reservationId, { state: 'rejected', reason: 'too-long' })
+    const pages = await pageQueue().all()
+    expect(waitsForPage({ documents: [{ id: page.reservationId }] }, pages)).toBe(true)
   })
 
   it('applies an answer only to a copy that still has the placeholder', async () => {

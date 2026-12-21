@@ -107,7 +107,7 @@ describe('SectionView', () => {
 
   it('keeps the name dialog open and says why when the name is taken', async () => {
     const { wrapper, router } = await setup('s-kuchen', reservationsRoute().routes)
-    const dialog = await newPage(wrapper, 'apfelkuchen')
+    const dialog = await newPage(wrapper, 'Apfelkuchen')
     dialog.confirm()
     await vi.waitFor(() => expect(document.body.textContent).toContain('This name already exists.'))
     expect(document.querySelector('[data-testid="name-input"]')).not.toBeNull()

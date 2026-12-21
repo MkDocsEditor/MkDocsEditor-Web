@@ -55,14 +55,15 @@ const lookingUp = useMovedRedirect(
   'section',
   () => props.id !== undefined && !!tree.root && !tree.loading && section.value === null,
 )
-// a folder of this browser that joined a folder the server had at its path: that one is it now
+// a folder of this browser that joined a folder the server had at its path (that one is it now),
+// or got a new id before the server had it
 const localPages = useLocalPagesStore()
 const router = useRouter()
 watch(
-  () => (props.id ? localPages.record(props.id) : undefined),
-  (record) => {
-    if (record?.finalId && record.finalId !== props.id)
-      void router.replace({ name: 'section', params: { id: record.finalId } })
+  () => (props.id ? localPages.currentId(props.id) : undefined),
+  (id) => {
+    if (id !== undefined && id !== props.id)
+      void router.replace({ name: 'section', params: { id } })
   },
   { immediate: true },
 )

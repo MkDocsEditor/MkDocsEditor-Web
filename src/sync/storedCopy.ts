@@ -20,6 +20,8 @@ export interface StoredCopyOptions {
    * it returns false, the record stays as it is and this tab keeps working without it.
    */
   onLateClaim: (existing: StoredCopy | undefined) => boolean
+  /** The copy was written. */
+  onPersisted?: () => void
 }
 
 /**
@@ -43,6 +45,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
     const copy = options.snapshot()
     if (!copy) return
     await options.store.put({ ...copy, documentId: storedId, savedAt: Date.now() })
+    options.onPersisted?.()
   }
 
   function persistPending(): void {

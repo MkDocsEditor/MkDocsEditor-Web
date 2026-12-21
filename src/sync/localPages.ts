@@ -7,20 +7,23 @@
  * copy takes the epoch and heads of the answer, then connects.
  */
 import { ApiError, useApi } from '@/api'
-import type { ReservationItem, ReservationResult } from '@/api'
+import type { ReservationDocument, ReservationItem, ReservationResult } from '@/api'
 import { getConfig } from '@/config'
 import { newPageText } from '@/markdown/frontMatter'
+import { findReferences } from '@/markdown/references'
+import { linkedPath } from '@/services/treeIndex'
 
 import { accountKey } from './account'
 import { loadAutomerge } from './automerge'
 import type { AmDoc, AutomergeApi, DocContent } from './automerge'
 import { randomHexId } from './instance'
 import { localCopies } from './localCopies'
+import { moveKeptCopies } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
-import { isPlaceholderEpoch, pageQueue, placeholderEpoch } from './pageQueue'
+import { isPlaceholderEpoch, landedElsewhere, pageQueue, placeholderEpoch } from './pageQueue'
 import type { PageChange, StagedPage } from './pageQueue'
 import { toBase64 } from './protocol'
-import { sameOwner, uploadQueue } from './uploadQueue'
+import { askForPersistence, sameOwner, uploadQueue } from './uploadQueue'
 import type { UploadOwner } from './uploadQueue'
 import { moveView } from './viewMemory'
 
@@ -42,6 +45,15 @@ const KEEP_JOINED_MS = 30 * 24 * 60 * 60 * 1000
 const RENEW_REASONS = ['foreign-reservation', 'id-exists', 'changed']
 /** Rejections that pass by themselves: the item stays staged and goes again later. */
 const LATER_REASONS = ['internal', 'quota']
+/** The pages an item may name (`documents`). */
+const MAX_DOCUMENTS = 100
+/** A page registered this soon after it was created has no links from other pages to look for. */
+const JUST_CREATED_MS = 5_000
+/**
+ * Links to a page may be older than the page (the link first, then the page): pages edited up to
+ * this long before it was created are searched for them too.
+ */
+const LINKS_BEFORE_MS = 24 * 60 * 60 * 1000
 
 /** Who the items of now belong to: this server and the signed-in account. */
 function currentOwner(): UploadOwner {
@@ -82,7 +94,32 @@ export async function ownPages(): Promise<StagedPage[]> {
 
 /** The pages and folders of the current account waiting for their registration. */
 export async function stagedPages(): Promise<StagedPage[]> {
-  return (await ownPages()).filter((r) => r.state === 'staged')
+  return (await ownPages()).filter((r) => r.state === 'staged' && !r.discarded)
+}
+
+/** The text of a page of this browser from its stored copy; null without one. */
+export async function localPageText(
+  id: string,
+  store: OfflineStore = localCopies().store,
+): Promise<string | null> {
+  const copy = await store.get(id)
+  if (!copy) return null
+  const A = await loadAutomerge()
+  return A.load<DocContent>(copy.bytes).content
+}
+
+/** What only the stores know. */
+export interface PageContext {
+  /** The path of a page in the tree. */
+  pathOf(id: string): string | undefined
+  /** Whether the connection to the server broke: a registration would not reach it either. */
+  connectionLost(): boolean
+}
+
+let context: PageContext = { pathOf: () => undefined, connectionLost: () => false }
+
+export function setPageContext(next: PageContext): void {
+  context = next
 }
 
 function update(reservationId: string, change: PageChange): Promise<StagedPage | undefined> {
@@ -111,6 +148,7 @@ export async function createLocalPage(
   path: string,
   store: OfflineStore = localCopies().store,
 ): Promise<StagedPage> {
+  askForPersistence()
   const record = newRecord('document', path)
   const A = await loadAutomerge()
   const actorId = randomHexId()
@@ -152,8 +190,54 @@ interface Prepared {
   bytes: number
 }
 
+/**
+ * The pages of this browser that link to the new `pages`, with the actor of their copy, by
+ * reservation id: when a name is taken, the server rewrites exactly their links
+ * (`docs/offline-resources.md` section 8).
+ */
+async function linkingPages(
+  pages: readonly StagedPage[],
+  store: OfflineStore,
+): Promise<Map<string, ReservationDocument[]>> {
+  const found = new Map<string, ReservationDocument[]>()
+  const wanted = pages.filter(
+    (r) => r.type === 'document' && Date.now() - r.createdAt >= JUST_CREATED_MS,
+  )
+  if (wanted.length === 0) return found
+  const byPath = new Map(wanted.map((r) => [r.path, r]))
+  const since = Math.min(...wanted.map((r) => r.createdAt)) - LINKS_BEFORE_MS
+  const own = new Map((await ownPages()).map((r) => [r.reservationId, r.finalPath ?? r.path]))
+  const A = await loadAutomerge()
+  for (const id of await store.keys()) {
+    const path = context.pathOf(id) ?? own.get(id)
+    if (!path) continue
+    try {
+      const copy = await store.get(id)
+      if (!copy || copy.savedAt < since) continue
+      const folder = path.split('/').slice(0, -1).join('/')
+      const seen = new Set<string>()
+      for (const { destination } of findReferences(A.load<DocContent>(copy.bytes).content)) {
+        const target = byPath.get(linkedPath(folder, destination) ?? '')
+        if (!target || target.reservationId === id || seen.has(target.reservationId)) continue
+        seen.add(target.reservationId)
+        const documents = found.get(target.reservationId) ?? []
+        found.set(target.reservationId, documents)
+        if (documents.length < MAX_DOCUMENTS)
+          documents.push({ id, actorId: copy.actorId, path, destination })
+      }
+    } catch (error) {
+      console.warn(`mkdocseditor: could not look for links in the copy of ${id}`, error)
+    }
+  }
+  return found
+}
+
 /** The item of a record, or null when it cannot go (then the record says why). */
-async function prepare(record: StagedPage, store: OfflineStore): Promise<Prepared | null> {
+async function prepare(
+  record: StagedPage,
+  documents: ReservationDocument[] | undefined,
+  store: OfflineStore,
+): Promise<Prepared | null> {
   const base = { reservationId: record.reservationId, type: record.type, path: record.path }
   if (record.type === 'section') return { record, item: base, bytes: 1024 }
   const copy = await store.get(record.reservationId)
@@ -178,7 +262,11 @@ async function prepare(record: StagedPage, store: OfflineStore): Promise<Prepare
     return null
   }
   const documentState = toBase64(copy.bytes)
-  return { record, item: { ...base, documentState }, bytes: documentState.length + 1024 }
+  return {
+    record,
+    item: { ...base, documentState, ...(documents ? { documents } : {}) },
+    bytes: documentState.length + JSON.stringify(documents ?? []).length + 1024,
+  }
 }
 
 /** Calls of at most 100 items and about 15 MiB, in order. */
@@ -203,9 +291,22 @@ function batches(prepared: readonly Prepared[]): Prepared[][] {
 }
 
 /**
+ * Whether an error of a whole call lasts: the server understood it and refuses. A server that
+ * cannot be reached or is busy, and a session that ended, are asked again later.
+ */
+function refusedForGood(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![401, 408, 429].includes(error.status)
+  )
+}
+
+/**
  * Registers the staged pages and folders of the current account, folders first, and stores the
- * answers. Pages that wait for a new id are moved there first, where this tab can. Rejects when
- * the server could not be asked, or refused the whole call.
+ * answers. Pages that wait for a new id are moved there first, where this tab can. Items of a
+ * call the server refuses for good are rejected with a notice; rejects when it could not be asked.
  */
 export async function registerPages(
   device: string,
@@ -222,20 +323,37 @@ export async function registerPages(
         a.createdAt - b.createdAt,
     )
   if (staged.length === 0) return
+  // Not even tried without a connection: an item counts as sent once a request may have reached
+  // the server, and can then only be discarded after asking it.
+  if (context.connectionLost() || (typeof navigator !== 'undefined' && !navigator.onLine))
+    throw new ApiError('Server unreachable', 0)
+  const linking = await linkingPages(staged, store)
   const prepared: Prepared[] = []
   for (const record of staged) {
-    const entry = await prepare(record, store)
+    const entry = await prepare(record, linking.get(record.reservationId), store)
     if (entry) prepared.push(entry)
   }
   for (const batch of batches(prepared)) {
     // from now on the server may have them, also when the answer gets lost
     for (const { record } of batch)
       await update(record.reservationId, (r) => (r.state === 'staged' ? { sent: true } : null))
-    const results = await useApi().registerReservations(
-      batch.map((entry) => entry.item),
-      device,
-      AbortSignal.timeout(REGISTER_TIMEOUT_MS),
-    )
+    let results: ReservationResult[]
+    try {
+      results = await useApi().registerReservations(
+        batch.map((entry) => entry.item),
+        device,
+        AbortSignal.timeout(REGISTER_TIMEOUT_MS),
+      )
+    } catch (error) {
+      if (!refusedForGood(error)) throw error
+      console.warn('mkdocseditor: the server refused to register new pages', error)
+      const reason = error.status === 403 ? 'not-allowed' : 'refused'
+      for (const { record } of batch)
+        await update(record.reservationId, (r) =>
+          r.state === 'staged' ? { state: 'rejected', reason, message: error.message } : null,
+        )
+      continue
+    }
     for (const [index, { record }] of batch.entries()) {
       const result = results[index]
       if (result?.reservationId === record.reservationId) await apply(record, result, store)
@@ -381,6 +499,8 @@ export async function finishRenew(
           savedAt: Date.now(),
         })
         await store.delete(reservationId)
+        // its copies set aside move along, or "Kept copies" would not find them any more
+        await moveKeptCopies(store, reservationId, newId)
       }
     } finally {
       release()
@@ -492,10 +612,18 @@ export async function discardPage(
   }
   if (record.state === 'done') return { kind: 'exists', record }
   // the session of the page stops writing its copy first
-  await update(record.reservationId, { discarded: true })
+  const marked = await update(record.reservationId, (r) =>
+    r.state === 'done' ? null : { discarded: true },
+  )
+  // another tab registered it just now
+  if (marked?.state === 'done') return { kind: 'exists', record: marked }
+  await finishDiscard(record, store)
+  return { kind: 'discarded' }
+}
+
+async function finishDiscard(record: StagedPage, store: OfflineStore): Promise<void> {
   if (record.type === 'document') await store.delete(record.reservationId)
   await pageQueue().remove(record.reservationId)
-  return { kind: 'discarded' }
 }
 
 /**
@@ -506,6 +634,11 @@ export async function cleanUpPages(store: OfflineStore = localCopies().store): P
   const owner = currentOwner()
   for (const record of await pageQueue().all()) {
     const own = sameOwner(record.owner, owner)
+    if (record.discarded) {
+      // the tab closed while it discarded the page
+      if (own) await finishDiscard(record, store)
+      continue
+    }
     if (record.renewTo) {
       if (own) await finishRenew(record.reservationId, store)
       continue
@@ -515,14 +648,11 @@ export async function cleanUpPages(store: OfflineStore = localCopies().store): P
       if (own) await applyStoredAnswer(record, store)
       continue
     }
+    // its notice is still open
+    if (landedElsewhere(record) && !record.dismissed) continue
     const joined = record.finalId !== undefined && record.finalId !== record.reservationId
     const keep = joined ? KEEP_JOINED_MS : KEEP_DONE_MS
     if (Date.now() - (record.doneAt ?? record.updatedAt) > keep)
       await pageQueue().remove(record.reservationId)
   }
-}
-
-/** Whether an error means that the server could not be reached. */
-export function unreachable(error: unknown): boolean {
-  return error instanceof ApiError && error.isNetworkError
 }

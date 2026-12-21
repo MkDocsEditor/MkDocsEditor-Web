@@ -487,3 +487,14 @@ export function uploadQueue(): UploadQueue {
 export function setUploadQueue(next: UploadQueue | null): void {
   queue = next
 }
+
+let persistAsked = false
+
+/** Asked once: the browser may then keep the files and new pages when it runs short of space. */
+export function askForPersistence(): void {
+  if (persistAsked) return
+  persistAsked = true
+  void navigator.storage?.persist?.().catch((error: unknown) => {
+    console.warn('mkdocseditor: no persistent storage', error)
+  })
+}
