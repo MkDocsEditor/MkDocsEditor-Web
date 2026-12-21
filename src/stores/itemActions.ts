@@ -12,15 +12,17 @@ export interface Creating {
 }
 
 /**
- * Deleting a folder, page or file, and creating pages, folders and files in a folder, from
- * wherever it is offered: the tree, folder lists and the pages of the items. The dialogs live once
- * in the app shell. Rename and move go through the move dialog (`move`), which updates the links.
+ * Deleting a folder, page or file, creating pages, folders and files in a folder, and printing a
+ * folder, from wherever it is offered: the tree, folder lists and the pages of the items. The
+ * dialogs live once in the app shell. Rename and move go through the move dialog (`move`), which updates the links.
  */
 export const useItemActionsStore = defineStore('itemActions', () => {
   const deleting = ref<TreeItem | null>(null)
   const creating = ref<Creating | null>(null)
   /** The folder the file picker of the app shell chooses files for. */
   const choosingFilesFor = ref<SectionModel | null>(null)
+  /** The folder being printed (`PrintFolderDialog`). */
+  const printingFolder = ref<SectionModel | null>(null)
 
   /** Uploads `files` into `section` and says how it went. */
   async function upload(section: SectionModel, files: File[]): Promise<ResourceModel[]> {
@@ -49,5 +51,7 @@ export const useItemActionsStore = defineStore('itemActions', () => {
     choosingFilesFor,
     chooseFiles: (section: SectionModel) => void (choosingFilesFor.value = section),
     upload,
+    printingFolder,
+    printFolder: (section: SectionModel) => void (printingFolder.value = section),
   }
 })

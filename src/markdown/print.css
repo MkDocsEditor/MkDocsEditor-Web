@@ -315,4 +315,27 @@
   .markdown-preview .print-header__meta > span + span::before {
     content: ' · ';
   }
+
+  /* folder prints: every page on a new sheet, after the contents page */
+  .markdown-preview.print-page {
+    break-before: page;
+  }
+  .markdown-preview .print-contents__list {
+    margin: 0;
+    padding-left: 1.6em;
+  }
+  .markdown-preview .print-contents__list > li {
+    margin: 0 0 0.5em;
+    break-inside: avoid;
+  }
+  .markdown-preview .print-contents__list a {
+    color: inherit;
+    font-weight: 700;
+  }
+  .markdown-preview .print-contents__path {
+    display: block;
+    font-size: 0.8em;
+    color: rgba(var(--md-on-surface-rgb), 0.7);
+    overflow-wrap: anywhere;
+  }
 }

@@ -79,7 +79,10 @@ together, in real time, from a phone or a desktop browser. It talks to the
   modes.
 - Print / save as PDF (⋮ menu, or Ctrl/Cmd+P on an open page): the rendered page with its
   images, 3D models as stills, a header with path and last change, and page numbers. The
-  browser's print dialog saves it as PDF. Unsynced edits are included.
+  browser's print dialog saves it as PDF. Unsynced edits are included. A whole folder prints
+  the same way from its actions ("Print folder / save as PDF…"): a contents page, then every
+  page with its subfolders on its own sheet, with links between them inside the PDF. Above 100
+  pages or 300 images, only the pages directly in the folder are offered.
 - Front matter as in Material: the `title` names the page in the tree, lists, search and the
   editor; `description`, `icon`, `status` and `tags` show where they fit. `search: exclude`
   leaves the text of a page out of the search. Broken YAML shows a warning in the preview.

@@ -2,13 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   FONT_TIMEOUT_MS,
+  IMAGE_CONCURRENCY,
   IMAGE_TIMEOUT_MS,
+  countPrintImages,
   cssString,
+  prepareFolderForPrint,
   prepareForPrint,
   publishedUrl,
+  renderForPrint,
   resolveWikiPath,
 } from './print'
-import type { PrintOptions } from './print'
+import type { PrintFolderPage, PrintOptions } from './print'
 import { renderMarkdown } from './render'
 
 /** A rendered page in the document, as a client has it before printing. */
@@ -252,10 +256,155 @@ describe('prepareForPrint', () => {
   })
 })
 
+/** Rendered pages of a folder print, each in its own element, as a client has them. */
+function folder(pages: Record<string, string>): PrintFolderPage[] {
+  document.body.innerHTML = ''
+  return Object.entries(pages).map(([path, markdown]) => {
+    const root = document.createElement('article')
+    root.className = 'markdown-preview'
+    root.innerHTML = renderMarkdown(markdown)
+    for (const img of root.querySelectorAll('img[src]')) {
+      img.setAttribute('data-resource-src', img.getAttribute('src')!)
+      img.removeAttribute('src')
+    }
+    document.body.append(root)
+    const title = path.replace(/^.*\//, '').replace(/\.md$/, '')
+    return { root, header: { title, path } }
+  })
+}
+
+describe('prepareFolderForPrint', () => {
+  const folderHeader = { title: 'Kitchen', path: 'Kitchen' }
+
+  it('puts a contents page with links to every page first', async () => {
+    const pages = folder({ 'Kitchen/index.md': 'Start', 'Kitchen/Tools/Knives.md': 'Sharp' })
+    await prepareFolderForPrint({ ...hooks(), folder: folderHeader, pages })
+    const contents = document.body.firstElementChild!
+    expect(contents.matches('nav.markdown-preview.print-contents')).toBe(true)
+    expect(contents.querySelector('.print-header__title')?.textContent).toBe('Kitchen')
+    const entries = [...contents.querySelectorAll('li')].map((li) => [
+      li.querySelector('a')?.getAttribute('href'),
+      li.textContent,
+    ])
+    expect(entries).toEqual([
+      ['#print-page-1', 'indexKitchen/index.md'],
+      ['#print-page-2', 'KnivesKitchen/Tools/Knives.md'],
+    ])
+    expect(pages.map((p) => [p.root.id, p.root.classList.contains('print-page')])).toEqual([
+      ['print-page-1', true],
+      ['print-page-2', true],
+    ])
+  })
+
+  it('gives every page its header block and its title in the footer', async () => {
+    const pages = folder({ 'A/One.md': 'one', 'A/Two.md': 'two' })
+    await prepareFolderForPrint({ ...hooks(), folder: { title: 'A "folder"', path: 'A' }, pages })
+    expect(pages.map((p) => p.root.querySelector('.print-header__title')?.textContent)).toEqual([
+      'One',
+      'Two',
+    ])
+    const rules = document.head.querySelector('style[data-print="footer"]')!.textContent!
+    expect(rules).toContain('@page print-contents { @bottom-left { content: "A\\20 \\22 folder')
+    expect(rules).toContain('@page print-page-2 { @bottom-left { content: "Two"')
+    expect(rules).toContain('#print-page-2 { page: print-page-2; }')
+  })
+
+  it('leads links between the printed pages to their place in the document', async () => {
+    const pages = folder({
+      'Kitchen/index.md': '[Oven](Oven.md) [Door](Oven.md#door) [Tools](Tools/) [Top](#top)',
+      'Kitchen/Oven.md': '## Door\n\n[Home](./) [Outside](../Garden.md)[^1]\n\n[^1]: Note',
+      'Kitchen/Tools/index.md': '[Up](../index.md)',
+    })
+    await prepareFolderForPrint({
+      ...hooks(),
+      folder: folderHeader,
+      pages,
+      wikiUrl: 'https://wiki.example.com',
+    })
+    const links = (n: number) =>
+      [...pages[n]!.root.querySelectorAll('p a')].map((a) => a.getAttribute('href'))
+    expect(links(0)).toEqual(['#print-page-2', '#p2-door', '#print-page-3', '#p1-top'])
+    // the page's own places keep working: its headings and footnotes have the page's prefix
+    expect(pages[1]!.root.querySelector('h3')?.id).toBe('p2-door')
+    const footnote = pages[1]!.root.querySelector<HTMLAnchorElement>('sup a')!
+    expect(pages[1]!.root.querySelector(footnote.getAttribute('href')!)).not.toBeNull()
+    // a page that is not printed: published, as on a page of its own
+    expect(links(1).slice(0, 2)).toEqual(['#print-page-1', 'https://wiki.example.com/Garden/'])
+    expect(links(2)).toEqual(['#print-page-1'])
+  })
+
+  it('asks for images by their path from the top of the wiki', async () => {
+    const asked: string[] = []
+    const pages = folder({
+      'Kitchen/Oven.md': '![Oven](oven%20door.jpg) ![Web](https://x.example/a.png)',
+      'Garden/Bed.md': '![Bed](../Garden/img/bed.png) ![Root](/top.png) ![Model](parts/a.stl)',
+    })
+    const result = prepareFolderForPrint({
+      resolveImage: async (src) => (asked.push(src), `blob:${src}`),
+      modelStill: async (src) => (asked.push(src), null),
+      folder: folderHeader,
+      pages,
+    })
+    for (const src of ['/Kitchen/oven%20door.jpg', '/Garden/img/bed.png', '/top.png'])
+      await settle(document.body, `blob:${src}`, 'load')
+    await settle(document.body, 'blob:https://x.example/a.png', 'load')
+    expect(await result).toEqual({ missingImages: ['Model'] })
+    expect(asked.sort()).toEqual([
+      '/Garden/img/bed.png',
+      '/Garden/parts/a.stl',
+      '/Kitchen/oven%20door.jpg',
+      '/top.png',
+      'https://x.example/a.png',
+    ])
+  })
+
+  it('needs a page', async () => {
+    await expect(
+      prepareFolderForPrint({ ...hooks(), folder: folderHeader, pages: [] }),
+    ).rejects.toThrow(RangeError)
+  })
+})
+
 describe('prepareForPrint deadlines', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('loads a few pictures at a time, each with its deadline from its own start', async () => {
+    vi.useFakeTimers()
+    const count = IMAGE_CONCURRENCY + 2
+    const pages = folder({
+      'A/One.md': Array.from({ length: count }, (_, i) => `![P${i}](p${i}.jpg)`).join(' '),
+    })
+    let active = 0
+    let most = 0
+    const asked: number[] = []
+    const progress: [number, number][] = []
+    const done = prepareFolderForPrint({
+      // a hook that never answers: the backend is busy with other thumbnails
+      resolveImage: () => {
+        asked.push(Date.now())
+        most = Math.max(most, ++active)
+        return new Promise(() => {})
+      },
+      modelStill: async () => null,
+      folder: { title: 'A', path: 'A' },
+      pages,
+      onProgress: (n, total) => progress.push([n, total]),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toHaveLength(IMAGE_CONCURRENCY)
+    // the first ones give up; their slots go to the others, which get their full time
+    active = 0
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS)
+    expect(asked).toHaveLength(count)
+    expect(await isSettledFake(done)).toBe(false)
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS)
+    expect((await done).missingImages).toHaveLength(count)
+    expect(most).toBe(IMAGE_CONCURRENCY)
+    expect(progress[0]).toEqual([0, count])
+    expect(progress.at(-1)).toEqual([count, count])
   })
 
   it('gives up on an image whose hook never answers', async () => {
@@ -307,6 +456,22 @@ async function isSettledFake(promise: Promise<unknown>): Promise<boolean> {
   await vi.advanceTimersByTimeAsync(0)
   return settled
 }
+
+describe('renderForPrint', () => {
+  it('holds every image back until prepareForPrint gives it its picture', () => {
+    const html = renderForPrint('![Local](a.png) ![Web](https://x.example/b.jpg)\n\n![M](m.stl)')
+    const template = document.createElement('template')
+    template.innerHTML = html
+    const images = [...template.content.querySelectorAll('img')]
+    expect(images.map((img) => [img.getAttribute('src'), img.dataset.resourceSrc])).toEqual([
+      [null, 'a.png'],
+      [null, 'https://x.example/b.jpg'],
+      [null, 'm.stl'],
+    ])
+    expect(countPrintImages(html)).toBe(3)
+    expect(countPrintImages(renderForPrint('no pictures'))).toBe(0)
+  })
+})
 
 describe('cssString', () => {
   it('escapes everything that could end the string or the rule', () => {

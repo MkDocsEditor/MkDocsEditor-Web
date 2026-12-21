@@ -4,6 +4,7 @@
  * `print.css` holds the look; this does what CSS cannot. Where the pictures come from is left to
  * the client, through the hooks of `PrintOptions`.
  */
+import { renderMarkdown } from './render'
 
 /** The header block above the page: title, then path, last change and address in small print. */
 export interface PrintHeader {
@@ -40,6 +41,8 @@ export interface PrintOptions {
    * Defaults to the header's path.
    */
   pagePath?: string
+  /** How many of the `total` pictures are loaded or given up, after each one. */
+  onProgress?(done: number, total: number): void
 }
 
 export interface PrintResult {
@@ -55,6 +58,13 @@ export const IMAGE_TIMEOUT_MS = 30_000
 
 /** How long the fonts may take to load; the print then uses a fallback font. */
 export const FONT_TIMEOUT_MS = 10_000
+
+/**
+ * Pictures that load at the same time. The rest wait for a free slot, and their deadline starts
+ * with it: the backend renders thumbnails two at a time, so 200 photos at once would mostly time
+ * out while they wait.
+ */
+export const IMAGE_CONCURRENCY = 4
 
 /** Resolves with `fallback` when the promise takes longer than `ms`. */
 function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -132,6 +142,35 @@ export function publishedUrl(wikiUrl: string, pagePath: string, href: string): s
   return `${wikiUrl.replace(/\/+$/, '')}/${tail}${hash}`
 }
 
+/**
+ * HTML for printing, with the images held back: their link moves to `data-resource-src`, so
+ * nothing loads before `prepareForPrint` (`prepareFolderForPrint`) gives them their pictures.
+ * Otherwise the document would load them on its own, from where it is (the app, Android's made-up
+ * origin), relative to the wrong folder in a folder print.
+ */
+export function holdImagesForPrint(html: string): string {
+  // the content of a template is inert: nothing loads while it is parsed
+  const template = document.createElement('template')
+  template.innerHTML = html
+  for (const img of template.content.querySelectorAll('img[src]')) {
+    img.setAttribute('data-resource-src', img.getAttribute('src') ?? '')
+    img.removeAttribute('src')
+  }
+  return template.innerHTML
+}
+
+/** A page rendered for printing: `renderMarkdown`, with the images held back. */
+export function renderForPrint(source: string): string {
+  return holdImagesForPrint(renderMarkdown(source))
+}
+
+/** The pictures a page prints with (its images and 3D models), in HTML of `renderForPrint`. */
+export function countPrintImages(html: string): number {
+  const template = document.createElement('template')
+  template.innerHTML = html
+  return template.content.querySelectorAll('img').length
+}
+
 /** Opens collapsible admonitions: CSS cannot. */
 function openDetails(root: HTMLElement): void {
   for (const details of root.querySelectorAll('details')) details.open = true
@@ -139,12 +178,23 @@ function openDetails(root: HTMLElement): void {
 
 /**
  * Links to other pages of the wiki: to the published page with `wikiUrl`, else plain text. The
- * address they had would point into the client (Android's made-up origin, the web app).
+ * address they had would point into the client (Android's made-up origin, the web app). `inside`
+ * gives the place in the printed document of a link to a page that is printed too.
  */
-function rewriteLinks(root: HTMLElement, wikiUrl: string | undefined, pagePath: string): void {
+function rewriteLinks(
+  root: HTMLElement,
+  wikiUrl: string | undefined,
+  pagePath: string,
+  inside?: (href: string) => string | null,
+): void {
   for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
     const href = anchor.dataset.wikiHref ?? anchor.getAttribute('href') ?? ''
     if (!href || href.startsWith('#')) continue
+    const place = isExternal(href) ? null : (inside?.(href) ?? null)
+    if (place) {
+      anchor.setAttribute('href', place)
+      continue
+    }
     if (isExternal(href)) {
       // the address is printed after the text, unless the text is the address
       const text = anchor.textContent?.trim() ?? ''
@@ -215,41 +265,62 @@ async function showImage(
   return loaded(img)
 }
 
-/** Loads every image, models as stills; the names of those that failed, each with a box. */
-async function loadImages(root: HTMLElement, options: PrintOptions): Promise<string[]> {
-  const doc = root.ownerDocument
-  const images = [...root.querySelectorAll<HTMLImageElement>('img')]
-  const results = await Promise.all(
-    images.map(async (img) => {
-      const src = img.dataset.resourceSrc ?? img.getAttribute('src') ?? ''
-      const name = img.alt.trim() || fileName(src)
-      const model = MODEL_EXTENSIONS.includes(extensionOf(src)) && !isExternal(src)
-      if (model) {
-        // the still stands in for the viewer, with the file name below it
-        const figure = doc.createElement('figure')
-        figure.className = 'print-model'
-        const still = doc.createElement('img')
-        still.alt = img.alt
-        for (const attr of ['width', 'height']) {
-          const value = img.getAttribute(attr)
-          if (value) still.setAttribute(attr, value)
-        }
-        const caption = doc.createElement('figcaption')
-        caption.textContent = fileName(src)
-        figure.append(still, caption)
-        img.replaceWith(figure)
-        const shown = showImage(still, src, () => options.modelStill(src))
-        if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
-        figure.replaceWith(missingBox(doc, name, 'Picture of the 3D model not available'))
-        return name
-      }
-      const shown = showImage(img, src, () => options.resolveImage(src))
-      if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
-      img.replaceWith(missingBox(doc, name, 'Image not available'))
-      return name
-    }),
-  )
-  return results.filter((name): name is string => name !== null)
+/** Loads one image of the text, a model as its still; its name when it failed, with a box. */
+async function loadImage(
+  img: HTMLImageElement,
+  options: Pick<PrintOptions, 'resolveImage' | 'modelStill'>,
+): Promise<string | null> {
+  const doc = img.ownerDocument
+  const src = img.dataset.resourceSrc ?? img.getAttribute('src') ?? ''
+  const name = img.alt.trim() || fileName(src)
+  const model = MODEL_EXTENSIONS.includes(extensionOf(src)) && !isExternal(src)
+  if (model) {
+    // the still stands in for the viewer, with the file name below it
+    const figure = doc.createElement('figure')
+    figure.className = 'print-model'
+    const still = doc.createElement('img')
+    still.alt = img.alt
+    for (const attr of ['width', 'height']) {
+      const value = img.getAttribute(attr)
+      if (value) still.setAttribute(attr, value)
+    }
+    const caption = doc.createElement('figcaption')
+    caption.textContent = fileName(src)
+    figure.append(still, caption)
+    img.replaceWith(figure)
+    const shown = showImage(still, src, () => options.modelStill(src))
+    if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+    figure.replaceWith(missingBox(doc, name, 'Picture of the 3D model not available'))
+    return name
+  }
+  const shown = showImage(img, src, () => options.resolveImage(src))
+  if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+  img.replaceWith(missingBox(doc, name, 'Image not available'))
+  return name
+}
+
+/**
+ * Loads every image, models as stills, `IMAGE_CONCURRENCY` at a time: an image's hook is called
+ * when its slot is free, and its deadline starts then. The names of those that failed, in their
+ * order, each with a box in its place.
+ */
+async function loadImages(
+  images: HTMLImageElement[],
+  options: Pick<PrintOptions, 'resolveImage' | 'modelStill' | 'onProgress'>,
+): Promise<string[]> {
+  const names: (string | null)[] = new Array<string | null>(images.length).fill(null)
+  let next = 0
+  let done = 0
+  options.onProgress?.(0, images.length)
+  const worker = async () => {
+    while (next < images.length) {
+      const index = next++
+      names[index] = await loadImage(images[index]!, options)
+      options.onProgress?.(++done, images.length)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, images.length) }, worker))
+  return names.filter((name): name is string => name !== null)
 }
 
 /** Loads the print fonts, which the screen never asks for, and waits for all fonts. */
@@ -351,16 +422,19 @@ export function cssString(text: string): string {
   return `"${escaped}"`
 }
 
-/**
- * The page title in the footer of every page; CSS cannot know it. One for the whole document:
- * a print of several pages (folder PDFs) needs a title per page instead.
- */
+/** The rule of a page footer with `title`, in the look of the page number of `print.css`. */
+function footerRule(page: string, title: string): string {
+  return (
+    `@page ${page} { @bottom-left { content: ${cssString(title)}; ` +
+    `font-family: 'MkDocs Print Sans', sans-serif; font-size: 9pt; color: #5f6368; } }`
+  )
+}
+
+/** The page title in the footer of every page; CSS cannot know it. */
 function addFooterTitle(doc: Document, title: string): void {
   const style = doc.createElement('style')
   style.dataset.print = 'footer'
-  style.textContent =
-    `@media print { @page { @bottom-left { content: ${cssString(title)}; ` +
-    `font-family: 'MkDocs Print Sans', sans-serif; font-size: 9pt; color: #5f6368; } } }`
+  style.textContent = `@media print { ${footerRule('', title)} }`
   doc.head.append(style)
 }
 
@@ -384,6 +458,176 @@ export async function prepareForPrint(
     addHeader(root, options.header)
     addFooterTitle(doc, options.header.title)
   }
-  const [missingImages] = await Promise.all([loadImages(root, options), loadFonts(doc)])
+  const images = [...root.querySelectorAll<HTMLImageElement>('img')]
+  const [missingImages] = await Promise.all([loadImages(images, options), loadFonts(doc)])
+  return { missingImages }
+}
+
+/** One page of a folder print. */
+export interface PrintFolderPage {
+  /** The element with the class `markdown-preview` that holds the page, in the printed document. */
+  root: HTMLElement
+  /** The page's header block. Its `path` is where the relative links of the page start from. */
+  header: PrintHeader
+}
+
+export interface PrintFolderOptions {
+  /**
+   * As for a page, but relative links of images arrive as paths from the top of the wiki
+   * (`/Kitchen/garden.jpg`, encoded like a URL): the pages come from different folders. Hold the
+   * `src` of the images back until then (`data-resource-src`), else the document loads them
+   * from the wrong folder.
+   */
+  resolveImage(src: string): Promise<string | null>
+  /** A still of a 3D model, its link as for `resolveImage`. */
+  modelStill(src: string): Promise<string | null>
+  /**
+   * The contents page: the folder's name as `title`, its `path` (`""` for the whole wiki), and
+   * its published address as `url`.
+   */
+  folder: PrintHeader
+  /** The pages in the order they are printed, each in its own element. */
+  pages: PrintFolderPage[]
+  /** Address of the published wiki, for links to pages that are not printed. */
+  wikiUrl?: string
+  /** How many of the `total` pictures of all pages are loaded or given up, after each one. */
+  onProgress?(done: number, total: number): void
+}
+
+/** The place of page `n` (from 1) in a folder print: also its anchor and the name of its pages. */
+function pageId(n: number): string {
+  return `print-page-${n}`
+}
+
+/** An id of page `n` in a folder print; the pages' ids (headings, footnotes) would clash. */
+function pageScopedId(n: number, id: string): string {
+  return `p${n}-${id}`
+}
+
+/** A path of the wiki as a link: every part encoded, from the top of the wiki. */
+function wikiLink(path: string): string {
+  return (
+    '/' +
+    path
+      .split('/')
+      .map((part) => encodeURIComponent(part))
+      .join('/')
+  )
+}
+
+/** Gives every id of page `n` its prefix, also in the page's links to its own places. */
+function scopeIds(root: HTMLElement, n: number): void {
+  for (const element of root.querySelectorAll('[id]')) element.id = pageScopedId(n, element.id)
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')) {
+    const id = anchor.getAttribute('href')!.slice(1)
+    if (id) anchor.setAttribute('href', `#${pageScopedId(n, decodeFragment(id))}`)
+  }
+}
+
+function decodeFragment(fragment: string): string {
+  try {
+    return decodeURIComponent(fragment)
+  } catch {
+    return fragment
+  }
+}
+
+/** Relative image links of a page as paths from the top of the wiki; see `PrintFolderOptions`. */
+function rootImageLinks(root: HTMLElement, pagePath: string): void {
+  for (const img of root.querySelectorAll<HTMLImageElement>('img')) {
+    const attr = img.dataset.resourceSrc !== undefined ? 'data-resource-src' : 'src'
+    const src = img.getAttribute(attr) ?? ''
+    if (!src || isExternal(src) || src.startsWith('/')) continue
+    const path = resolveWikiPath(pagePath, src)
+    // a link out of the wiki has no picture; resolveImage says so
+    if (path !== null) img.setAttribute(attr, wikiLink(path))
+  }
+}
+
+/**
+ * The page a link leads to in a folder print, as MkDocs resolves it: `Page.md`, or a folder
+ * address (`Page/`) for `Page.md`, `Page/index.md` or `Page/README.md`.
+ */
+function printedPage(pages: Map<string, number>, pagePath: string, href: string): number | null {
+  const path = resolveWikiPath(pagePath, href)
+  if (path === null) return null
+  if (/\.md$/i.test(path)) return pages.get(path) ?? null
+  if (!linkPath(href).endsWith('/') && path !== '') return null
+  const prefix = path ? `${path}/` : ''
+  for (const candidate of [`${path}.md`, `${prefix}index.md`, `${prefix}README.md`]) {
+    const n = pages.get(candidate)
+    if (n !== undefined) return n
+  }
+  return null
+}
+
+/** The contents page: the folder's header, then the page titles with their path as links. */
+function contentsPage(doc: Document, options: PrintFolderOptions): HTMLElement {
+  const nav = doc.createElement('nav')
+  nav.className = 'markdown-preview print-contents'
+  const list = doc.createElement('ol')
+  list.className = 'print-contents__list'
+  options.pages.forEach((page, index) => {
+    const item = doc.createElement('li')
+    const link = doc.createElement('a')
+    link.href = `#${pageId(index + 1)}`
+    link.textContent = page.header.title
+    const path = doc.createElement('span')
+    path.className = 'print-contents__path'
+    path.textContent = page.header.path
+    item.append(link, path)
+    list.append(item)
+  })
+  nav.append(list)
+  addHeader(nav, options.folder)
+  return nav
+}
+
+/**
+ * Gets several rendered pages ready to be printed as one document (`docs/pdf.md` of the backend,
+ * section 7): a contents page first, then every page on a new sheet with its header block and its
+ * title in the footer. Links between the printed pages lead to their place in the document;
+ * links to other pages are rewritten as `prepareForPrint` does. Otherwise as `prepareForPrint`.
+ *
+ * The contents page goes before the first page's element. Call it once per document, with the
+ * pages' elements in the order they are printed.
+ */
+export async function prepareFolderForPrint(options: PrintFolderOptions): Promise<PrintResult> {
+  const first = options.pages[0]
+  if (!first) throw new RangeError('A folder print needs at least one page.')
+  const doc = first.root.ownerDocument
+  const paths = new Map(options.pages.map((page, index) => [page.header.path, index + 1]))
+  const footers = [footerRule('print-contents', options.folder.title)]
+  const placement = ['.print-contents { page: print-contents; }']
+  options.pages.forEach((page, index) => {
+    const n = index + 1
+    const { root, header } = page
+    scopeIds(root, n)
+    root.id = pageId(n)
+    root.classList.add('print-page')
+    openDetails(root)
+    rewriteLinks(root, options.wikiUrl, header.path, (href) => {
+      const target = printedPage(paths, header.path, href)
+      if (target === null) return null
+      const fragment = /#(.+)$/.exec(href)?.[1]
+      return `#${fragment ? pageScopedId(target, decodeFragment(fragment)) : pageId(target)}`
+    })
+    rootImageLinks(root, header.path)
+    addHeader(root, header)
+    footers.push(footerRule(pageId(n), header.title))
+    placement.push(`#${pageId(n)} { page: ${pageId(n)}; }`)
+  })
+  first.root.before(contentsPage(doc, options))
+  const style = doc.createElement('style')
+  style.dataset.print = 'footer'
+  // a page of its own name per printed page carries its title (Chromium 131 and later)
+  style.textContent = `@media print { ${footers.join(' ')} ${placement.join(' ')} }`
+  doc.head.append(style)
+
+  // one queue for the pictures of all pages, in their order
+  const images = options.pages.flatMap((page) => [
+    ...page.root.querySelectorAll<HTMLImageElement>('img'),
+  ])
+  const [missingImages] = await Promise.all([loadImages(images, options), loadFonts(doc)])
   return { missingImages }
 }

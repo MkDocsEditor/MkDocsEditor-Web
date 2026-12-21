@@ -8,6 +8,16 @@
  * - `prepareForPrint(root, options)`: gets the rendered page in `root` (the element with the
  *   class `markdown-preview`) ready for printing and resolves with `{ missingImages }` when it
  *   may be printed. See `print.ts` for the options and `docs/pdf.md` of the backend.
+ * - `renderForPrint(source)`: `renderMarkdown` for the print template, with the images held
+ *   back (their link in `data-resource-src`): nothing loads before `prepareForPrint` gives them
+ *   their pictures. Use it for printing, above all for a folder, where the pages' images would
+ *   load relative to the wrong folder.
+ * - `prepareFolderForPrint(options)`: the same for several rendered pages printed as one
+ *   document (a folder): adds a contents page before the first, puts every page on a new sheet
+ *   and turns the links between them into links inside the document. Each page sits in an
+ *   element of its own with the class `markdown-preview`; the images' relative links arrive at
+ *   `resolveImage` as paths from the top of the wiki (`/Kitchen/garden.jpg`). The pictures load
+ *   four at a time; `onProgress(done, total)` follows them.
  *
  * Files in `dist-preview/`:
  * - `mkdocs-renderer.js`: this script, with no imports.
@@ -20,7 +30,7 @@
  */
 import './preview.css'
 import { parseFrontMatter } from './frontMatter'
-import { prepareForPrint } from './print'
+import { prepareFolderForPrint, prepareForPrint, renderForPrint } from './print'
 import { renderMarkdown, renderPage } from './render'
 
 declare global {
@@ -30,8 +40,17 @@ declare global {
       renderPage: typeof renderPage
       parseFrontMatter: typeof parseFrontMatter
       prepareForPrint: typeof prepareForPrint
+      prepareFolderForPrint: typeof prepareFolderForPrint
+      renderForPrint: typeof renderForPrint
     }
   }
 }
 
-window.MkDocsRenderer = { renderMarkdown, renderPage, parseFrontMatter, prepareForPrint }
+window.MkDocsRenderer = {
+  renderMarkdown,
+  renderPage,
+  parseFrontMatter,
+  prepareForPrint,
+  prepareFolderForPrint,
+  renderForPrint,
+}

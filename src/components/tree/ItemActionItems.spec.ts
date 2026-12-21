@@ -73,6 +73,22 @@ describe('ItemActionItems', () => {
     })
     for (const id of ADD_ITEMS) expect(wrapper.find(`[data-testid="${id}"]`).exists()).toBe(false)
     expect(wrapper.find('[data-testid="item-rename"]').exists()).toBe(true)
+    // printing only reads
+    expect(wrapper.find('[data-testid="item-print-folder"]').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it('prints folders, not pages or files', async () => {
+    const root = sampleTree()
+    const folder = root.subsections[0]!
+    let wrapper = await menu(folder)
+    await wrapper.get('[data-testid="item-print-folder"]').trigger('click')
+    expect(useItemActionsStore().printingFolder).toEqual(folder)
+    wrapper.unmount()
+    for (const item of [root.documents[0]!, root.resources[0]!]) {
+      wrapper = await menu(item)
+      expect(wrapper.find('[data-testid="item-print-folder"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
   })
 })

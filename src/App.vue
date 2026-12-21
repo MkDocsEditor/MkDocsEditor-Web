@@ -33,6 +33,7 @@ import TransferIndicator from '@/components/common/TransferIndicator.vue'
 import MoveDialog from '@/components/move/MoveDialog.vue'
 import CreateDialogs from '@/components/tree/CreateDialogs.vue'
 import DeleteDialogs from '@/components/tree/DeleteDialogs.vue'
+import PrintFolderDialog from '@/components/tree/PrintFolderDialog.vue'
 import FeedAudienceSheet from '@/components/tree/FeedAudienceSheet.vue'
 import { canDropInto, dragged, dropTarget } from '@/components/tree/dragState'
 import NavTree from '@/components/tree/NavTree.vue'
@@ -436,6 +437,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     <MoveDialog v-if="showWiki" />
     <DeleteDialogs v-if="showWiki" />
     <CreateDialogs v-if="showWiki" />
+    <PrintFolderDialog v-if="showWiki" />
     <FeedAudienceSheet v-if="showWiki" />
     <ReauthDialog v-if="showShell" />
     <TransferIndicator />

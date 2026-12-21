@@ -55,6 +55,7 @@ import type { ScrollAnchor } from '@/markdown/sourceLines'
 import { pageForAgent } from '@/services/agentSnippets'
 import { isImage, resourceKind } from '@/services/icons'
 import { copyText } from '@/services/clipboard'
+import { listNames } from '@/services/names'
 import { joinLink } from '@/services/join'
 import { linkDestination } from '@/services/linkPath'
 import { isNewPageText, takeCreated } from '@/services/newDocument'
@@ -558,13 +559,6 @@ function answer(print: boolean): void {
   answerMissing?.(print)
   answerMissing = null
   missingImages.value = null
-}
-
-/** The first five names, and how many more. */
-function listNames(names: string[]): string {
-  const shown = names.slice(0, 5).map((n) => `"${n}"`)
-  const more = names.length - shown.length
-  return more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ')
 }
 
 const missingText = computed(() => {
