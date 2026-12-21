@@ -4,6 +4,7 @@
  * `print.css` holds the look; this does what CSS cannot. Where the pictures come from is left to
  * the client, through the hooks of `PrintOptions`.
  */
+import { renderMarkdown } from './render'
 
 /** The header block above the page: title, then path, last change and address in small print. */
 export interface PrintHeader {
@@ -40,6 +41,8 @@ export interface PrintOptions {
    * Defaults to the header's path.
    */
   pagePath?: string
+  /** How many of the `total` pictures are loaded or given up, after each one. */
+  onProgress?(done: number, total: number): void
 }
 
 export interface PrintResult {
@@ -55,6 +58,13 @@ export const IMAGE_TIMEOUT_MS = 30_000
 
 /** How long the fonts may take to load; the print then uses a fallback font. */
 export const FONT_TIMEOUT_MS = 10_000
+
+/**
+ * Pictures that load at the same time. The rest wait for a free slot, and their deadline starts
+ * with it: the backend renders thumbnails two at a time, so 200 photos at once would mostly time
+ * out while they wait.
+ */
+export const IMAGE_CONCURRENCY = 4
 
 /** Resolves with `fallback` when the promise takes longer than `ms`. */
 function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -130,6 +140,35 @@ export function publishedUrl(wikiUrl: string, pagePath: string, href: string): s
   const encoded = segments.map((s) => encodeURIComponent(s)).join('/')
   const tail = folder && encoded ? `${encoded}/` : encoded
   return `${wikiUrl.replace(/\/+$/, '')}/${tail}${hash}`
+}
+
+/**
+ * HTML for printing, with the images held back: their link moves to `data-resource-src`, so
+ * nothing loads before `prepareForPrint` (`prepareFolderForPrint`) gives them their pictures.
+ * Otherwise the document would load them on its own, from where it is (the app, Android's made-up
+ * origin), relative to the wrong folder in a folder print.
+ */
+export function holdImagesForPrint(html: string): string {
+  // the content of a template is inert: nothing loads while it is parsed
+  const template = document.createElement('template')
+  template.innerHTML = html
+  for (const img of template.content.querySelectorAll('img[src]')) {
+    img.setAttribute('data-resource-src', img.getAttribute('src') ?? '')
+    img.removeAttribute('src')
+  }
+  return template.innerHTML
+}
+
+/** A page rendered for printing: `renderMarkdown`, with the images held back. */
+export function renderForPrint(source: string): string {
+  return holdImagesForPrint(renderMarkdown(source))
+}
+
+/** The pictures a page prints with (its images and 3D models), in HTML of `renderForPrint`. */
+export function countPrintImages(html: string): number {
+  const template = document.createElement('template')
+  template.innerHTML = html
+  return template.content.querySelectorAll('img').length
 }
 
 /** Opens collapsible admonitions: CSS cannot. */
@@ -226,44 +265,62 @@ async function showImage(
   return loaded(img)
 }
 
-/** Loads every image, models as stills; the names of those that failed, each with a box. */
-async function loadImages(
-  root: HTMLElement,
+/** Loads one image of the text, a model as its still; its name when it failed, with a box. */
+async function loadImage(
+  img: HTMLImageElement,
   options: Pick<PrintOptions, 'resolveImage' | 'modelStill'>,
+): Promise<string | null> {
+  const doc = img.ownerDocument
+  const src = img.dataset.resourceSrc ?? img.getAttribute('src') ?? ''
+  const name = img.alt.trim() || fileName(src)
+  const model = MODEL_EXTENSIONS.includes(extensionOf(src)) && !isExternal(src)
+  if (model) {
+    // the still stands in for the viewer, with the file name below it
+    const figure = doc.createElement('figure')
+    figure.className = 'print-model'
+    const still = doc.createElement('img')
+    still.alt = img.alt
+    for (const attr of ['width', 'height']) {
+      const value = img.getAttribute(attr)
+      if (value) still.setAttribute(attr, value)
+    }
+    const caption = doc.createElement('figcaption')
+    caption.textContent = fileName(src)
+    figure.append(still, caption)
+    img.replaceWith(figure)
+    const shown = showImage(still, src, () => options.modelStill(src))
+    if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+    figure.replaceWith(missingBox(doc, name, 'Picture of the 3D model not available'))
+    return name
+  }
+  const shown = showImage(img, src, () => options.resolveImage(src))
+  if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+  img.replaceWith(missingBox(doc, name, 'Image not available'))
+  return name
+}
+
+/**
+ * Loads every image, models as stills, `IMAGE_CONCURRENCY` at a time: an image's hook is called
+ * when its slot is free, and its deadline starts then. The names of those that failed, in their
+ * order, each with a box in its place.
+ */
+async function loadImages(
+  images: HTMLImageElement[],
+  options: Pick<PrintOptions, 'resolveImage' | 'modelStill' | 'onProgress'>,
 ): Promise<string[]> {
-  const doc = root.ownerDocument
-  const images = [...root.querySelectorAll<HTMLImageElement>('img')]
-  const results = await Promise.all(
-    images.map(async (img) => {
-      const src = img.dataset.resourceSrc ?? img.getAttribute('src') ?? ''
-      const name = img.alt.trim() || fileName(src)
-      const model = MODEL_EXTENSIONS.includes(extensionOf(src)) && !isExternal(src)
-      if (model) {
-        // the still stands in for the viewer, with the file name below it
-        const figure = doc.createElement('figure')
-        figure.className = 'print-model'
-        const still = doc.createElement('img')
-        still.alt = img.alt
-        for (const attr of ['width', 'height']) {
-          const value = img.getAttribute(attr)
-          if (value) still.setAttribute(attr, value)
-        }
-        const caption = doc.createElement('figcaption')
-        caption.textContent = fileName(src)
-        figure.append(still, caption)
-        img.replaceWith(figure)
-        const shown = showImage(still, src, () => options.modelStill(src))
-        if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
-        figure.replaceWith(missingBox(doc, name, 'Picture of the 3D model not available'))
-        return name
-      }
-      const shown = showImage(img, src, () => options.resolveImage(src))
-      if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
-      img.replaceWith(missingBox(doc, name, 'Image not available'))
-      return name
-    }),
-  )
-  return results.filter((name): name is string => name !== null)
+  const names: (string | null)[] = new Array<string | null>(images.length).fill(null)
+  let next = 0
+  let done = 0
+  options.onProgress?.(0, images.length)
+  const worker = async () => {
+    while (next < images.length) {
+      const index = next++
+      names[index] = await loadImage(images[index]!, options)
+      options.onProgress?.(++done, images.length)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, images.length) }, worker))
+  return names.filter((name): name is string => name !== null)
 }
 
 /** Loads the print fonts, which the screen never asks for, and waits for all fonts. */
@@ -401,7 +458,8 @@ export async function prepareForPrint(
     addHeader(root, options.header)
     addFooterTitle(doc, options.header.title)
   }
-  const [missingImages] = await Promise.all([loadImages(root, options), loadFonts(doc)])
+  const images = [...root.querySelectorAll<HTMLImageElement>('img')]
+  const [missingImages] = await Promise.all([loadImages(images, options), loadFonts(doc)])
   return { missingImages }
 }
 
@@ -432,6 +490,8 @@ export interface PrintFolderOptions {
   pages: PrintFolderPage[]
   /** Address of the published wiki, for links to pages that are not printed. */
   wikiUrl?: string
+  /** How many of the `total` pictures of all pages are loaded or given up, after each one. */
+  onProgress?(done: number, total: number): void
 }
 
 /** The place of page `n` (from 1) in a folder print: also its anchor and the name of its pages. */
@@ -564,10 +624,10 @@ export async function prepareFolderForPrint(options: PrintFolderOptions): Promis
   style.textContent = `@media print { ${footers.join(' ')} ${placement.join(' ')} }`
   doc.head.append(style)
 
-  const hooks = { resolveImage: options.resolveImage, modelStill: options.modelStill }
-  const [missing] = await Promise.all([
-    Promise.all(options.pages.map((page) => loadImages(page.root, hooks))),
-    loadFonts(doc),
+  // one queue for the pictures of all pages, in their order
+  const images = options.pages.flatMap((page) => [
+    ...page.root.querySelectorAll<HTMLImageElement>('img'),
   ])
-  return { missingImages: missing.flat() }
+  const [missingImages] = await Promise.all([loadImages(images, options), loadFonts(doc)])
+  return { missingImages }
 }

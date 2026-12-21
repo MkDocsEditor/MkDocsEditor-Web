@@ -8,27 +8,42 @@ import { localCopies } from '@/sync/localCopies'
 import { wikiCopy } from '@/sync/wikiCopy'
 import type { StoredPage } from '@/sync/wikiCopy'
 
-/** The text of a stored copy with edits the server does not have yet, else null. */
-async function unsyncedText(id: string): Promise<string | null> {
+/** The text of a stored copy, and whether it has edits the server does not have yet. */
+async function localText(id: string): Promise<{ text: string; unsynced: boolean } | null> {
   const { store, unowned } = localCopies()
   const copy = (await store.get(id)) ?? (await unowned?.get(id))
   if (!copy) return null
   const A = await loadAutomerge()
   const doc = A.load<DocContent>(copy.bytes)
-  return sameHeads(A.getHeads(doc), copy.serverHeads) ? null : doc.content
+  return { text: doc.content, unsynced: !sameHeads(A.getHeads(doc), copy.serverHeads) }
 }
+
+/**
+ * Why a page could not be got: the server is out of reach (`offline`), the page is not on the
+ * server any more (`gone`), the server refused it (`refused`, the session ended), or another
+ * error (`failed`).
+ */
+export type UnavailableReason = 'offline' | 'gone' | 'refused' | 'failed'
 
 export interface FolderTexts {
   /** The text of every page this device could get, by document id. */
   texts: Map<string, string>
-  /** The pages it could not get: offline, and never fetched on this device. */
-  unavailable: DocumentModel[]
+  /** The pages it could not get, and why. */
+  unavailable: { document: DocumentModel; reason: UnavailableReason }[]
+}
+
+function reasonOf(error: ApiError): UnavailableReason {
+  if (error.isNetworkError) return 'offline'
+  if (error.status === 404) return 'gone'
+  if (error.status === 401 || error.status === 403) return 'refused'
+  return 'failed'
 }
 
 /**
  * The texts of `documents` as this device has them: a page with edits that are not synced yet
  * prints its local text, the others the server's. Pages that changed since they were last
- * fetched are fetched again; offline, the older text is taken.
+ * fetched are fetched again. Offline, the newest text here is taken: the local copy of the page,
+ * else the text fetched last.
  */
 export async function folderTexts(
   documents: DocumentModel[],
@@ -42,33 +57,38 @@ export async function folderTexts(
   if (unowned) for (const id of await unowned.keys()) copies.add(id)
 
   const texts = new Map<string, string>()
-  const unavailable: DocumentModel[] = []
-  let offline = false
+  const unavailable: FolderTexts['unavailable'] = []
+  /** Set once the server is out of reach or refuses: the other pages come from here alone. */
+  let stopped: UnavailableReason | null = null
   let done = 0
   for (const document of documents) {
     options.signal?.throwIfAborted()
-    let text: string | null = null
+    let local: { text: string; unsynced: boolean } | null = null
     if (copies.has(document.id)) {
       try {
-        text = await unsyncedText(document.id)
+        local = await localText(document.id)
       } catch (error) {
         console.warn(`print: the local copy of ${document.name} could not be read`, error)
       }
     }
     const page = stored.get(document.id)
+    let text: string | null = local?.unsynced ? local.text : null
     if (text === null && page && page.modtime === document.modtime) text = page.text
-    if (text === null && !offline) {
+    let reason: UnavailableReason | null = stopped
+    if (text === null && !stopped) {
       try {
-        text = await useApi().getDocumentContent(document.id)
+        text = await useApi().getDocumentContent(document.id, options.signal)
       } catch (error) {
+        options.signal?.throwIfAborted()
         if (!(error instanceof ApiError)) throw error
-        // the server is out of reach: the other pages come from this device alone
-        if (error.isNetworkError) offline = true
+        reason = reasonOf(error)
+        if (reason === 'offline' || reason === 'refused') stopped = reason
         console.warn(`print: could not fetch ${document.name}`, error)
       }
     }
-    text ??= page?.text ?? null
-    if (text === null) unavailable.push(document)
+    // the copy of the open editor is newer than a text fetched before the last change
+    text ??= local?.text ?? page?.text ?? null
+    if (text === null) unavailable.push({ document, reason: reason ?? 'failed' })
     else texts.set(document.id, text)
     options.progress?.(++done)
   }

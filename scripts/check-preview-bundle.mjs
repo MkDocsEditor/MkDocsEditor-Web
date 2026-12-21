@@ -134,6 +134,11 @@ assert.equal(
 assert.equal(printed.querySelector('.print-header h2')?.textContent, 'Title¶', 'title not twice')
 printed.remove()
 
+// for printing, images are held back until prepareForPrint gives them their pictures
+const held = window.MkDocsRenderer.renderForPrint('![A](a.png)')
+assert.match(held, /data-resource-src="a.png"/)
+assert.doesNotMatch(held, / src=/)
+
 // a folder: a contents page, the links between the pages inside the document
 const folderPages = ['Kitchen/index.md', 'Kitchen/Oven.md'].map((path, index) => {
   const article = window.document.createElement('article')

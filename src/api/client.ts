@@ -238,8 +238,8 @@ export class ApiClient {
     return this.json<DocumentModel>('GET', urlPath`/document/${id}`)
   }
 
-  async getDocumentContent(id: string): Promise<string> {
-    const response = await this.request('GET', urlPath`/document/${id}/content`)
+  async getDocumentContent(id: string, signal?: AbortSignal): Promise<string> {
+    const response = await this.request('GET', urlPath`/document/${id}/content`, { signal })
     return response.text()
   }
 

@@ -9,11 +9,15 @@
  */
 import { useApi } from '@/api'
 import type { ResourceModel } from '@/api'
-import { IMAGE_TIMEOUT_MS, prepareFolderForPrint, prepareForPrint } from '@/markdown/print'
+import {
+  IMAGE_TIMEOUT_MS,
+  prepareFolderForPrint,
+  prepareForPrint,
+  renderForPrint,
+} from '@/markdown/print'
 import type { PrintHeader, PrintResult } from '@/markdown/print'
 import previewCss from '@/markdown/preview.css?inline'
 import printCss from '@/markdown/print.css?inline'
-import { renderMarkdown } from '@/markdown/render'
 import { extensionOf, resourceKind } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
@@ -109,31 +113,9 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 }
 
-/**
- * A page rendered for printing. The images keep their link in `data-resource-src` and load
- * nothing yet: the browser would ask the app's server for their path. `prepareForPrint` gives
- * them their pictures.
- */
-function printedPage(text: string): DocumentFragment {
-  const template = document.createElement('template')
-  template.innerHTML = renderMarkdown(text)
-  for (const img of template.content.querySelectorAll('img[src]')) {
-    img.setAttribute('data-resource-src', img.getAttribute('src') ?? '')
-    img.removeAttribute('src')
-  }
-  return template.content
-}
-
-function articleHtml(content: DocumentFragment): string {
-  const article = document.createElement('article')
-  article.className = 'markdown-preview'
-  article.append(content)
-  return article.outerHTML
-}
-
-/** The pictures a page prints with: its images and 3D models. */
-export function countImages(text: string): number {
-  return printedPage(text).querySelectorAll('img').length
+/** A page in its `article.markdown-preview`, from HTML of `renderForPrint`. */
+function articleHtml(html: string): string {
+  return `<article class="markdown-preview">${html}</article>`
 }
 
 /** The document that is printed: pages with the preview's and the print stylesheet. */
@@ -148,7 +130,7 @@ function documentHtml(articles: string[], title: string, lang: string): string {
 
 /** The document that is printed for a page: the page in an `article.markdown-preview`. */
 export function printDocumentHtml(text: string, title: string, lang = 'en'): string {
-  return documentHtml([articleHtml(printedPage(text))], title, lang)
+  return documentHtml([articleHtml(renderForPrint(text))], title, lang)
 }
 
 /** What a print asks before its dialog opens, and how it is stopped. */
@@ -160,6 +142,13 @@ interface PrintControl {
   confirmMissing?(names: string[]): Promise<boolean>
   /** Stops the print and takes its document away: the page was left. */
   signal?: AbortSignal
+  /** How many of the `total` pictures are loaded or given up. */
+  progress?(done: number, total: number): void
+}
+
+/** The page elements of a print document, in their order; not those a page's HTML brings. */
+function printedArticles(doc: Document): HTMLElement[] {
+  return [...doc.body.querySelectorAll<HTMLElement>(':scope > article.markdown-preview')]
 }
 
 export interface PrintPageOptions extends PrintControl {
@@ -307,11 +296,12 @@ export function printPage(options: PrintPageOptions): Promise<PrintPageResult> {
     html,
     options.title,
     (doc, pictures) =>
-      prepareForPrint(doc.querySelector<HTMLElement>('.markdown-preview')!, {
+      prepareForPrint(printedArticles(doc)[0]!, {
         ...pictureHooks(pictures, options.resolve),
         header: options.header,
         wikiUrl: options.wikiUrl,
         pagePath: options.pagePath,
+        onProgress: options.progress,
       }),
     options,
   )
@@ -321,6 +311,8 @@ export function printPage(options: PrintPageOptions): Promise<PrintPageResult> {
 export interface FolderPrintPage {
   /** Its text, unsynced edits included. */
   text: string
+  /** The text rendered with `renderForPrint` already; rendered here without. */
+  html?: string
   /** Its header block; `path` is where its relative links start from. */
   header: PrintHeader
 }
@@ -338,18 +330,19 @@ export interface PrintFolderOptions extends PrintControl {
 
 /** Prints several pages as one document, after a contents page; see `printFrame`. */
 export function printFolder(options: PrintFolderOptions): Promise<PrintPageResult> {
-  const articles = options.pages.map((page) => articleHtml(printedPage(page.text)))
+  const articles = options.pages.map((page) => articleHtml(page.html ?? renderForPrint(page.text)))
   const html = documentHtml(articles, options.folder.title, documentLang())
   return printFrame(
     html,
     options.folder.title,
     (doc, pictures) => {
-      const roots = [...doc.querySelectorAll<HTMLElement>('article.markdown-preview')]
+      const roots = printedArticles(doc)
       return prepareFolderForPrint({
         ...pictureHooks(pictures, options.resolve),
         folder: options.folder,
         pages: options.pages.map((page, index) => ({ root: roots[index]!, header: page.header })),
         wikiUrl: options.wikiUrl,
+        onProgress: options.progress,
       })
     },
     options,

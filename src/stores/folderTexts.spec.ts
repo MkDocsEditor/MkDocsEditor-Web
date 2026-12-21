@@ -19,17 +19,23 @@ const doc = (id: string, modtime = '2026-03-01T00:00:00Z'): DocumentModel => ({
   url: `${id}/`,
 })
 
-/** A server whose pages say where they come from, or that is out of reach. */
-function server(reachable = true) {
+/** A server whose pages say where they come from, or that is out of reach; `gone` are 404. */
+function server(reachable = true, gone: string[] = []) {
   const mock = createFetchMock({})
+  const signals: (AbortSignal | undefined)[] = []
   const fetchFn = async (input: RequestInfo | URL, init?: RequestInit) => {
     const response = await mock.fetchFn(input, init)
+    signals.push(init?.signal ?? undefined)
     if (!reachable) throw new TypeError('Failed to fetch')
     const id = /\/document\/([^/]+)\/content/.exec(String(input))?.[1]
+    if (id && gone.includes(id)) return new Response('{"error":"not found"}', { status: 404 })
     return id ? new Response(`server ${id}`) : response
   }
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn }))
-  return { fetched: () => mock.requests.map((r) => /document\/([^/]+)/.exec(r.url)?.[1]) }
+  return {
+    fetched: () => mock.requests.map((r) => /document\/([^/]+)/.exec(r.url)?.[1]),
+    signals,
+  }
 }
 
 /** A stored copy of the page; with `edited`, it has edits the server does not have. */
@@ -83,9 +89,31 @@ describe('folderTexts', () => {
     await wikiCopy().putPage('old', { text: 'old text', modtime: '2026-01-01T00:00:00Z' })
     const result = await folderTexts([doc('never'), doc('old'), doc('also-never')])
     expect(Object.fromEntries(result.texts)).toEqual({ old: 'old text' })
-    expect(result.unavailable.map((d) => d.id)).toEqual(['never', 'also-never'])
+    expect(result.unavailable.map((u) => [u.document.id, u.reason])).toEqual([
+      ['never', 'offline'],
+      ['also-never', 'offline'],
+    ])
     // after the first failed request, the server counts as out of reach
     expect(fetched()).toEqual(['never'])
+  })
+
+  it('takes the local copy offline over an older fetched text, also a synced one', async () => {
+    server(false)
+    await storeCopy('page', 'whatever', false)
+    await wikiCopy().putPage('page', { text: 'fetched before', modtime: '2026-01-01T00:00:00Z' })
+    const result = await folderTexts([doc('page')])
+    expect(result.texts.get('page')).toBe('synced')
+  })
+
+  it('tells pages that are gone from the server apart, and asks for the others', async () => {
+    const { fetched, signals } = server(true, ['gone'])
+    const stop = new AbortController()
+    const result = await folderTexts([doc('gone'), doc('there')], { signal: stop.signal })
+    expect(result.unavailable.map((u) => [u.document.id, u.reason])).toEqual([['gone', 'gone']])
+    expect(result.texts.get('there')).toBe('server there')
+    expect(fetched()).toEqual(['gone', 'there'])
+    // Cancel stops the request too
+    expect(signals.every((signal) => signal === stop.signal)).toBe(true)
   })
 
   it('stops with the signal', async () => {

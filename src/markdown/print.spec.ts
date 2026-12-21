@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   FONT_TIMEOUT_MS,
+  IMAGE_CONCURRENCY,
   IMAGE_TIMEOUT_MS,
+  countPrintImages,
   cssString,
   prepareFolderForPrint,
   prepareForPrint,
   publishedUrl,
+  renderForPrint,
   resolveWikiPath,
 } from './print'
 import type { PrintFolderPage, PrintOptions } from './print'
@@ -368,6 +371,42 @@ describe('prepareForPrint deadlines', () => {
     vi.restoreAllMocks()
   })
 
+  it('loads a few pictures at a time, each with its deadline from its own start', async () => {
+    vi.useFakeTimers()
+    const count = IMAGE_CONCURRENCY + 2
+    const pages = folder({
+      'A/One.md': Array.from({ length: count }, (_, i) => `![P${i}](p${i}.jpg)`).join(' '),
+    })
+    let active = 0
+    let most = 0
+    const asked: number[] = []
+    const progress: [number, number][] = []
+    const done = prepareFolderForPrint({
+      // a hook that never answers: the backend is busy with other thumbnails
+      resolveImage: () => {
+        asked.push(Date.now())
+        most = Math.max(most, ++active)
+        return new Promise(() => {})
+      },
+      modelStill: async () => null,
+      folder: { title: 'A', path: 'A' },
+      pages,
+      onProgress: (n, total) => progress.push([n, total]),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toHaveLength(IMAGE_CONCURRENCY)
+    // the first ones give up; their slots go to the others, which get their full time
+    active = 0
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS)
+    expect(asked).toHaveLength(count)
+    expect(await isSettledFake(done)).toBe(false)
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS)
+    expect((await done).missingImages).toHaveLength(count)
+    expect(most).toBe(IMAGE_CONCURRENCY)
+    expect(progress[0]).toEqual([0, count])
+    expect(progress.at(-1)).toEqual([count, count])
+  })
+
   it('gives up on an image whose hook never answers', async () => {
     vi.useFakeTimers()
     const root = page('![Stalled](stalled.jpg) ![Model](part.stl)')
@@ -417,6 +456,22 @@ async function isSettledFake(promise: Promise<unknown>): Promise<boolean> {
   await vi.advanceTimersByTimeAsync(0)
   return settled
 }
+
+describe('renderForPrint', () => {
+  it('holds every image back until prepareForPrint gives it its picture', () => {
+    const html = renderForPrint('![Local](a.png) ![Web](https://x.example/b.jpg)\n\n![M](m.stl)')
+    const template = document.createElement('template')
+    template.innerHTML = html
+    const images = [...template.content.querySelectorAll('img')]
+    expect(images.map((img) => [img.getAttribute('src'), img.dataset.resourceSrc])).toEqual([
+      [null, 'a.png'],
+      [null, 'https://x.example/b.jpg'],
+      [null, 'm.stl'],
+    ])
+    expect(countPrintImages(html)).toBe(3)
+    expect(countPrintImages(renderForPrint('no pictures'))).toBe(0)
+  })
+})
 
 describe('cssString', () => {
   it('escapes everything that could end the string or the rule', () => {

@@ -5,11 +5,13 @@ import type { DocumentModel, SectionModel } from '@/api'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { getConfig } from '@/config'
 import { pageTitle } from '@/markdown/pageTitle'
+import { countPrintImages, renderForPrint } from '@/markdown/print'
 import { FOLDER_PRINT_LIMITS, folderDocuments } from '@/services/folderPrint'
 import { listNames, plural } from '@/services/names'
 import { indexDocumentOf } from '@/services/treeIndex'
 import { wikiPageUrl } from '@/services/wiki'
 import { folderTexts } from '@/stores/folderTexts'
+import type { UnavailableReason } from '@/stores/folderTexts'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useNotifyStore } from '@/stores/notify'
 import { usePageMetaStore } from '@/stores/pageMeta'
@@ -25,6 +27,14 @@ const tree = useTreeStore()
 const pageMeta = usePageMetaStore()
 const notify = useNotifyStore()
 
+/**
+ * A print above the limits: with subfolders, only the pages directly in the folder are offered
+ * (`firstLevel`, with the numbers of everything); without, it is printed with a warning (`large`).
+ */
+type Limit =
+  | { kind: 'firstLevel'; pages: number; images: number | null }
+  | { kind: 'large'; pages: number; images: number }
+
 /** What the dialog shows: the pages being got, what would be printed, the print on its way. */
 type Step =
   | { kind: 'collecting'; done: number; total: number }
@@ -32,17 +42,18 @@ type Step =
       kind: 'ready'
       documents: DocumentModel[]
       images: number
-      unavailable: DocumentModel[]
-      /** Too many pages or images with the subfolders: only the first level is offered. */
-      tooMany: { pages: number; images: number | null } | null
+      unavailable: { document: DocumentModel; reason: UnavailableReason }[]
+      limit: Limit | null
     }
-  | { kind: 'printing' }
+  | { kind: 'printing'; done: number; total: number }
   | { kind: 'missing'; names: string[] }
 
 const step = ref<Step | null>(null)
 /** Kept while the dialog closes, so its text does not change on the way out. */
 const folder = ref<SectionModel | null>(null)
 let texts = new Map<string, string>()
+/** The pages rendered for printing (`renderForPrint`), by document id: rendered once. */
+let rendered = new Map<string, string>()
 let stop: AbortController | null = null
 let answerMissing: ((print: boolean) => void) | null = null
 
@@ -73,8 +84,8 @@ watch(
   },
 )
 
-function isAbort(error: unknown, signal: AbortSignal): boolean {
-  return signal.aborted || (error instanceof DOMException && error.name === 'AbortError')
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
 }
 
 /** Gets the texts of the folder's pages and counts what would be printed. */
@@ -84,12 +95,12 @@ async function collect(section: SectionModel): Promise<void> {
   folder.value = section
   const all = folderDocuments(section, true, pageMeta.title)
   const firstLevel = folderDocuments(section, false, pageMeta.title)
+  const subfolders = firstLevel.length < all.length
   // a folder over the page limit does not fetch what it will not print
   const overPages = all.length > FOLDER_PRINT_LIMITS.pages
-  let documents = overPages ? firstLevel : all
+  let documents = overPages && subfolders ? firstLevel : all
   step.value = { kind: 'collecting', done: 0, total: documents.length }
   try {
-    const { countImages } = await import('@/services/printPage')
     const got = await folderTexts(documents, {
       signal: own.signal,
       progress: (done) => {
@@ -98,28 +109,32 @@ async function collect(section: SectionModel): Promise<void> {
     })
     own.signal.throwIfAborted()
     texts = got.texts
+    rendered = new Map([...texts].map(([id, text]) => [id, renderForPrint(text)]))
     const imagesOf = (docs: DocumentModel[]) =>
-      docs.reduce((sum, d) => sum + countImages(texts.get(d.id) ?? ''), 0)
+      docs.reduce((sum, d) => sum + countPrintImages(rendered.get(d.id) ?? ''), 0)
     let images = imagesOf(documents)
-    let tooMany: { pages: number; images: number | null } | null = overPages
-      ? { pages: all.length, images: null }
-      : null
-    if (!tooMany && images > FOLDER_PRINT_LIMITS.images && firstLevel.length < all.length) {
-      tooMany = { pages: all.length, images }
+    let limit: Limit | null = null
+    if (overPages && subfolders) {
+      limit = { kind: 'firstLevel', pages: all.length, images: null }
+    } else if (images > FOLDER_PRINT_LIMITS.images && subfolders) {
+      limit = { kind: 'firstLevel', pages: all.length, images }
       documents = firstLevel
       images = imagesOf(documents)
+    } else if (overPages || images > FOLDER_PRINT_LIMITS.images) {
+      limit = { kind: 'large', pages: documents.length, images }
     }
     const printable = new Set(documents.map((d) => d.id))
     step.value = {
       kind: 'ready',
       documents: documents.filter((d) => texts.has(d.id)),
       images,
-      unavailable: got.unavailable.filter((d) => printable.has(d.id)),
-      tooMany,
+      unavailable: got.unavailable.filter((u) => printable.has(u.document.id)),
+      limit,
     }
   } catch (error) {
-    if (isAbort(error, own.signal)) return
-    notify.error(error, 'Could not get the pages')
+    // closed: nothing to say; stopped otherwise: the dialog goes
+    if (own.signal.aborted) return
+    if (!isAbortError(error)) notify.error(error, 'Could not get the pages')
     close()
   }
 }
@@ -134,21 +149,36 @@ const summary = computed(() => {
 
 const warning = computed(() => {
   const current = step.value
-  if (current?.kind !== 'ready' || !current.tooMany) return ''
-  const { pages, images } = current.tooMany
+  if (current?.kind !== 'ready' || !current.limit) return ''
+  const limit = current.limit
+  if (limit.kind === 'large') {
+    return `${plural(limit.pages, 'page')} with ${plural(limit.images, 'image')} is a lot: the print may take a long while.`
+  }
   const amount =
-    images === null
-      ? `With its subfolders it has ${pages} pages, more than ${FOLDER_PRINT_LIMITS.pages}`
-      : `With its subfolders it has ${images} images, more than ${FOLDER_PRINT_LIMITS.images}`
+    limit.images === null
+      ? `With its subfolders it has ${limit.pages} pages, more than ${FOLDER_PRINT_LIMITS.pages}`
+      : `With its subfolders it has ${limit.images} images, more than ${FOLDER_PRINT_LIMITS.images}`
   return `${amount}: printing that much at once takes long and may fail. Only the pages directly in “${folderTitle.value}” are printed; print the subfolders one by one.`
 })
 
-const unavailableText = computed(() => {
+const UNAVAILABLE: Record<UnavailableReason, string> = {
+  offline: 'Not on this device and the server is out of reach',
+  gone: 'Not on the server any more',
+  refused: 'The server refused them; sign in again to print them',
+  failed: 'Could not be loaded',
+}
+
+/** The pages left out, a line per reason. */
+const unavailableLines = computed(() => {
   const current = step.value
-  if (current?.kind !== 'ready' || current.unavailable.length === 0) return ''
-  const names = current.unavailable.map((d) => pageMeta.title(d))
-  const listed = listNames(names, (name) => `“${name}”`)
-  return `Not on this device and the server is out of reach, so left out: ${listed}.`
+  if (current?.kind !== 'ready') return []
+  return (Object.keys(UNAVAILABLE) as UnavailableReason[]).flatMap((reason) => {
+    const names = current.unavailable
+      .filter((u) => u.reason === reason)
+      .map((u) => pageMeta.title(u.document))
+    if (names.length === 0) return []
+    return [`${UNAVAILABLE[reason]}, so left out: ${listNames(names, (n) => `“${n}”`)}.`]
+  })
 })
 
 const missingText = computed(() => {
@@ -170,7 +200,7 @@ function askMissing(names: string[]): Promise<boolean> {
 function answer(print: boolean): void {
   answerMissing?.(print)
   answerMissing = null
-  if (print) step.value = { kind: 'printing' }
+  if (print) step.value = { kind: 'printing', done: 0, total: 0 }
 }
 
 /** Prints the pages that were counted, unsynced edits included. */
@@ -179,7 +209,7 @@ async function print(): Promise<void> {
   const section = folder.value
   if (current?.kind !== 'ready' || !section || current.documents.length === 0 || !stop) return
   const own = stop
-  step.value = { kind: 'printing' }
+  step.value = { kind: 'printing', done: 0, total: current.images }
   try {
     const { printFolder } = await import('@/services/printPage')
     own.signal.throwIfAborted()
@@ -193,6 +223,7 @@ async function print(): Promise<void> {
         const pageUrl = wikiPageUrl(document.url)
         return {
           text,
+          html: rendered.get(document.id),
           header: {
             title: pageTitle(text, path),
             path,
@@ -208,14 +239,19 @@ async function print(): Promise<void> {
       },
       confirmMissing: askMissing,
       signal: own.signal,
+      progress: (done, total) => {
+        if (stop === own && step.value?.kind === 'printing')
+          step.value = { kind: 'printing', done, total }
+      },
     })
     // the print frame stays until the browser's dialog is closed (`printFolder`): this dialog
     // goes without stopping it
     if (stop === own) stop = null
     close()
   } catch (error) {
-    if (isAbort(error, own.signal)) return
-    notify.error(error, 'Printing failed')
+    // closed: nothing to say; stopped otherwise (another print started): the dialog goes
+    if (own.signal.aborted) return
+    if (!isAbortError(error)) notify.error(error, 'Printing failed')
     close()
   }
 }
@@ -245,19 +281,26 @@ async function print(): Promise<void> {
             {{ warning }}
           </v-alert>
           <v-alert
-            v-if="unavailableText"
+            v-if="unavailableLines.length > 0"
             type="info"
             variant="tonal"
             density="compact"
             class="mt-4"
             data-testid="print-folder-unavailable"
           >
-            {{ unavailableText }}
+            <p v-for="line in unavailableLines" :key="line">{{ line }}</p>
           </v-alert>
         </template>
         <template v-else-if="step?.kind === 'printing'">
-          <p class="mb-4">Loading the pictures…</p>
-          <v-progress-linear indeterminate color="primary" />
+          <p class="mb-4" data-testid="print-folder-progress">
+            Loading the pictures…
+            <template v-if="step.total > 0">{{ step.done }} / {{ step.total }}</template>
+          </p>
+          <v-progress-linear
+            :model-value="step.total ? (100 * step.done) / step.total : undefined"
+            :indeterminate="step.total === 0"
+            color="primary"
+          />
         </template>
         <p v-else-if="step?.kind === 'missing'" data-testid="print-folder-missing">
           {{ missingText }}

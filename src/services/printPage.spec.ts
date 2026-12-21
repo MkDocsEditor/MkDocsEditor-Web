@@ -4,14 +4,7 @@ import { ApiClient, setApiClient } from '@/api'
 import type { ResourceModel } from '@/api'
 import { createFetchMock } from '@/test/fetchMock'
 
-import {
-  PrintPictures,
-  countImages,
-  isPhoto,
-  printDocumentHtml,
-  printFolder,
-  printPage,
-} from './printPage'
+import { PrintPictures, isPhoto, printDocumentHtml, printFolder, printPage } from './printPage'
 import type { PrintPageOptions } from './printPage'
 import { clearResourceUrls, resourceObjectUrl } from './resourceUrls'
 
@@ -138,13 +131,6 @@ describe('printDocumentHtml', () => {
   })
 })
 
-describe('countImages', () => {
-  it('counts the pictures a page prints with, 3D models included', () => {
-    expect(countImages('![A](a.png) text ![B](https://x.example/b.jpg)\n\n![M](m.stl)')).toBe(3)
-    expect(countImages('no pictures')).toBe(0)
-  })
-})
-
 describe('printPage', () => {
   /** The print function of each print document, in the order they were made. */
   const prints = new Map<HTMLIFrameElement, ReturnType<typeof vi.fn>>()
@@ -237,6 +223,38 @@ describe('printPage', () => {
     ])
     expect(doc.querySelector('#print-page-1 p a')?.getAttribute('href')).toBe('#print-page-2')
     expect(prints.get(frames()[0]!)).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes the frame of a folder print away when it is stopped', async () => {
+    const stop = new AbortController()
+    const pending = printFolder({
+      folder: { title: 'Kitchen', path: 'Kitchen' },
+      pages: [{ text: '![Web](https://x.example/a.png)', header: { title: 'A', path: 'A.md' } }],
+      resolve: () => undefined,
+      signal: stop.signal,
+    })
+    await vi.waitFor(() => expect(frames()).toHaveLength(1))
+    stop.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(frames()).toHaveLength(0)
+  })
+
+  it('prepares its own pages, not page elements a page brings in its HTML', async () => {
+    const result = await printFolder({
+      folder: { title: 'Kitchen', path: 'Kitchen' },
+      pages: [
+        {
+          text: '<article class="markdown-preview">raw</article>\n\n[Oven](Oven.md)',
+          header: { title: 'Start', path: 'Kitchen/index.md' },
+        },
+        { text: 'Hot', header: { title: 'Oven', path: 'Kitchen/Oven.md' } },
+      ],
+      resolve: () => undefined,
+    })
+    expect(result.printed).toBe(true)
+    const doc = frames()[0]!.contentDocument!
+    expect(doc.querySelector('#print-page-2 .print-header__title')?.textContent).toBe('Oven')
+    expect(doc.querySelector('#print-page-1 .print-header__title')?.textContent).toBe('Start')
   })
 
   it('stops a print that is still being made when the next one starts', async () => {
