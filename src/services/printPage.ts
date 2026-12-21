@@ -6,8 +6,9 @@
  * Load this module lazily (`import()`): it brings the print stylesheet and its fonts, which the
  * app does not need otherwise.
  */
+import { useApi } from '@/api'
 import type { ResourceModel } from '@/api'
-import { prepareForPrint } from '@/markdown/print'
+import { IMAGE_TIMEOUT_MS, prepareForPrint } from '@/markdown/print'
 import type { PrintHeader, PrintResult } from '@/markdown/print'
 import previewCss from '@/markdown/preview.css?inline'
 import printCss from '@/markdown/print.css?inline'
@@ -15,14 +16,10 @@ import { renderMarkdown } from '@/markdown/render'
 import { extensionOf, resourceKind } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
-import { cachedResourceObjectUrl, resourceObjectUrl } from '@/services/resourceUrls'
-import { modelStillUrl, thumbnailUrl } from '@/services/thumbnails'
+import { cachedResourceObjectUrl } from '@/services/resourceUrls'
 
 /** The largest thumbnail of the backend: about 150 dpi across the text width of A4. */
 export const PRINT_THUMBNAIL_SIZE = 1024
-
-/** How long the iframe stays when the browser does not say that printing is over. */
-const REMOVE_AFTER_MS = 60_000
 
 /**
  * A photo, which prints as the 1024 px thumbnail instead of the original: an image with a
@@ -39,15 +36,72 @@ export function isPhoto(resource: ResourceModel): boolean {
 }
 
 /**
- * The picture of an image for the print: the original when it is downloaded already (no extra
- * download, the best quality), else the 1024 px thumbnail of a photo, else the original.
+ * The pictures of one print. What is not downloaded already is downloaded for this print alone:
+ * with a time limit (`prepareForPrint` gives up on an image after the same time) and stopped with
+ * the print, without touching the downloads of the preview. Their object URLs go with the print
+ * document (`revoke`).
  */
-export function printImageUrl(resource: ResourceModel): Promise<string> {
-  const cached = cachedResourceObjectUrl(resource)
-  if (cached) return cached
-  // falls back to the original when the thumbnail fails
-  if (isPhoto(resource)) return thumbnailUrl(resource, PRINT_THUMBNAIL_SIZE)!
-  return resourceObjectUrl(resource)
+export class PrintPictures {
+  private readonly urls: string[] = []
+  private revoked = false
+
+  constructor(private readonly signal: AbortSignal) {}
+
+  private fetchSignal(): AbortSignal {
+    return AbortSignal.any([this.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)])
+  }
+
+  private keep(blob: Blob): string {
+    const url = URL.createObjectURL(blob)
+    // a download that ends after the print document went
+    if (this.revoked) URL.revokeObjectURL(url)
+    else this.urls.push(url)
+    return url
+  }
+
+  /**
+   * The picture of an image: the original when the preview has it already (no extra download,
+   * the best quality), else the 1024 px thumbnail of a photo, else the original.
+   */
+  async image(resource: ResourceModel): Promise<string> {
+    this.signal.throwIfAborted()
+    const cached = cachedResourceObjectUrl(resource)
+    if (cached) {
+      try {
+        return await cached
+      } catch (error) {
+        console.warn(`print: the preview's copy of ${resource.name} failed, downloading it`, error)
+      }
+    }
+    if (isPhoto(resource)) {
+      try {
+        const api = useApi()
+        return this.keep(
+          await api.getResourceThumbnail(resource.id, PRINT_THUMBNAIL_SIZE, this.fetchSignal()),
+        )
+      } catch (error) {
+        if (this.signal.aborted) throw error
+        console.warn(`print: no thumbnail of ${resource.name}, taking the original`, error)
+      }
+    }
+    return this.keep(await useApi().getResourceContent(resource.id, undefined, this.fetchSignal()))
+  }
+
+  /** The still of a 3D model, or null when the backend makes none. */
+  async still(resource: ResourceModel): Promise<string | null> {
+    this.signal.throwIfAborted()
+    if (!resource.thumbnail) return null
+    const api = useApi()
+    return this.keep(
+      await api.getResourceThumbnail(resource.id, PRINT_THUMBNAIL_SIZE, this.fetchSignal()),
+    )
+  }
+
+  revoke(): void {
+    this.revoked = true
+    for (const url of this.urls) URL.revokeObjectURL(url)
+    this.urls.length = 0
+  }
 }
 
 function escapeHtml(text: string): string {
@@ -87,18 +141,42 @@ export interface PrintPageOptions {
   wikiUrl?: string
   /** The item a link of the page leads to, from the tree. */
   resolve(href: string): ResourceModel | undefined
-  /** Told before the dialog opens: the images that could not be loaded. */
-  onMissingImages?(names: string[]): void
+  /**
+   * Asked before the dialog opens when images could not be loaded: print anyway? Without it,
+   * the page is printed with boxes in their place.
+   */
+  confirmMissing?(names: string[]): Promise<boolean>
+  /** Stops the print and takes its document away: the page was left. */
+  signal?: AbortSignal
 }
 
-let current: HTMLIFrameElement | null = null
+export interface PrintPageResult extends PrintResult {
+  /** False when the user chose not to print (`confirmMissing`). */
+  printed: boolean
+}
+
+/** The print in progress, or whose dialog is open: one at a time. */
+let current: AbortController | null = null
+
+/** The promise, or the signal's reason once it is stopped. */
+function untilStopped<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason)
+    if (signal.aborted) return stop()
+    signal.addEventListener('abort', stop, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
+  })
+}
 
 /** Waits for the iframe's document; `srcdoc` loads after the iframe is in the page. */
-function frameLoaded(iframe: HTMLIFrameElement): Promise<Document> {
+function frameLoaded(iframe: HTMLIFrameElement, signal: AbortSignal): Promise<Document> {
   return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason)
+    signal.addEventListener('abort', stop, { once: true })
     iframe.addEventListener(
       'load',
       () => {
+        signal.removeEventListener('abort', stop)
         const doc = iframe.contentDocument
         if (doc) resolve(doc)
         else reject(new Error('The print document did not load.'))
@@ -110,14 +188,24 @@ function frameLoaded(iframe: HTMLIFrameElement): Promise<Document> {
 
 /**
  * Prints a page from a hidden iframe. Resolves once the browser's dialog was opened (in Chrome,
- * once it is closed again), with the images that could not be loaded.
+ * once it is closed again), with the images that could not be loaded. A print that is stopped
+ * (`signal`, or the next print) rejects with the signal's reason, an `AbortError`.
+ *
+ * The iframe stays until the browser says that printing is over (`afterprint`), the next print
+ * or the signal: Firefox and Safari return from `print()` while their dialog is still open.
  */
-export async function printPage(options: PrintPageOptions): Promise<PrintResult> {
-  current?.remove()
+export async function printPage(options: PrintPageOptions): Promise<PrintPageResult> {
+  // the print before this one stops, and its iframe goes
+  current?.abort()
+  const own = new AbortController()
+  current = own
+  const signal = options.signal ? AbortSignal.any([options.signal, own.signal]) : own.signal
+
   const iframe = document.createElement('iframe')
-  current = iframe
   iframe.dataset.testid = 'print-frame'
   iframe.setAttribute('aria-hidden', 'true')
+  // the document runs nothing; it may only be printed, and read and changed from here
+  iframe.setAttribute('sandbox', 'allow-same-origin allow-modals')
   iframe.tabIndex = -1
   // not `display: none`: some browsers do not print such a frame, or load nothing in it
   iframe.style.cssText =
@@ -127,7 +215,15 @@ export async function printPage(options: PrintPageOptions): Promise<PrintResult>
     options.title,
     document.documentElement.lang || 'en',
   )
-  const loaded = frameLoaded(iframe)
+  const pictures = new PrintPictures(signal)
+  const remove = () => {
+    signal.removeEventListener('abort', remove)
+    iframe.remove()
+    pictures.revoke()
+    if (current === own) current = null
+  }
+  signal.addEventListener('abort', remove, { once: true })
+  const loaded = frameLoaded(iframe, signal)
   document.body.append(iframe)
   try {
     const doc = await loaded
@@ -136,31 +232,33 @@ export async function printPage(options: PrintPageOptions): Promise<PrintResult>
       resolveImage: async (src) => {
         if (isExternalUrl(src)) return src
         const item = options.resolve(src)
-        return item ? printImageUrl(item) : null
+        return item ? pictures.image(item) : null
       },
       modelStill: async (src) => {
         const item = options.resolve(src)
-        return item && isModel(item) ? (modelStillUrl(item, PRINT_THUMBNAIL_SIZE) ?? null) : null
+        return item && isModel(item) ? pictures.still(item) : null
       },
       header: options.header,
       wikiUrl: options.wikiUrl,
       pagePath: options.pagePath,
     })
+    signal.throwIfAborted()
     doc.title = options.title
-    if (result.missingImages.length > 0) options.onMissingImages?.(result.missingImages)
-    const win = iframe.contentWindow!
-    const remove = () => {
-      iframe.remove()
-      if (current === iframe) current = null
+    if (result.missingImages.length > 0 && options.confirmMissing) {
+      const print = await untilStopped(options.confirmMissing(result.missingImages), signal)
+      if (!print) {
+        remove()
+        return { ...result, printed: false }
+      }
     }
+    const win = iframe.contentWindow
+    if (!win) throw new Error('The print document is gone.')
     win.addEventListener('afterprint', remove, { once: true })
     // Chrome waits in print() until the dialog closes, Firefox and Safari return at once
     win.print()
-    setTimeout(remove, REMOVE_AFTER_MS)
-    return result
+    return { ...result, printed: true }
   } catch (error) {
-    iframe.remove()
-    if (current === iframe) current = null
+    remove()
     throw error
   }
 }

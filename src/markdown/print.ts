@@ -47,8 +47,21 @@ export interface PrintResult {
   missingImages: string[]
 }
 
-/** How long an image may take to load before it counts as missing. */
+/**
+ * How long an image may take before it counts as missing: its hook, loading and decoding
+ * together. A stalled download must not keep the print from starting.
+ */
 export const IMAGE_TIMEOUT_MS = 30_000
+
+/** How long the fonts may take to load; the print then uses a fallback font. */
+export const FONT_TIMEOUT_MS = 10_000
+
+/** Resolves with `fallback` when the promise takes longer than `ms`. */
+function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<T>((resolve) => (timer = setTimeout(() => resolve(fallback), ms)))
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+}
 
 /** The font families of `print.css`, loaded before printing. */
 const PRINT_FONTS = ['MkDocs Print Sans', 'MkDocs Print Mono']
@@ -160,7 +173,7 @@ function missingBox(doc: Document, name: string, reason: string): HTMLElement {
   return box
 }
 
-/** Resolves when the image has loaded (true) or failed (false). */
+/** Resolves when the image has loaded (true) or failed (false); `loadImages` sets the deadline. */
 function loaded(img: HTMLImageElement): Promise<boolean> {
   if (img.complete && img.getAttribute('src')) {
     // an SVG without a size has no natural width; decoding tells a broken image apart
@@ -172,14 +185,12 @@ function loaded(img: HTMLImageElement): Promise<boolean> {
   }
   return new Promise((resolve) => {
     const done = (ok: boolean) => {
-      clearTimeout(timer)
       img.removeEventListener('load', onLoad)
       img.removeEventListener('error', onError)
       resolve(ok)
     }
     const onLoad = () => done(true)
     const onError = () => done(false)
-    const timer = setTimeout(() => done(false), IMAGE_TIMEOUT_MS)
     img.addEventListener('load', onLoad)
     img.addEventListener('error', onError)
   })
@@ -189,11 +200,11 @@ function loaded(img: HTMLImageElement): Promise<boolean> {
 async function showImage(
   img: HTMLImageElement,
   src: string,
-  url: Promise<string | null>,
+  url: () => Promise<string | null>,
 ): Promise<boolean> {
   let resolved: string | null
   try {
-    resolved = await url
+    resolved = await url()
   } catch (error) {
     console.warn(`prepareForPrint: no picture for ${src}`, error)
     resolved = null
@@ -227,12 +238,14 @@ async function loadImages(root: HTMLElement, options: PrintOptions): Promise<str
         caption.textContent = fileName(src)
         figure.append(still, caption)
         img.replaceWith(figure)
-        if (await showImage(still, src, options.modelStill(src))) return null
-        figure.replaceWith(missingBox(doc, name, 'Picture of the 3D model not available offline'))
+        const shown = showImage(still, src, () => options.modelStill(src))
+        if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+        figure.replaceWith(missingBox(doc, name, 'Picture of the 3D model not available'))
         return name
       }
-      if (await showImage(img, src, options.resolveImage(src))) return null
-      img.replaceWith(missingBox(doc, name, 'Image not available offline'))
+      const shown = showImage(img, src, () => options.resolveImage(src))
+      if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+      img.replaceWith(missingBox(doc, name, 'Image not available'))
       return name
     }),
   )
@@ -241,6 +254,16 @@ async function loadImages(root: HTMLElement, options: PrintOptions): Promise<str
 
 /** Loads the print fonts, which the screen never asks for, and waits for all fonts. */
 async function loadFonts(doc: Document): Promise<void> {
+  const ready = await withDeadline(
+    fontsLoaded(doc).then(() => true),
+    FONT_TIMEOUT_MS,
+    false,
+  )
+  // the print then uses a fallback font
+  if (!ready) console.warn(`prepareForPrint: the fonts took longer than ${FONT_TIMEOUT_MS} ms`)
+}
+
+async function fontsLoaded(doc: Document): Promise<void> {
   const fonts = doc.fonts as FontFaceSet | undefined
   if (!fonts) return
   const faces: FontFace[] = []
@@ -316,13 +339,27 @@ function addHeader(root: HTMLElement, header: PrintHeader): void {
   root.prepend(block)
 }
 
-/** The page title in the footer of every page; CSS cannot know it. */
+/**
+ * A CSS string of any text: every character but letters and digits as a hex escape, so that no
+ * title ends the string or the rule (a quote, a backslash, a line break, also a form feed).
+ */
+export function cssString(text: string): string {
+  let escaped = ''
+  for (const char of text.replace(/[\n\r\f]+/g, ' ')) {
+    escaped += /^[A-Za-z0-9]$/.test(char) ? char : `\\${char.codePointAt(0)!.toString(16)} `
+  }
+  return `"${escaped}"`
+}
+
+/**
+ * The page title in the footer of every page; CSS cannot know it. One for the whole document:
+ * a print of several pages (folder PDFs) needs a title per page instead.
+ */
 function addFooterTitle(doc: Document, title: string): void {
   const style = doc.createElement('style')
   style.dataset.print = 'footer'
-  const text = title.replace(/[\\"]/g, '\\$&').replace(/[\n\r]+/g, ' ')
   style.textContent =
-    `@media print { @page { @bottom-left { content: "${text}"; ` +
+    `@media print { @page { @bottom-left { content: ${cssString(title)}; ` +
     `font-family: 'MkDocs Print Sans', sans-serif; font-size: 9pt; color: #5f6368; } } }`
   doc.head.append(style)
 }

@@ -23,6 +23,7 @@ import { useApi } from '@/api'
 import type { QrKey, ResourceModel } from '@/api'
 import { getConfig } from '@/config'
 import ChangesBanner from '@/components/changes/ChangesBanner.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import HistoryDialog from '@/components/history/HistoryDialog.vue'
 import LinkPickerDialog from '@/components/pickers/LinkPickerDialog.vue'
 import ResourcePickerDialog from '@/components/pickers/ResourcePickerDialog.vue'
@@ -37,6 +38,7 @@ import PageQrDialog from '@/components/qr/PageQrDialog.vue'
 import ViewPanel from '@/editor/ViewPanel.vue'
 import FormatToolbar from '@/editor/FormatToolbar.vue'
 import { flashLines } from '@/editor/flashLines'
+import { isMac, shortcutLabel } from '@/editor/formatting'
 import MarkdownEditor from '@/editor/MarkdownEditor.vue'
 import { NO_REVEAL_PLACES, withRevealHeads } from '@/editor/revealHeads'
 import type { RevealPlaces } from '@/editor/revealHeads'
@@ -540,6 +542,40 @@ async function copyForAgent(): Promise<void> {
 
 /** While the print document is made: the images load, which can take a while. */
 const printing = ref(false)
+/** Stops the print of this page when it is left. */
+let printStop: AbortController | null = null
+
+/** The images that could not be loaded, while the user is asked whether to print anyway. */
+const missingImages = ref<string[] | null>(null)
+let answerMissing: ((print: boolean) => void) | null = null
+
+function askMissing(names: string[]): Promise<boolean> {
+  missingImages.value = names
+  return new Promise((resolve) => (answerMissing = resolve))
+}
+
+function answer(print: boolean): void {
+  answerMissing?.(print)
+  answerMissing = null
+  missingImages.value = null
+}
+
+const missingText = computed(() => {
+  const names = missingImages.value ?? []
+  const what =
+    names.length === 1
+      ? `The image "${names[0]}" could not be loaded.`
+      : `${names.length} images could not be loaded: ${names.map((n) => `"${n}"`).join(', ')}.`
+  return `${what} They print as a box with their name.`
+})
+
+function stopPrinting(): void {
+  printStop?.abort()
+  printStop = null
+  answer(false)
+}
+watch(() => props.id, stopPrinting)
+onBeforeUnmount(stopPrinting)
 
 /**
  * Prints the rendered page, unsynced edits included, from a hidden iframe: the browser's dialog
@@ -552,8 +588,11 @@ async function printDocument(): Promise<void> {
     return
   }
   printing.value = true
+  const stop = new AbortController()
+  printStop = stop
   try {
     const { printPage } = await import('@/services/printPage')
+    stop.signal.throwIfAborted()
     const path = tree.path(props.id) || `${page.value.name}.md`
     const folder = parentId.value
     await printPage({
@@ -571,25 +610,31 @@ async function printDocument(): Promise<void> {
         const item = folder ? tree.resolve(folder, href) : undefined
         return item?.type === 'resource' ? item : undefined
       },
-      onMissingImages: (names) =>
-        notify.push(
-          names.length === 1
-            ? `The image "${names[0]}" could not be loaded and prints as a box.`
-            : `${names.length} images could not be loaded and print as boxes.`,
-          'warning',
-        ),
+      confirmMissing: askMissing,
+      signal: stop.signal,
     })
   } catch (error) {
-    notify.error(error, 'Printing failed')
+    // the page was left, or printed again: nothing went wrong
+    if (!stop.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError'))
+      notify.error(error, 'Printing failed')
   } finally {
     printing.value = false
+    if (printStop === stop) printStop = null
   }
 }
 
-/** Ctrl/Cmd+P prints the page as the menu does, not the app around it (`docs/pdf.md`). */
+/** Ctrl+P (⌘P on a Mac), as it is shown next to the menu item. */
+const printShortcut = shortcutLabel('Mod-p')
+
+/**
+ * Ctrl+P (⌘P on a Mac) prints the page as the menu does, not the app around it (`docs/pdf.md`).
+ * Not when the editor took the keys (Ctrl+P is a cursor key on a Mac) or a dialog is open; the
+ * physical key, so that it also works with other keyboard layouts.
+ */
 function onKeydown(event: KeyboardEvent): void {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
-  if (event.key.toLowerCase() !== 'p') return
+  if (event.defaultPrevented || event.code !== 'KeyP' || event.altKey || event.shiftKey) return
+  if (isMac() ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return
+  if (document.querySelector('.v-overlay--active.v-dialog')) return
   event.preventDefault()
   void printDocument()
 }
@@ -766,7 +811,11 @@ async function share(): Promise<void> {
               :disabled="!ready || printing"
               data-testid="print-document"
               @click="printDocument()"
-            />
+            >
+              <template #append>
+                <span class="text-body-small text-medium-emphasis ms-4">{{ printShortcut }}</span>
+              </template>
+            </v-list-item>
             <v-list-item
               v-if="wikiUrl"
               :prepend-icon="mdiOpenInNew"
@@ -934,6 +983,14 @@ async function share(): Promise<void> {
       :read-only="!ready || (status?.readOnly ?? true)"
       :suggested="qrSuggested"
       @change="setQrKeys"
+    />
+    <ConfirmDialog
+      :model-value="missingImages !== null"
+      title="Print anyway?"
+      :text="missingText"
+      confirm-text="Print"
+      @update:model-value="(open: boolean) => open || answer(false)"
+      @confirm="answer(true)"
     />
     <HistoryDialog
       v-model="historyOpen"

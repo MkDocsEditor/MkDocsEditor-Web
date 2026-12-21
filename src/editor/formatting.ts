@@ -399,7 +399,8 @@ export function shortcutLabel(key: string, mac = isMac()): string {
   return mac ? [...mods, last].join('') : [...mods, last].join('+')
 }
 
-function isMac(): boolean {
+/** Whether the keyboard has ⌘ for shortcuts (Apple devices). */
+export function isMac(): boolean {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 }
 

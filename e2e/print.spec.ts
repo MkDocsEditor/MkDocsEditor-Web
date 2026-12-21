@@ -100,10 +100,15 @@ test.describe('print / save as PDF', () => {
 
     await page.getByRole('button', { name: 'More' }).click()
     await page.getByTestId('print-document').click()
-    // the still of the model is rendered by the backend first
-    await expect.poll(() => printed(page), { timeout: 90_000 }).toBe(1)
-    // the one missing picture of the fixture is told before the dialog
-    await expect(page.getByText('The image "Missing picture" could not be loaded')).toBeVisible()
+    // the one missing picture of the fixture: asked before the dialog; the still of the model is
+    // rendered by the backend first
+    const confirm = page.getByTestId('confirm-button')
+    await expect(page.getByText('The image "Missing picture" could not be loaded')).toBeVisible({
+      timeout: 90_000,
+    })
+    expect(await printed(page)).toBe(0)
+    await confirm.click()
+    await expect.poll(() => printed(page)).toBe(1)
 
     const frame = page.frameLocator('[data-testid="print-frame"]')
     const article = frame.locator('article.markdown-preview')
@@ -174,6 +179,7 @@ test.describe('print / save as PDF', () => {
 
     // Ctrl+P in the document view prints the page the same way
     await page.locator('body').press('Control+p')
-    await expect.poll(() => printed(page), { timeout: 30_000 }).toBe(2)
+    await confirm.click({ timeout: 30_000 })
+    await expect.poll(() => printed(page)).toBe(2)
   })
 })

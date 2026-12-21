@@ -515,8 +515,10 @@ export class ApiClient {
    * A scaled-down JPEG or PNG of an image resource, or a PNG still of a 3D model (newer
    * backends, `thumbnail: true`).
    */
-  async getResourceThumbnail(id: string, size = 256): Promise<Blob> {
-    const response = await this.request('GET', urlPath`/resource/${id}/thumbnail?size=${size}`)
+  async getResourceThumbnail(id: string, size = 256, signal?: AbortSignal): Promise<Blob> {
+    const response = await this.request('GET', urlPath`/resource/${id}/thumbnail?size=${size}`, {
+      signal,
+    })
     return response.blob()
   }
 

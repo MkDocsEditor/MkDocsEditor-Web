@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { prepareForPrint, publishedUrl, resolveWikiPath } from './print'
+import {
+  FONT_TIMEOUT_MS,
+  IMAGE_TIMEOUT_MS,
+  cssString,
+  prepareForPrint,
+  publishedUrl,
+  resolveWikiPath,
+} from './print'
 import type { PrintOptions } from './print'
 import { renderMarkdown } from './render'
 
@@ -112,7 +119,7 @@ describe('prepareForPrint', () => {
       'Garden',
       'Broken',
     ])
-    expect(boxes[0]?.textContent).toContain('Image not available offline')
+    expect(boxes[0]?.textContent).toBe('GardenImage not available')
     expect(root.querySelectorAll('img')).toHaveLength(1)
   })
 
@@ -221,7 +228,7 @@ describe('prepareForPrint', () => {
       'https://wiki.example.com/House/Kitchen/',
     )
     expect(document.head.querySelector('style[data-print="footer"]')?.textContent).toContain(
-      '@bottom-left { content: "Kitchen \\"Plan\\""',
+      `@bottom-left { content: ${cssString('Kitchen "Plan"')};`,
     )
   })
 
@@ -242,6 +249,72 @@ describe('prepareForPrint', () => {
     await prepareForPrint(root, hooks())
     expect(root.querySelector('.print-header')).toBeNull()
     expect(document.head.querySelector('style[data-print]')).toBeNull()
+  })
+})
+
+describe('prepareForPrint deadlines', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('gives up on an image whose hook never answers', async () => {
+    vi.useFakeTimers()
+    const root = page('![Stalled](stalled.jpg) ![Model](part.stl)')
+    const done = prepareForPrint(
+      root,
+      hooks({ resolveImage: () => new Promise(() => {}), modelStill: () => new Promise(() => {}) }),
+    )
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS - 1)
+    expect(await isSettledFake(done)).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await done).toEqual({ missingImages: ['Stalled', 'Model'] })
+    expect(root.querySelectorAll('.print-image-missing')).toHaveLength(2)
+  })
+
+  it('gives up on an image that never loads, hook and loading together', async () => {
+    vi.useFakeTimers()
+    const root = page('![Slow](slow.jpg)')
+    const done = prepareForPrint(
+      root,
+      hooks({
+        resolveImage: () =>
+          new Promise((resolve) => setTimeout(() => resolve('blob:slow'), IMAGE_TIMEOUT_MS / 2)),
+      }),
+    )
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS / 2)
+    expect(root.querySelector('img')?.getAttribute('src')).toBe('blob:slow')
+    // no load, no error
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS / 2)
+    expect(await done).toEqual({ missingImages: ['Slow'] })
+  })
+
+  it('prints with fallback fonts when the fonts never get ready', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    fakeFonts(['MkDocs Print Sans'])
+    const done = prepareForPrint(page('Text'), hooks())
+    await vi.advanceTimersByTimeAsync(FONT_TIMEOUT_MS)
+    expect(await done).toEqual({ missingImages: [] })
+    expect(console.warn).toHaveBeenCalled()
+  })
+})
+
+/** `isSettled` for fake timers: lets the pending callbacks run without waiting. */
+async function isSettledFake(promise: Promise<unknown>): Promise<boolean> {
+  let settled = false
+  void promise.then(() => (settled = true))
+  await vi.advanceTimersByTimeAsync(0)
+  return settled
+}
+
+describe('cssString', () => {
+  it('escapes everything that could end the string or the rule', () => {
+    expect(cssString('Kitchen 2')).toBe('"Kitchen\\20 2"')
+    expect(cssString('Küche')).toBe('"K\\fc che"')
+    // a form feed is a line break to CSS: it would end the string, and the rest became rules
+    const evil = cssString('a"\\\f} @import url(//x.example/y.css); "\n')
+    expect(evil.slice(1, -1)).toMatch(/^[A-Za-z0-9\\ ]*$/)
   })
 })
 
