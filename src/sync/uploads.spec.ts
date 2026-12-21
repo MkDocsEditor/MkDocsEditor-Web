@@ -699,4 +699,44 @@ describe('uploads', () => {
     await cancelUpload('r-1')
     expect(await uploadQueue().get('r-1')).toBeUndefined()
   })
+
+  it('tells when a file arrived although it was cancelled during its last chunk', async () => {
+    const { mock } = fakeServer({
+      put: () => {
+        // the cancel lands after the server took the file, before its answer is handled
+        void uploadQueue().patch('r-1', { state: 'cancelled', cancel: 'owner', sha256: '' })
+        return undefined
+      },
+    })
+    const heard: boolean[] = []
+    const off = onUploads({
+      done: (_record, _resource, _blob, afterCancel) => heard.push(afterCancel),
+    })
+    await stage()
+    expect(await runUploads()).toBe('finished')
+    off()
+    expect(heard).toEqual([true])
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+    // nothing left to cancel on the server
+    expect(mock.requests.filter((r) => r.method === 'DELETE')).toEqual([])
+  })
+
+  it('drops a cancel the server keeps refusing after a while', async () => {
+    const { mock } = fakeServer()
+    await stage()
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: (input, init) =>
+          init?.method === 'DELETE'
+            ? Promise.resolve(json({ message: 'busy' }, 503))
+            : mock.fetchFn(input, init),
+      }),
+    )
+    await cancelUpload('r-1')
+    expect(await uploadQueue().get('r-1')).toMatchObject({ cancelFailures: 1 })
+    await uploadQueue().patch('r-1', { cancelledAt: Date.now() - 31 * 24 * 60 * 60 * 1000 })
+    expect(await runUploads()).toBe('finished')
+    expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
 })

@@ -85,6 +85,22 @@ describe('PrintPictures', () => {
     setLocalBytes(null)
   })
 
+  it('prints the box of the preview for a file another browser still uploads', async () => {
+    const mock = api()
+    const pending = resource({
+      id: 'id-torte',
+      name: 'torte.png',
+      pending: {
+        reservationId: 'r-anna',
+        state: 'registered',
+        uploader: { accountId: 'a-anna', displayName: 'Anna', color: '#e91e63', device: 'Pixel 8' },
+      },
+    })
+    const url = await pictures().image(pending)
+    expect(decodeURIComponent(url)).toContain('Waiting for upload from Anna (Pixel 8)')
+    expect(paths(mock)).toEqual([])
+  })
+
   it('prints line art as the original', async () => {
     const mock = api()
     await pictures().image(resource({ name: 'plan.png', mimeType: 'image/png' }))

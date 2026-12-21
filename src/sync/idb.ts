@@ -28,7 +28,8 @@ export interface IdbDatabase {
 }
 
 /**
- * Opens an IndexedDB database on first use, at `version`. `upgrade` creates its stores. The result
+ * Opens an IndexedDB database on first use, at `version`. `upgrade` creates its stores, or
+ * changes those of `oldVersion` in the upgrade's `transaction`. The result
  * of a request resolves once its transaction is committed: a full disk only fails at that point.
  *
  * The connection closes when another tab wants a newer version (`versionchange`), so that tab is
@@ -38,7 +39,7 @@ export interface IdbDatabase {
 export function idbDatabase(
   databaseName: string,
   version: number,
-  upgrade: (database: IDBDatabase, oldVersion: number) => void,
+  upgrade: (database: IDBDatabase, oldVersion: number, transaction: IDBTransaction) => void,
   onBlocked: () => void = () =>
     console.warn(`mkdocseditor: ${databaseName} waits for other tabs to close it`),
 ): IdbDatabase {
@@ -46,7 +47,8 @@ export function idbDatabase(
   const open = () =>
     (database ??= new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(databaseName, version)
-      request.onupgradeneeded = (event) => upgrade(request.result, event.oldVersion)
+      request.onupgradeneeded = (event) =>
+        upgrade(request.result, event.oldVersion, request.transaction!)
       request.onblocked = onBlocked
       request.onsuccess = () => {
         const opened = request.result

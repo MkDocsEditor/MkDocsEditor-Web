@@ -63,7 +63,8 @@ function backendThumbnail(resource: ResourceModel, size: number, fresh = false):
  * the backend's thumbnails when it offers them, else the image itself.
  */
 export function thumbnailUrl(resource: ResourceModel, size = 256): Promise<string> | null {
-  if (resourceKind(resource) !== 'image') return null
+  // another browser has the bytes of a file it still uploads
+  if (resourceKind(resource) !== 'image' || resource.pending?.uploader) return null
   const key = keyOf(resource, size)
   if (!resource.thumbnail || failed.has(key)) return resourceObjectUrl(resource)
   return backendThumbnail(resource, size).catch(() => {

@@ -21,6 +21,7 @@ import printCss from '@/markdown/print.css?inline'
 import { extensionOf, resourceKind } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
+import { pendingLabel, placeholderUrl } from '@/services/pendingUploads'
 import { cachedResourceObjectUrl, resourceObjectUrl } from '@/services/resourceUrls'
 
 /** The largest thumbnail of the backend: about 150 dpi across the text width of A4. */
@@ -72,6 +73,9 @@ export class PrintPictures {
    */
   async image(resource: ResourceModel): Promise<string> {
     this.signal.throwIfAborted()
+    // another browser still uploads it: the box of the preview, with the same text
+    if (resource.pending?.uploader)
+      return placeholderUrl(resource.name, pendingLabel(resource.pending, resource.filesize))
     // a file the server does not have yet: from this browser
     if (resource.pending) return resourceObjectUrl(resource)
     const cached = cachedResourceObjectUrl(resource)

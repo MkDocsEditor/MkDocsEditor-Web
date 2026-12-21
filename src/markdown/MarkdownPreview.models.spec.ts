@@ -45,6 +45,19 @@ function tree(): SectionModel {
     },
     {
       type: 'resource',
+      id: 'id-torte',
+      name: 'torte.png',
+      filesize: 100,
+      modtime: '',
+      pending: {
+        reservationId: 'r-anna',
+        state: 'uploading',
+        received: 40,
+        uploader: { accountId: 'a-anna', displayName: 'Anna', color: '#e91e63' },
+      },
+    },
+    {
+      type: 'resource',
       id: 'r-kaputt',
       name: 'kaputt.scad',
       filesize: 9,
@@ -120,6 +133,18 @@ describe('MarkdownPreview: 3D models', () => {
     )
     expect(previews()).toHaveLength(0)
     expect(requests.some((r) => r.url.includes('r-neu'))).toBe(false)
+  })
+
+  it('shows a box for an image another browser still uploads, with its progress', async () => {
+    const { requests } = await setup('![Torte](../../torte.png)')
+    const image = () => document.querySelector('img[alt="Torte"]')
+    await vi.waitFor(() =>
+      expect(decodeURIComponent(image()?.getAttribute('src') ?? '')).toContain(
+        'Waiting for upload from Anna, 40 %',
+      ),
+    )
+    expect(image()!.classList.contains('preview-image-pending')).toBe(true)
+    expect(requests.some((r) => r.url.includes('id-torte'))).toBe(false)
   })
 
   it('opens the viewer on a click, and keeps it while the text changes', async () => {

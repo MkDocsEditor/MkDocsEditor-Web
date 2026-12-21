@@ -173,6 +173,38 @@ describe('ResourceView', () => {
     wrapper.unmount()
   })
 
+  it('shows a file another browser still uploads, with nothing to download or change', async () => {
+    const { wrapper, requests } = await setup('id-torte')
+    useTreeStore().setPending([
+      {
+        type: 'resource',
+        id: 'id-torte',
+        name: 'torte.png',
+        path: 'Rezepte/Kuchen/torte.png',
+        filesize: 100,
+        modtime: '',
+        mimeType: 'image/png',
+        pending: {
+          reservationId: 'r-anna',
+          state: 'registered',
+          uploader: { accountId: 'a-anna', displayName: 'Anna', color: '#e91e63' },
+        },
+      },
+    ])
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="resource-pending"]').text()).toContain(
+        'Only the browser that added this file has it',
+      ),
+    )
+    expect(wrapper.find('[data-testid="show-in-tree"]').exists()).toBe(true)
+    for (const action of ['resource-upload-cancel', 'resource-upload-retry', 'resource-delete'])
+      expect(wrapper.find(`[data-testid="${action}"]`).exists()).toBe(false)
+    await flushPromises()
+    // its bytes are not on the server yet
+    expect(requests.some((r) => /id-torte\/(content|thumbnail|model)\//.test(r.url))).toBe(false)
+    wrapper.unmount()
+  })
+
   it('says when the file does not exist', async () => {
     const { wrapper } = await setup('r-gone')
     expect(wrapper.text()).toContain('This file does not exist')

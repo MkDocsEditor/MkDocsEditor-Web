@@ -3,12 +3,14 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
-import type { ResourceModel } from '@/api'
+import type { Reservation, ResourceModel } from '@/api'
+import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { uploadQueue } from '@/sync/uploadQueue'
 import { currentOwner } from '@/sync/uploads'
 import { createFetchMock, json, reservationsRoute } from '@/test/fetchMock'
+import type { RecordedRequest } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 
 import { useUploadsStore } from './uploads'
@@ -189,5 +191,132 @@ describe('uploads store', () => {
     expect(uploads.otherServersText).toBe('1 file for another server is waiting in this browser.')
     await uploads.discardForeign()
     expect((await uploadQueue().all()).map((r) => r.reservationId)).toEqual(['r-elsewhere'])
+  })
+
+  describe('files of other browsers', () => {
+    const reservation = (over: Partial<Reservation> = {}): Reservation => ({
+      reservationId: 'r-anna',
+      type: 'resource',
+      path: 'Rezepte/Kuchen/torte.png',
+      id: 'id-torte',
+      state: 'registered',
+      size: 100,
+      received: 0,
+      mimeType: 'image/png',
+      uploader: { accountId: 'a-anna', displayName: 'Anna', color: '#e91e63' },
+      device: 'Pixel 8',
+      createdAt: '2026-12-21T10:00:00Z',
+      updatedAt: '2026-12-21T10:00:00Z',
+      ...over,
+    })
+
+    it('shows them in their folders with who uploads them, and this browser’s own once', async () => {
+      let list = [reservation()]
+      backend({
+        'GET /reservations/': () => json({ reservations: list }),
+        'POST /reservations/': () => Promise.reject(new TypeError('offline')),
+      })
+      const tree = useTreeStore()
+      await tree.load()
+      const uploads = useUploadsStore()
+      uploads.start()
+      await vi.waitFor(() => expect(tree.get('id-torte')).toBeDefined())
+      expect(tree.get('id-torte')).toMatchObject({
+        name: 'torte.png',
+        pending: {
+          state: 'registered',
+          uploader: { displayName: 'Anna', device: 'Pixel 8' },
+        },
+      })
+      expect(tree.resolve('s-kuchen', 'torte.png')?.id).toBe('id-torte')
+
+      // this browser's file, also in the server's list: shown as its own, without uploader
+      const [own] = await uploads.stage('s-kuchen', [png()])
+      list = [
+        reservation(),
+        reservation({
+          reservationId: own!.pending!.reservationId,
+          id: 'id-neu',
+          path: own!.path!,
+          uploader: { accountId: 'me', displayName: 'Ich', color: '#000' },
+        }),
+        // finished ones are in the tree already
+        reservation({ reservationId: 'r-old', id: 'id-old', state: 'done' }),
+      ]
+      useLiveStore().reservationsVersion++
+      await vi.waitFor(() => expect(uploads.reservations).toHaveLength(3))
+      const pending = tree
+        .section('s-kuchen')!
+        .resources.filter((r) => r.pending)
+        .map((r) => [r.name, r.pending!.uploader?.displayName ?? 'here'])
+      expect(pending).toEqual([
+        ['neu.png', 'here'],
+        ['torte.png', 'Anna'],
+      ])
+      expect(tree.get('id-old')).toBeUndefined()
+    })
+
+    it('has none on a server without the list', async () => {
+      backend()
+      const uploads = useUploadsStore()
+      await uploads.fetchReservations()
+      expect(uploads.reservations).toEqual([])
+    })
+
+    it('takes the path the server has for a file of this browser after a move', async () => {
+      let list: Reservation[] = []
+      backend({
+        'GET /reservations/': () => json({ reservations: list }),
+        'PUT /reservations/r-1-0000-0000-0000-000000000000/content/': () =>
+          new Promise<Response>(() => undefined),
+      })
+      await useTreeStore().load()
+      const uploads = useUploadsStore()
+      const [own] = await uploads.stage('s-kuchen', [png()])
+      const reservationId = own!.pending!.reservationId
+      await vi.waitFor(async () =>
+        expect((await uploadQueue().get(reservationId))?.state).toBe('uploading'),
+      )
+      list = [reservation({ reservationId, id: 'id-moved', path: 'Rezepte/Brot/neu.png' })]
+      await uploads.fetchReservations()
+      expect(await uploadQueue().get(reservationId)).toMatchObject({
+        finalPath: 'Rezepte/Brot/neu.png',
+        finalId: 'id-moved',
+      })
+      expect(uploads.records[0]).toMatchObject({ finalPath: 'Rezepte/Brot/neu.png' })
+    })
+  })
+
+  it('shows a notice for a refused file until it is closed', async () => {
+    backend({
+      'POST /reservations/': (request: RecordedRequest) => {
+        const body = JSON.parse(String(request.body)) as { items: { reservationId: string }[] }
+        return json({
+          results: body.items.map((item) => ({
+            reservationId: item.reservationId,
+            state: 'rejected',
+            reason: 'quota',
+            renamed: false,
+          })),
+        })
+      },
+    })
+    await useTreeStore().load()
+    const uploads = useUploadsStore()
+    await uploads.stage('s-kuchen', [png()])
+    await vi.waitFor(() => expect(uploads.notices).toHaveLength(1))
+    await uploads.dismiss(uploads.notices[0]!.reservationId)
+    expect(uploads.notices).toEqual([])
+    // the file stays, listed as failed
+    expect(uploads.records.map((r) => r.state)).toEqual(['rejected'])
+  })
+
+  it('tags the name of a file added while the server is out of reach, also on a network', async () => {
+    backend({ 'POST /reservations/': () => Promise.reject(new TypeError('offline')) })
+    await useTreeStore().load()
+    // the browser is online, but the wiki's live connection broke
+    useLiveStore().connectionLost = true
+    const [created] = await useUploadsStore().stage('s-kuchen', [png('Garten.png')])
+    expect(created!.name).toBe('Garten-r100.png')
   })
 })

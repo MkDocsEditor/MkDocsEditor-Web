@@ -90,7 +90,7 @@ const uploads = useUploadsStore()
     />
     <v-divider />
   </template>
-  <template v-if="item.type === 'resource' && item.pending">
+  <template v-if="item.type === 'resource' && item.pending && !item.pending.uploader">
     <v-list-item
       :prepend-icon="mdiDownload"
       title="Save file elsewhere"

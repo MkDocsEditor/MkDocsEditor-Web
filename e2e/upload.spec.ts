@@ -1,7 +1,10 @@
 import { expect, test } from '@playwright/test'
+import { createHash, randomUUID } from 'node:crypto'
 
+import { createAccount, uniqueUsername } from './accounts'
 import {
   backendRequest,
+  bearerToken,
   createDocument,
   documentContent,
   editorText,
@@ -10,6 +13,7 @@ import {
   openEditor,
   testName,
 } from './helpers'
+import { BACKEND_URL } from './ports'
 
 // a 1x1 PNG
 const PNG = Buffer.from(
@@ -215,4 +219,73 @@ test('a file cancelled offline never reaches the server, which hears of it once 
   await expect(page.getByTestId('section-title')).toHaveText(name)
   await expect(main.getByText(file, { exact: true })).toHaveCount(0)
   expect((await folder(name))?.resources).toEqual([])
+})
+
+test('a picture another browser still uploads shows as a box, then as itself once it arrives', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Warten', testInfo)
+  const root = (await (await backendRequest('GET', '/section/')).json()) as Section
+  const section = (await (
+    await backendRequest('POST', '/section/', { parent: root.id, name })
+  ).json()) as Section
+  const doc = { id: await createDocument('Feier', { parent: section.id }) }
+  const anna = await createAccount(uniqueUsername('anna-wartet', testInfo))
+
+  // Anna's phone registers the picture (its bytes stay on the phone for now) and links it
+  const reservationId = randomUUID()
+  const registered = await backendRequest(
+    'POST',
+    '/reservations/',
+    {
+      device: 'Pixel 8',
+      items: [
+        {
+          reservationId,
+          type: 'resource',
+          path: `${name}/Torte.png`,
+          sha256: createHash('sha256').update(PNG).digest('hex'),
+          size: PNG.length,
+          mimeType: 'image/png',
+          mode: 'create',
+        },
+      ],
+    },
+    anna,
+  )
+  expect(registered.ok, await registered.clone().text()).toBe(true)
+  expect(((await registered.json()) as { results: { state: string }[] }).results[0]!.state).toBe(
+    'registered',
+  )
+  const current = await backendRequest('GET', `/document/${doc.id}/content/`)
+  const linked = await backendRequest('PUT', `/document/${doc.id}/content/`, {
+    content: '![Torte](Torte.png)\n',
+    baseRevision: current.headers.get('etag')?.replace(/"/g, ''),
+  })
+  expect(linked.ok, await linked.clone().text()).toBe(true)
+
+  await login(page)
+  await openEditor(page, doc.id)
+  await page.getByRole('button', { name: 'Preview', exact: true }).click()
+  const image = page.getByTestId('markdown-preview').locator('img[alt="Torte"]')
+  await expect(image).toHaveAttribute('title', `Waiting for upload from ${anna.username} (Pixel 8)`)
+  expect(decodeURIComponent((await image.getAttribute('src')) ?? '')).toMatch(/^data:image\/svg/)
+  await expect(image).toHaveClass(/preview-image-pending/)
+
+  // the phone is back online and sends the bytes
+  const sent = await fetch(`${BACKEND_URL}/reservations/${reservationId}/content/`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${await bearerToken(anna)}`,
+      'Content-Type': 'application/octet-stream',
+      'Content-Range': `bytes 0-${PNG.length - 1}/${PNG.length}`,
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    body: PNG,
+  })
+  expect(sent.status, await sent.clone().text()).toBe(201)
+  await expect.poll(() => image.getAttribute('src'), { timeout: 20_000 }).toMatch(/^blob:/)
+  await expect(image).not.toHaveClass(/preview-image-pending/)
+  await expect(image).not.toHaveAttribute('title')
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1)
 })

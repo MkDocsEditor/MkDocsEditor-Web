@@ -110,6 +110,23 @@ export interface PendingResource {
   received?: number
   reason?: string
   message?: string
+  /**
+   * Who uploads it, for a file another browser registered (`GET /reservations/`): only that
+   * browser has its bytes. Absent for the files of this browser.
+   */
+  uploader?: ReservationUploader & { device?: string }
+  /**
+   * The path the links were written with, when the server placed the file elsewhere (a name
+   * taken): it resolves there too until the server rewrote the links. Files of this browser only.
+   */
+  requestedPath?: string
+}
+
+/** The account that registered a file. */
+export interface ReservationUploader {
+  accountId: string
+  displayName: string
+  color: string
 }
 
 /** A page a file's link was inserted into, for `POST /reservations/`. */
@@ -166,7 +183,7 @@ export interface Reservation {
   size: number
   received: number
   mimeType: string
-  uploader: { accountId: string; displayName: string; color: string }
+  uploader: ReservationUploader
   device: string
   createdAt: string
   updatedAt: string

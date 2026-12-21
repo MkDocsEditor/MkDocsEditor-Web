@@ -27,6 +27,8 @@ interface EventsHandlers {
   onFeedAudiencesChanged?(): void
   /** The search history of this account changed on the server: sync it. */
   onSearchHistoryChanged?(): void
+  /** Files registered for upload changed (`GET /reservations/`): fetch them again. */
+  onReservationsChanged?(): void
   /** The feed has new entries: fetch its first page again. At most every 10 seconds. */
   onFeedChanged?(): void
   /** How many access requests wait for a decision. Only sent to admins with a session. */
@@ -186,6 +188,8 @@ export function connectEvents(options: EventsOptions): EventsConnection {
       options.onFeedAudiencesChanged?.()
     } else if (message.type === 'search-history-changed') {
       options.onSearchHistoryChanged?.()
+    } else if (message.type === 'reservations-changed') {
+      options.onReservationsChanged?.()
     } else if (message.type === 'feed-changed') {
       options.onFeedChanged?.()
     } else if (message.type === 'items-moved') {

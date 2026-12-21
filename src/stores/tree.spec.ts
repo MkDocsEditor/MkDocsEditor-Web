@@ -12,6 +12,7 @@ import {
   indexDocumentOf,
   indexTree,
   linkTargetOf,
+  linkedPath,
   pathOf,
   resolveRelative,
   searchTree,
@@ -65,6 +66,18 @@ describe('tree helpers', () => {
     expect(searchTree(index, 'apfel kuchen')[0]?.path).toEqual(['Rezepte', 'Kuchen'])
     expect(searchTree(index, '   ')).toEqual([])
     expect(searchTree(index, 'docs')).toEqual([])
+  })
+
+  it('finds the wiki path a relative link points to', () => {
+    expect(linkedPath('Rezepte/Kuchen', 'neu.png')).toBe('Rezepte/Kuchen/neu.png')
+    expect(linkedPath('Rezepte/Kuchen', '../Brot/Bild%201.png#x')).toBe('Rezepte/Brot/Bild 1.png')
+    expect(linkedPath('Rezepte', './a/./b.png?v=1')).toBe('Rezepte/a/b.png')
+    expect(linkedPath('', 'logo.png')).toBe('logo.png')
+    expect(linkedPath('Rezepte', '/img/logo.png')).toBe('img/logo.png')
+    expect(linkedPath('Rezepte', '../../out.png')).toBeNull()
+    expect(linkedPath('Rezepte', 'https://example.com/a.png')).toBeNull()
+    expect(linkedPath('Rezepte', '#anker')).toBeNull()
+    expect(linkedPath('Rezepte', '%E0%A4%A.png')).toBeNull()
   })
 
   it('sorts names naturally', () => {
@@ -173,6 +186,30 @@ describe('tree store', () => {
     expect(store.section('s-urlaub')).toBe(urlaub)
     store.setPending([])
     expect(store.get('staged:a')).toBeUndefined()
+  })
+
+  it('resolves a link to a file the server placed elsewhere at the path it was written with', async () => {
+    backend()
+    const store = useTreeStore()
+    await store.load()
+    store.setPending([
+      {
+        type: 'resource',
+        id: 'final-1',
+        name: 'neu-2.png',
+        path: 'Rezepte/Kuchen/neu-2.png',
+        filesize: 1,
+        modtime: '',
+        pending: {
+          reservationId: 'r-1',
+          state: 'uploading',
+          requestedPath: 'Rezepte/Kuchen/neu.png',
+        },
+      },
+    ])
+    expect(store.resolve('s-kuchen', 'neu-2.png')?.id).toBe('final-1')
+    expect(store.resolve('s-kuchen', 'neu.png')?.id).toBe('final-1')
+    expect(store.resolve('s-kuchen', 'anders.png')).toBeUndefined()
   })
 
   it('keeps the error of a failed load', async () => {

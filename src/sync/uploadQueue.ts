@@ -50,6 +50,10 @@ export interface StagedUpload {
    */
   cancel?: 'owner' | 'hash'
   cancelHash?: string
+  /** When it was cancelled; a tombstone the server never takes is dropped after a while. */
+  cancelledAt?: number
+  /** Attempts in a row the server answered without taking the cancel. */
+  cancelFailures?: number
   createdAt: number
   updatedAt: number
 }
@@ -61,6 +65,29 @@ export interface UploadOwner {
   account: string
 }
 
+/**
+ * A record that a staged copy replaces, in the same transaction: removed, or turned into
+ * `tombstone` (a cancel that still has to reach the server). Its bytes are the copy's.
+ */
+export interface Retired {
+  reservationId: string
+  tombstone?: Partial<StagedUpload>
+}
+
+/** The record a staged copy should replace was cancelled or removed meanwhile: nothing changed. */
+export class RetiredGoneError extends Error {
+  constructor(reservationId: string) {
+    super(`The upload ${reservationId} was given up meanwhile.`)
+    this.name = 'RetiredGoneError'
+  }
+}
+
+export interface StageOptions {
+  /** Whether bytes the browser refuses may stay in this tab's memory (not offline). */
+  allowMemory?: boolean
+  retire?: Retired
+}
+
 /** A change of a record: fields to set, or a function of the current record (null: none). */
 export type RecordChange =
   Partial<StagedUpload> | ((record: StagedUpload) => Partial<StagedUpload> | null)
@@ -69,11 +96,12 @@ export interface UploadQueue {
   all(): Promise<StagedUpload[]>
   get(reservationId: string): Promise<StagedUpload | undefined>
   /**
-   * Adds a record with its bytes, both in one transaction. `memory` when the browser refused to
-   * store the bytes: the record then names this tab (`memoryTab`), the only one that has them.
-   * Without `allowMemory` (offline) that rejects instead, and nothing is added.
+   * Adds a record with its bytes, both in one transaction, and retires the record it replaces
+   * (`retire`). `memory` when the browser refused to store the bytes: the record then names this
+   * tab (`memoryTab`), the only one that has them. Without `allowMemory` (offline, default true)
+   * that rejects instead, and nothing changes.
    */
-  stage(record: StagedUpload, blob: Blob, allowMemory?: boolean): Promise<'stored' | 'memory'>
+  stage(record: StagedUpload, blob: Blob, options?: StageOptions): Promise<'stored' | 'memory'>
   /**
    * Changes a record in one transaction and resolves with the new record; does nothing and
    * resolves with undefined when it is gone (cancelled meanwhile). Bytes that no record uses any
@@ -100,12 +128,27 @@ export function sameOwner(a: UploadOwner, b: UploadOwner): boolean {
 export const TAB_ID = typeof crypto === 'undefined' ? 'tab' : crypto.randomUUID()
 
 const TAB_LOCK_PREFIX = 'mkdocseditor-tab-'
+/** Without `navigator.locks`: how often a tab with bytes in memory says it is open. */
+const TAB_BEAT_MS = 10_000
+/**
+ * Without `navigator.locks`: a tab that has not said so for this long is closed. Background tabs
+ * run their timers about once a minute, so this is well above that.
+ */
+const TAB_SILENT_MS = 3 * 60_000
 let tabLockHeld = false
 
-/** Holds the lock of this tab while it lives, so other tabs can tell it is open (`tabAlive`). */
+/**
+ * Holds the lock of this tab while it lives, so other tabs can tell it is open (`tabAlive`).
+ * Browsers without `navigator.locks` get a timestamp in `localStorage` instead, renewed while the
+ * tab is open.
+ */
 function holdTabLock(): void {
-  if (tabLockHeld || typeof navigator === 'undefined' || !navigator.locks) return
+  if (tabLockHeld || typeof navigator === 'undefined') return
   tabLockHeld = true
+  if (!navigator.locks) {
+    beatTab()
+    return
+  }
   void navigator.locks
     .request(`${TAB_LOCK_PREFIX}${TAB_ID}`, () => new Promise<void>(() => undefined))
     .catch((error: unknown) => {
@@ -114,12 +157,43 @@ function holdTabLock(): void {
     })
 }
 
-/** Whether the tab `tabId` is still open. True where the browser cannot tell. */
+function beatTab(): void {
+  const key = `${TAB_LOCK_PREFIX}${TAB_ID}`
+  const beat = () => {
+    try {
+      localStorage.setItem(key, String(Date.now()))
+    } catch (error) {
+      console.warn('mkdocseditor: could not tell other tabs that this one is open', error)
+    }
+  }
+  beat()
+  setInterval(beat, TAB_BEAT_MS)
+  globalThis.addEventListener?.('pagehide', () => {
+    try {
+      localStorage.removeItem(key)
+    } catch (error) {
+      console.warn('mkdocseditor: could not tell other tabs that this one closed', error)
+    }
+  })
+}
+
+/**
+ * Whether the tab `tabId` is still open: by its lock, or without `navigator.locks` by how recently
+ * it said so. A tab that cannot be heard of counts as closed, so its files do not wait forever.
+ */
 export async function tabAlive(tabId: string): Promise<boolean> {
   if (tabId === TAB_ID) return true
-  if (typeof navigator === 'undefined' || !navigator.locks) return true
-  const { held = [] } = await navigator.locks.query()
-  return held.some((lock) => lock.name === `${TAB_LOCK_PREFIX}${tabId}`)
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    const { held = [] } = await navigator.locks.query()
+    return held.some((lock) => lock.name === `${TAB_LOCK_PREFIX}${tabId}`)
+  }
+  try {
+    const beat = Number(localStorage.getItem(`${TAB_LOCK_PREFIX}${tabId}`) ?? 0)
+    return Date.now() - beat < TAB_SILENT_MS
+  } catch (error) {
+    console.warn('mkdocseditor: cannot tell whether another tab is open', error)
+    return false
+  }
 }
 
 function applyChange(record: StagedUpload, change: RecordChange): StagedUpload | null {
@@ -145,9 +219,16 @@ export function memoryUploadQueue(): UploadQueue {
       const record = records.get(id)
       return record && structuredClone(record)
     },
-    stage: async (record, blob) => {
+    stage: async (record, blob, options = {}) => {
+      const retired = options.retire && records.get(options.retire.reservationId)
+      if (options.retire && (!retired || retired.state === 'cancelled'))
+        throw new RetiredGoneError(options.retire.reservationId)
       blobs.set(record.sha256, blob)
       records.set(record.reservationId, structuredClone({ ...record, memoryTab: TAB_ID }))
+      if (retired && options.retire!.tombstone)
+        records.set(retired.reservationId, applyChange(retired, options.retire!.tombstone)!)
+      else if (retired) records.delete(retired.reservationId)
+      if (retired) dropUnused(retired.sha256)
       changed()
       return 'memory'
     },
@@ -183,10 +264,14 @@ export function memoryUploadQueue(): UploadQueue {
 
 /** The queue in IndexedDB; exported for tests. */
 export function indexedDbUploadQueue(): UploadQueue {
-  const { transact, transactAll } = idbDatabase(DB_NAME, 1, (database) => {
-    const queue = database.createObjectStore('queue', { keyPath: 'reservationId' })
-    queue.createIndex('sha256', 'sha256')
-    database.createObjectStore('blobs')
+  const { transact, transactAll } = idbDatabase(DB_NAME, 2, (database, oldVersion, upgrade) => {
+    if (oldVersion < 1) {
+      database.createObjectStore('queue', { keyPath: 'reservationId' })
+      database.createObjectStore('blobs')
+    }
+    // version 2: which records use the bytes of a hash, inside a transaction
+    const queue = upgrade.objectStore('queue')
+    if (!queue.indexNames.contains('sha256')) queue.createIndex('sha256', 'sha256')
   })
   // bytes the browser refused to store (quota), kept while the tab is open
   const memoryBlobs = new Map<string, Blob>()
@@ -225,22 +310,51 @@ export function indexedDbUploadQueue(): UploadQueue {
         'readonly',
         (store) => store.get(id) as IDBRequest<StagedUpload | undefined>,
       ),
-    async stage(record, blob, allowMemory = true) {
+    async stage(record, blob, { allowMemory = true, retire } = {}) {
+      /** In the transaction of the staging: the replaced record goes, or becomes a tombstone. */
+      let gone = false
+      const retireIn = (transaction: IDBTransaction) => {
+        if (!retire) return
+        const queue = transaction.objectStore('queue')
+        const read = queue.get(retire.reservationId) as IDBRequest<StagedUpload | undefined>
+        read.onsuccess = () => {
+          const old = read.result
+          // given up meanwhile: the copy must not bring it back
+          if (!old || old.state === 'cancelled') {
+            gone = true
+            transaction.abort()
+            return
+          }
+          if (retire.tombstone) queue.put(applyChange(old, retire.tombstone)!)
+          else queue.delete(old.reservationId)
+        }
+      }
       try {
         await transactAll<void>(['queue', 'blobs'], 'readwrite', (transaction, finish) => {
           transaction.objectStore('blobs').put(blob, record.sha256)
           transaction.objectStore('queue').put(record)
+          retireIn(transaction)
           finish()
         })
         told()
         return 'stored'
       } catch (error) {
+        if (gone) throw new RetiredGoneError(retire!.reservationId)
         if (!allowMemory) throw error
         console.warn('mkdocseditor: the browser did not store a file, it stays in memory', error)
       }
+      try {
+        await transactAll<void>(['queue', 'blobs'], 'readwrite', (transaction, finish) => {
+          transaction.objectStore('queue').put({ ...record, memoryTab: TAB_ID })
+          retireIn(transaction)
+          finish()
+        })
+      } catch (error) {
+        if (gone) throw new RetiredGoneError(retire!.reservationId)
+        throw error
+      }
       memoryBlobs.set(record.sha256, blob)
       holdTabLock()
-      await transact('queue', 'readwrite', (store) => store.put({ ...record, memoryTab: TAB_ID }))
       told()
       return 'memory'
     },

@@ -8,7 +8,7 @@ import type { ReservationDocument, ReservationResult, ResourceModel } from '@/ap
 import { getConfig } from '@/config'
 
 import { accountKey } from './account'
-import { TAB_ID, sameOwner, tabAlive, uploadQueue } from './uploadQueue'
+import { RetiredGoneError, TAB_ID, sameOwner, tabAlive, uploadQueue } from './uploadQueue'
 import type { RecordChange, StagedUpload, UploadOwner } from './uploadQueue'
 
 /** Items per `POST /reservations/`. */
@@ -66,9 +66,15 @@ export function deviceLabel(
 export interface UploadListeners {
   /**
    * The server has the file: `resource` when it is in the tree, `blob` its bytes from here (gone
-   * from the queue right after).
+   * from the queue right after). `afterCancel`: it was cancelled while its last chunk was on its
+   * way, and arrived all the same.
    */
-  done(record: StagedUpload, resource: ResourceModel | null, blob: Blob | undefined): void
+  done(
+    record: StagedUpload,
+    resource: ResourceModel | null,
+    blob: Blob | undefined,
+    afterCancel: boolean,
+  ): void
 }
 
 const listeners = new Set<UploadListeners>()
@@ -126,7 +132,7 @@ export async function stageFile(
     createdAt: now,
     updatedAt: now,
   }
-  const kept = await queue.stage(record, options.blob, options.allowMemory ?? true)
+  const kept = await queue.stage(record, options.blob, { allowMemory: options.allowMemory ?? true })
   // new staging: the gate asks the server again
   gateBypass.clear()
   return { record: (await queue.get(record.reservationId)) ?? record, kept }
@@ -157,13 +163,15 @@ async function finish(record: StagedUpload, resource: ResourceModel | null): Pro
   const final = resource
     ? { finalId: resource.id, finalPath: resource.path ?? record.finalPath }
     : {}
-  const done = (await update(record.reservationId, { state: 'done', ...final })) ?? {
-    ...record,
-    ...final,
-    state: 'done' as const,
-  }
-  const blob = await stagedBlob(record)
-  for (const listener of listeners) listener.done(done, resource, blob)
+  const marked = await update(record.reservationId, (r) =>
+    r.state === 'cancelled' ? null : { state: 'done', ...final },
+  )
+  // cancelled (or its cancel already told) while the last chunk was on its way: the server has
+  // it all the same, and its tombstone has nothing left to cancel
+  const afterCancel = !marked || marked.state === 'cancelled'
+  const done = { ...(marked ?? record), ...final, state: 'done' as const }
+  const blob = afterCancel ? undefined : await stagedBlob(record)
+  for (const listener of listeners) listener.done(done, resource, blob, afterCancel)
   await uploadQueue().remove(record.reservationId)
 }
 
@@ -498,7 +506,18 @@ export async function sendCancels(): Promise<'sent' | 'offline'> {
       }
       // the server keeps it (a busy server; a reader may not cancel another account's file)
       if (error.status >= 500 || error.status === 429 || error.status === 403) {
-        console.warn('mkdocseditor: the server did not take a cancelled upload yet', error)
+        const failures = (record.cancelFailures ?? 0) + 1
+        const age = Date.now() - (record.cancelledAt ?? record.updatedAt)
+        if (failures >= MAX_CANCEL_FAILURES || age > MAX_CANCEL_AGE_MS) {
+          console.warn(
+            'mkdocseditor: the server never took a cancelled upload, it is dropped',
+            error,
+          )
+          await queue.remove(record.reservationId)
+        } else {
+          console.warn('mkdocseditor: the server did not take a cancelled upload yet', error)
+          await queue.patch(record.reservationId, { cancelFailures: failures })
+        }
         continue
       }
       console.warn('mkdocseditor: the server refused a cancelled upload, it is dropped', error)
@@ -601,7 +620,7 @@ export async function retryUpload(reservationId: string): Promise<void> {
     await restage(reservationId)
   } else if (record.reason === 'changed') {
     // its registration is this account's on the server, and goes
-    if (await stageCopy(record)) await cancelUpload(reservationId)
+    if (await stageCopy(record, ownerTombstone())) await tellCancels()
   } else {
     await update(reservationId, (r) =>
       r.state === 'rejected'
@@ -620,10 +639,14 @@ export async function retryUpload(reservationId: string): Promise<void> {
 }
 
 /**
- * Stages a file again under a new reservation id, from the start. False when its bytes are gone:
- * the record is then rejected as `lost`.
+ * Stages a file again under a new reservation id, from the start, and retires the old record in
+ * the same transaction (`tombstone`: it becomes one, else it goes). False when its bytes are gone
+ * (it is then rejected as `lost`) or it was given up meanwhile.
  */
-async function stageCopy(record: StagedUpload): Promise<boolean> {
+async function stageCopy(
+  record: StagedUpload,
+  tombstone?: Partial<StagedUpload>,
+): Promise<boolean> {
   const queue = uploadQueue()
   const blob = await queue.blob(record.sha256)
   if (!blob) {
@@ -638,23 +661,31 @@ async function stageCopy(record: StagedUpload): Promise<boolean> {
     )
     return false
   }
-  await queue.stage(
-    {
-      ...record,
-      reservationId: crypto.randomUUID(),
-      state: 'staged',
-      received: 0,
-      hashFailures: 0,
-      reason: undefined,
-      message: undefined,
-      dismissed: undefined,
-      finalId: undefined,
-      finalPath: undefined,
-      memoryTab: undefined,
-      updatedAt: Date.now(),
-    },
-    blob,
-  )
+  try {
+    await queue.stage(
+      {
+        ...record,
+        reservationId: crypto.randomUUID(),
+        state: 'staged',
+        received: 0,
+        hashFailures: 0,
+        reason: undefined,
+        message: undefined,
+        dismissed: undefined,
+        finalId: undefined,
+        finalPath: undefined,
+        memoryTab: undefined,
+        updatedAt: Date.now(),
+      },
+      blob,
+      { retire: { reservationId: record.reservationId, tombstone } },
+    )
+  } catch (error) {
+    if (!(error instanceof RetiredGoneError)) throw error
+    console.warn('mkdocseditor: an upload was given up before it could go again', error)
+    return false
+  }
+  gateBypass.clear()
   return true
 }
 
@@ -665,8 +696,7 @@ async function stageCopy(record: StagedUpload): Promise<boolean> {
 async function restage(reservationId: string): Promise<void> {
   const record = await uploadQueue().get(reservationId)
   if (!record || record.state === 'cancelled' || record.state === 'done') return
-  if (await stageCopy(record)) await uploadQueue().remove(reservationId)
-  gateBypass.clear()
+  await stageCopy(record)
 }
 
 /**
@@ -678,13 +708,34 @@ export async function cancelUpload(reservationId: string): Promise<void> {
   sending.get(reservationId)?.abort()
   const queue = uploadQueue()
   const record = await queue.patch(reservationId, (r) =>
-    r.state === 'cancelled'
-      ? null
-      : { state: 'cancelled', cancel: 'owner', sha256: '', memoryTab: undefined },
+    r.state === 'cancelled' ? null : ownerTombstone(),
   )
   if (!record) return
   if (!sameOwner(record.owner, currentOwner())) return
   // also a staged one: the answer of its registration may have been lost
+  await tellCancels()
+}
+
+/** A file its account gave up: its bytes are gone, the server still has to hear of it. */
+function ownerTombstone(): Partial<StagedUpload> {
+  return {
+    state: 'cancelled',
+    cancel: 'owner',
+    sha256: '',
+    memoryTab: undefined,
+    cancelledAt: Date.now(),
+    cancelFailures: 0,
+  }
+}
+
+/**
+ * A cancel the server keeps refusing (a reader now, a busy server) is dropped after this many
+ * answers or this long: the server lets the registration expire on its own.
+ */
+const MAX_CANCEL_FAILURES = 20
+const MAX_CANCEL_AGE_MS = 30 * 24 * 60 * 60 * 1000
+
+async function tellCancels(): Promise<void> {
   if ((await sendCancels()) === 'offline')
     console.warn('mkdocseditor: offline, the server hears of the cancelled upload later')
 }
@@ -711,12 +762,41 @@ export async function discardUploads(records: readonly StagedUpload[]): Promise<
             cancelHash: hash,
             sha256: '',
             memoryTab: undefined,
+            cancelledAt: Date.now(),
+            cancelFailures: 0,
           },
     )
   }
   await sendCancels().catch((error: unknown) => {
     console.warn('mkdocseditor: could not cancel the discarded uploads on the server', error)
   })
+}
+
+/**
+ * The server's list of registered files (`GET /reservations/`): the files of this browser take
+ * the path and id it has for them (a move changed them, section 9). Resolves with whether one did.
+ */
+export async function adoptReservations(
+  list: readonly { reservationId: string; path: string; id: string }[],
+): Promise<boolean> {
+  const byId = new Map(list.map((r) => [r.reservationId, r]))
+  let changed = false
+  for (const record of await ownUploads()) {
+    const known = byId.get(record.reservationId)
+    if (!known || (known.path === record.finalPath && known.id === record.finalId)) continue
+    const next = await update(record.reservationId, (r) =>
+      r.state === 'cancelled' || r.state === 'done'
+        ? null
+        : { finalPath: known.path, finalId: known.id },
+    )
+    if (next) changed = true
+  }
+  return changed
+}
+
+/** Closes the notice of a rejected file; it stays listed as failed until the user acts. */
+export async function dismissUpload(reservationId: string): Promise<void> {
+  await update(reservationId, (r) => (r.state === 'rejected' ? { dismissed: true } : null))
 }
 
 /** The bytes of a staged file, for the preview, downloads and printing. */

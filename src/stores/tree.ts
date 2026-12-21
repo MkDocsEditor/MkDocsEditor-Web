@@ -12,6 +12,7 @@ import {
   indexTree,
   linkTargetOf,
   pathOf,
+  linkedPath,
   resolveRelative,
   searchTree,
   withPendingResources,
@@ -108,9 +109,25 @@ export const useTreeStore = defineStore('tree', () => {
     return ancestorsOf(index.value, id)
   }
 
+  /** Files of this browser the server placed elsewhere, by the path their links were written with. */
+  const requestedPaths = computed(() => {
+    const paths = new Map<string, string>()
+    for (const resource of pendingResources.value) {
+      const requested = resource.pending?.requestedPath
+      if (requested) paths.set(requested, resource.id)
+    }
+    return paths
+  })
+
   function resolve(fromSectionId: string, href: string): TreeItem | undefined {
     const from = section(fromSectionId)
-    return from ? resolveRelative(index.value, from, href) : undefined
+    if (!from) return undefined
+    const found = resolveRelative(index.value, from, href)
+    if (found || requestedPaths.value.size === 0) return found
+    // a link to a file of this browser at the path it asked for, before the server rewrote it
+    const path = linkedPath(pathOf(index.value, from.id), href)
+    const id = path === null ? undefined : requestedPaths.value.get(path)
+    return id === undefined ? undefined : index.value.items.get(id)
   }
 
   function path(id: string): string {
