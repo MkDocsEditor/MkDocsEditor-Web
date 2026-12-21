@@ -167,13 +167,12 @@ function askDiscard(kept: KeptCopyText): void {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: var(--app-space-1);
 }
 
 .kept-text {
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(--app-font-mono);
-  font-size: 0.875rem;
 }
 </style>
