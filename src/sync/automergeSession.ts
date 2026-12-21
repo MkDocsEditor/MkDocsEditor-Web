@@ -96,6 +96,10 @@ const SYNC_FAILURES_FORGOTTEN_MS = 60_000
 const DELETED_MESSAGE =
   'This page was deleted. Your text is still here – copy it if you want to keep it.'
 
+const UNMERGED_MESSAGE =
+  'Your changes made offline could not be merged into the current version of this page, ' +
+  'which is shown now. A copy of your text was kept in this browser.'
+
 const TOO_LARGE_MESSAGE =
   'The server does not take the changes of this page: they are too large. They stay in this ' +
   'browser – copy the text if you want to keep it.'
@@ -133,6 +137,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let refused = false
   /** The next initial content replaces the local copy, because its edits are not ours to send. */
   let discardLocalEdits = false
+  /** Says that offline edits were set aside instead of merged; shown until the session ends. */
+  let unmergedMessage: string | undefined
   /** The re-keying of the stored copy after `document-renamed`; the reconnect waits for it. */
   let renaming: Promise<void> = Promise.resolve()
   let flushTimer: ReturnType<typeof setTimeout> | null = null
@@ -471,6 +477,16 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     markReady()
   }
 
+  /**
+   * The text of `old` at `heads`, the base of its unsynced edits for a rebase onto a new epoch.
+   * Null when the heads cannot tell it: none (the copy never completed a sync) or some that `old`
+   * does not have.
+   */
+  function textAt(old: AmDoc, heads: readonly string[]): string | null {
+    if (heads.length === 0 || !A.hasHeads(old, [...heads])) return null
+    return A.view(old, [...heads]).content
+  }
+
   function onInitialContent(message: Extract<ServerMessage, { type: 'initial-content' }>): void {
     const serverEpoch = message.epoch ?? ''
     readOnly = message.readOnly === true
@@ -496,15 +512,26 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         actor: doc ? randomActorId() : actorId,
       })
       let next = loaded
+      let unmerged = false
       if (doc && !discardLocalEdits) {
         // The server started a new epoch: re-apply our unsynced edits onto its new document.
-        const base = serverHeads.length > 0 ? A.view(doc, serverHeads).content : doc.content
-        const unsynced = diffText(base, doc.content)
-        const rebased = rebaseChanges(base, unsynced, loaded.content)
-        if (rebased.length > 0) {
-          next = A.change(loaded, (d) => {
-            for (const c of rebased) A.splice(d, ['content'], c.from, c.to - c.from, c.insert)
-          })
+        const base = textAt(doc, serverHeads)
+        if (base !== null) {
+          const unsynced = diffText(base, doc.content)
+          const rebased = rebaseChanges(base, unsynced, loaded.content)
+          if (rebased.length > 0) {
+            next = A.change(loaded, (d) => {
+              for (const c of rebased) A.splice(d, ['content'], c.from, c.to - c.from, c.insert)
+            })
+          }
+        } else if (doc.content !== loaded.content) {
+          // Without the text the server had, the unsynced edits cannot be told apart: a rebase
+          // would drop them or apply them twice. The server's text wins, and the local copy is
+          // kept aside (its snapshot is taken right away, before `doc` changes below). A record
+          // without an owner stays where it is, which keeps it aside as well.
+          if (copy.isUnowned) copy.leaveUnowned()
+          else void copy.setAside()
+          unmerged = true
         }
       }
       const previousActor = doc ? actorId : null
@@ -519,6 +546,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       agentChanges.clear()
       discardLocalEdits = false
       emit(diffText(before, text()))
+      if (unmerged) unmergedMessage = UNMERGED_MESSAGE
     }
 
     syncState = A.initSyncState()
@@ -527,7 +555,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     setStatus({
       connection: 'online',
       readOnly,
-      message: readOnly ? 'You can only read this page.' : undefined,
+      message: readOnly ? 'You can only read this page.' : unmergedMessage,
     })
     updateUnsynced()
     markReady()
@@ -568,7 +596,13 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     syncState = nextState
     // Empty while the first round of a new sync state runs. That says nothing about the server,
     // and without heads a new epoch could not tell the unsynced edits any more.
-    if (nextState.sharedHeads.length > 0) serverHeads = [...nextState.sharedHeads]
+    // An acknowledgement alone can advance them: the stored copy needs them too, or a reload
+    // takes edits the server has as unsynced, and a new epoch would apply them twice.
+    let headsAdvanced = false
+    if (nextState.sharedHeads.length > 0 && !sameHeads(nextState.sharedHeads, serverHeads)) {
+      serverHeads = [...nextState.sharedHeads]
+      headsAdvanced = true
+    }
     const beforeHeads = A.getHeads(before)
     const afterHeads = A.getHeads(doc)
     if (!sameHeads(beforeHeads, afterHeads)) {
@@ -584,6 +618,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       authors.publish()
       authors.scheduleRefetch()
       presence.resolve()
+      copy.schedule()
+    } else if (headsAdvanced) {
       copy.schedule()
     }
     updateUnsynced()

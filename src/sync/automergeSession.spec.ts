@@ -809,6 +809,85 @@ describe('Automerge session: sync robustness', () => {
     })
   })
 
+  /**
+   * A stored copy of `server`'s page with an offline edit, whose server heads are replaced by
+   * `heads`; then the server starts a new epoch from `fileText`.
+   */
+  async function copyWithHeads(server: FakeSyncServer, heads: string[], fileText: string) {
+    const store = memoryStore()
+    const first = client(server, 'anna', store)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', 'Offline.\n')
+    first.session.close()
+    await vi.waitFor(async () => expect(content((await store.get('doc-1'))!)).toContain('Offline.'))
+    const stored = (await store.get('doc-1'))!
+    await store.put({ ...stored, serverHeads: heads })
+    server.restartWithNewEpoch(fileText)
+    server.offline = false
+    return { store, stored }
+  }
+
+  for (const [name, heads] of [
+    ['no server heads', []],
+    ['server heads it does not have', ['ab'.repeat(32)]],
+  ] as const) {
+    it(`keeps offline edits aside instead of losing them in a new epoch, with ${name}`, async () => {
+      const server = new FakeSyncServer(A, 'Zeile\n')
+      const { store, stored } = await copyWithHeads(server, [...heads], 'Zeile\nVon Git.\n')
+
+      const anna = client(server, 'anna', store)
+      await online(anna)
+      expect(anna.session.getText()).toBe('Zeile\nVon Git.\n')
+      expect(anna.mirror).toBe(anna.session.getText())
+      expect(server.text).toBe('Zeile\nVon Git.\n')
+      expect(anna.session.status.value.message).toContain('could not be merged')
+      const aside = await store.get(refusedCopyId('doc-1', stored.actorId))
+      expect(content(aside!)).toBe('Zeile\nOffline.\n')
+    })
+  }
+
+  it('says nothing when a copy without server heads has the text of the new epoch', async () => {
+    const server = new FakeSyncServer(A, 'Zeile\n')
+    const { store, stored } = await copyWithHeads(server, [], 'Zeile\nOffline.\n')
+
+    const anna = client(server, 'anna', store)
+    await online(anna)
+    expect(anna.session.getText()).toBe('Zeile\nOffline.\n')
+    expect(anna.session.status.value.message).toBeUndefined()
+    expect(await store.get(refusedCopyId('doc-1', stored.actorId))).toBeUndefined()
+  })
+
+  it('stores the server heads that only an acknowledgement advanced', async () => {
+    const server = new FakeSyncServer(A, 'Zeile\n')
+    const store = memoryStore()
+    const anna = client(server, 'anna', store)
+    await online(anna)
+    anna.insert('end', 'Bestätigt.\n')
+    await vi.waitFor(() => expect(server.text).toBe('Zeile\nBestätigt.\n'))
+    await vi.waitFor(() => expect(anna.session.status.value.unsynced).toBe(false))
+    await vi.waitFor(async () => {
+      const stored = (await store.get('doc-1'))!
+      expect(content(stored)).toBe('Zeile\nBestätigt.\n')
+      expect([...stored.serverHeads].sort()).toEqual([...A.getHeads(A.load(stored.bytes))].sort())
+    })
+    anna.session.close()
+    await new Promise((r) => setTimeout(r, 5))
+
+    // a reload while offline: nothing is unsynced, and a new epoch applies nothing twice
+    server.offline = true
+    server.restartWithNewEpoch()
+    const again = client(server, 'anna', store)
+    await again.session.ready
+    expect(again.session.status.value.unsynced).toBe(false)
+    server.offline = false
+    await online(again)
+    expect(again.session.getText()).toBe('Zeile\nBestätigt.\n')
+    expect(server.text).toBe('Zeile\nBestätigt.\n')
+  })
+
   it('reconnects when the initial content cannot be loaded', async () => {
     const server = new FakeSyncServer(A, 'Text')
     const socketFactory = server.socketFactory
@@ -975,6 +1054,26 @@ describe('Automerge session: records without an owner', () => {
     const ben = open(server, 'ben', raw)
     await vi.waitFor(() => expect(ben.status.value.connection).toBe('online'))
     expect((await raw.get('doc-1'))!.actorId).toBe(record.actorId)
+  })
+
+  it('leaves a record without server heads where it is when a new epoch cannot take its edits', async () => {
+    const server = new FakeSyncServer(A, 'Hallo\n')
+    const raw = memoryStore()
+    const record = await olderRecord(server, raw)
+    await raw.put({ ...record, serverHeads: [] })
+    server.restartWithNewEpoch('Hallo\nVon Git.\n')
+    server.offline = false
+
+    const anna = open(server, 'anna', raw)
+    await vi.waitFor(() => expect(anna.status.value.connection).toBe('online'))
+    expect(anna.getText()).toBe('Hallo\nVon Git.\n')
+    expect(anna.status.value.message).toContain('could not be merged')
+    await vi.waitFor(async () =>
+      expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe('Hallo\nVon Git.\n'),
+    )
+    const after = (await raw.get('doc-1'))!
+    expect(after.actorId).toBe(record.actorId)
+    expect(content(after)).toBe('Hallo\nvon Anna\n')
   })
 
   it('follows a rename and still ends up with its owner', async () => {
@@ -1257,6 +1356,26 @@ describe('rebaseChanges', () => {
     const target = 'Neuer Anfang\nApfel und Birne\nNeues Ende'
     expect(applyChanges(target, rebaseChanges(base, unsynced, target))).toBe(
       'Neuer Anfang\nApfel und Kirsche\nNeues Ende',
+    )
+  })
+
+  it('puts a change whose removed text changed next to its context, not at the old position', () => {
+    const base = 'Anfang\nApfel und Birne\nEnde'
+    const from = base.indexOf('Birne')
+    const unsynced = [{ from, to: from + 5, insert: 'Kirsche' }]
+    const target = 'Viel neuer Text davor.\nAnfang\nApfel und Banane\nEnde'
+    expect(applyChanges(target, rebaseChanges(base, unsynced, target))).toBe(
+      'Viel neuer Text davor.\nAnfang\nApfel und Kirsche\nBanane\nEnde',
+    )
+  })
+
+  it('puts it before its following context when the preceding one is gone', () => {
+    const base = 'Anfang\nApfel und Birne\nEnde'
+    const from = base.indexOf('Birne')
+    const unsynced = [{ from, to: from + 5, insert: 'Kirsche' }]
+    const target = 'Ganz anders: Banane\nEnde'
+    expect(applyChanges(target, rebaseChanges(base, unsynced, target))).toBe(
+      'Ganz anders: Banane\nKirsche\nEnde',
     )
   })
 
