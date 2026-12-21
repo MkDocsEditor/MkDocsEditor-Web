@@ -68,6 +68,14 @@ describe('SectionView', () => {
     wrapper.unmount()
   })
 
+  it('counts the folders, pages and files in a folder', async () => {
+    const { wrapper } = await setup('s-rezepte')
+    const kuchen = wrapper.findAll('.v-list-item').find((item) => item.text().includes('Kuchen'))!
+    // a page and two files
+    expect(kuchen.text()).toContain('3 items')
+    wrapper.unmount()
+  })
+
   it('shows "not found" for unknown sections', async () => {
     const { wrapper } = await setup('nope')
     expect(wrapper.text()).toContain('Not found')
