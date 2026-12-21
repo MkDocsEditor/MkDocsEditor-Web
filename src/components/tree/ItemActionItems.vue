@@ -9,12 +9,15 @@ import {
   mdiFolderPlusOutline,
   mdiAccountMultipleCheckOutline,
   mdiFolderMoveOutline,
+  mdiFileReplaceOutline,
   mdiPencil,
   mdiPin,
   mdiPinOff,
   mdiPrinterOutline,
   mdiUpload,
 } from '@mdi/js'
+
+import { computed } from 'vue'
 
 import type { TreeItem } from '@/api'
 import { downloadResource } from '@/composables/downloadResource'
@@ -41,6 +44,9 @@ audiences.ensureLoaded()
 // readers cannot add anything; the server refuses it too
 const auth = useAuthStore()
 const uploads = useUploadsStore()
+/** Moves, renames and deletes of pages and folders need the server (`docs/offline-resources.md` section 15). */
+const offline = computed(() => uploads.serverUnreachable())
+const NEEDS_SERVER = 'Needs a connection to the server'
 </script>
 
 <template>
@@ -119,6 +125,13 @@ const uploads = useUploadsStore()
       data-testid="item-download"
       @click="downloadResource(item)"
     />
+    <v-list-item
+      v-if="auth.role !== 'reader'"
+      :prepend-icon="mdiFileReplaceOutline"
+      title="Replace with a new version…"
+      data-testid="item-replace"
+      @click="actions.chooseReplacement(item)"
+    />
     <v-divider />
   </template>
   <template
@@ -136,12 +149,16 @@ const uploads = useUploadsStore()
     <v-list-item
       :prepend-icon="mdiPencil"
       title="Rename…"
+      :disabled="offline"
+      :subtitle="offline ? NEEDS_SERVER : undefined"
       data-testid="item-rename"
       @click="move.rename(item)"
     />
     <v-list-item
       :prepend-icon="mdiFolderMoveOutline"
       title="Move to…"
+      :disabled="offline"
+      :subtitle="offline ? NEEDS_SERVER : undefined"
       data-testid="item-move"
       @click="move.open(item)"
     />
@@ -149,6 +166,8 @@ const uploads = useUploadsStore()
       :prepend-icon="mdiDelete"
       title="Delete…"
       base-color="error"
+      :disabled="offline && item.type !== 'resource'"
+      :subtitle="offline && item.type !== 'resource' ? NEEDS_SERVER : undefined"
       data-testid="item-delete"
       @click="actions.remove(item)"
     />

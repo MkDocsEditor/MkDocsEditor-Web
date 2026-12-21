@@ -211,20 +211,25 @@ export function sortByText<T>(items: readonly T[], text: (item: T) => string): T
 /**
  * The tree with files that are only on this device (`pending`) in their folders, by their `path`.
  * A file of the tree with the same name wins; a file whose folder is not in the tree is left out.
- * Sections without such files stay the same objects.
+ * A new version of a file of the tree (`pending.replaces`) takes its place, with its id. The files
+ * of `hidden` (deleted here, the server has not heard of it yet) are left out. Sections without
+ * such files stay the same objects.
  */
 export function withPendingResources(
   root: SectionModel | null,
   resources: readonly ResourceModel[],
+  hidden: readonly { id: string; path: string }[] = [],
 ): SectionModel | null {
-  if (!root || resources.length === 0) return root
+  if (!root || (resources.length === 0 && hidden.length === 0)) return root
+  const folderOf = (path: string | undefined) => (path ?? '').split('/').slice(0, -1).join('/')
   const byFolder = new Map<string, ResourceModel[]>()
   for (const resource of resources) {
-    const folder = (resource.path ?? '').split('/').slice(0, -1).join('/')
+    const folder = folderOf(resource.path)
     byFolder.set(folder, [...(byFolder.get(folder) ?? []), resource])
   }
+  const hiddenIds = new Set(hidden.map((h) => h.id))
   const above = new Set<string>()
-  for (const folder of byFolder.keys()) {
+  for (const folder of [...byFolder.keys(), ...hidden.map((h) => folderOf(h.path))]) {
     const parts = folder ? folder.split('/') : []
     for (let i = 0; i <= parts.length; i++) above.add(parts.slice(0, i).join('/'))
   }
@@ -233,12 +238,30 @@ export function withPendingResources(
     const subsections = section.subsections.map((sub) =>
       visit(sub, path ? `${path}/${sub.name}` : sub.name),
     )
-    const taken = new Set(section.resources.map((r) => r.name))
-    const added = (byFolder.get(path) ?? []).filter((r) => !taken.has(r.name))
+    const pending = byFolder.get(path) ?? []
+    const versions = new Map(
+      pending.filter((r) => r.pending?.replaces).map((r) => [r.pending!.replaces!, r]),
+    )
+    const kept = section.resources
+      .filter((r) => !hiddenIds.has(r.id))
+      .map((r) => {
+        const next = versions.get(r.id)
+        return next
+          ? {
+              ...r,
+              filesize: next.filesize,
+              mimeType: next.mimeType ?? r.mimeType,
+              pending: next.pending,
+            }
+          : r
+      })
+    const changed = kept.length !== section.resources.length || versions.size > 0
+    const taken = new Set(kept.map((r) => r.name))
+    const added = pending.filter((r) => !r.pending?.replaces && !taken.has(r.name))
     return {
       ...section,
       subsections,
-      resources: added.length > 0 ? [...section.resources, ...added] : section.resources,
+      resources: added.length > 0 || changed ? [...kept, ...added] : section.resources,
     }
   }
   return visit(root, '')

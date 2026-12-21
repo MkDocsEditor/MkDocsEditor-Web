@@ -7,6 +7,7 @@ import { createFetchMock, json } from '@/test/fetchMock'
 import type { RecordedRequest } from '@/test/fetchMock'
 import { installLocks } from '@/test/locks'
 
+import { deleteQueue, memoryDeleteQueue, setDeleteQueue } from './deletes'
 import { TAB_ID, setUploadQueue, uploadQueue } from './uploadQueue'
 import type { StagedUpload } from './uploadQueue'
 import {
@@ -20,6 +21,10 @@ import {
   pageActorChanged,
   registerStaged,
   reopenGate,
+  replaceNotices,
+  closeReplaceNotice,
+  onReplaced,
+  useMineInPages,
   retryUpload,
   runUploads,
   stageFile,
@@ -771,5 +776,229 @@ describe('uploads', () => {
     expect(await runUploads()).toBe('finished')
     expect(server.received.get('r-1')).toBe(10)
     expect(await uploadQueue().get('r-1')).toBeUndefined()
+  })
+
+  describe('replace', () => {
+    const KEPT = {
+      id: 'theirs',
+      path: 'Kitchen/photo.jpg',
+      sha256: 'c'.repeat(64),
+      size: 99,
+      modtime: '2026-12-21T09:00:00Z',
+      changedBy: { name: 'Bob', email: 'bob@example.com', username: 'bob' },
+    }
+
+    async function stageReplace(blob = bytes(10)) {
+      return (
+        await stageFile({
+          reservationId: 'r-1',
+          blob,
+          path: 'Kitchen/photo.jpg',
+          mimeType: blob.type,
+          documents: [{ id: 'd-1', epoch: 'e', actorId: 'a' }],
+          // the server answers the replaced file's id at the end (`final-<reservationId>` here)
+          replace: { replaces: 'final-r-1', base: 'b'.repeat(64) },
+        })
+      ).record
+    }
+
+    it('registers a new version with its base and without links, and drops it once there', async () => {
+      const { server } = fakeServer()
+      const record = await stageReplace()
+      expect(record).toMatchObject({ mode: 'replace', replaces: 'final-r-1', documents: [] })
+      expect(await runUploads()).toBe('finished')
+      const item = server.registered[0]![0] as Record<string, unknown>
+      expect(item.mode).toBe('replace')
+      expect(item.base).toEqual({ sha256: 'b'.repeat(64) })
+      expect(item.documents).toBeUndefined()
+      // how it ended: asked once more after the last chunk
+      expect(server.registered).toHaveLength(2)
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+    })
+
+    it('replaces a file that moved meanwhile without a notice: it is the same file', async () => {
+      const { server } = fakeServer({
+        register: (request) => {
+          const body = JSON.parse(String(request.body)) as {
+            items: { reservationId: string; path: string }[]
+          }
+          server.registered.push(body.items)
+          return json({
+            results: body.items.map((item) => ({
+              reservationId: item.reservationId,
+              state: 'registered',
+              path: 'Pantry/photo.jpg',
+              id: 'final-r-1',
+              renamed: true,
+              received: server.received.get(item.reservationId) ?? 0,
+            })),
+          })
+        },
+      })
+      await stageReplace()
+      expect(await runUploads()).toBe('finished')
+      expect(await replaceNotices()).toEqual([])
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+    })
+
+    it('keeps both: the record stays with its notice and bytes, and "use mine" replaces again', async () => {
+      let calls = 0
+      const { server } = fakeServer({
+        register: (request) => {
+          const body = JSON.parse(String(request.body)) as {
+            items: { reservationId: string; path: string }[]
+          }
+          server.registered.push(body.items)
+          calls++
+          return json({
+            results: body.items.map((item) => ({
+              reservationId: item.reservationId,
+              state: calls === 1 ? 'registered' : 'done',
+              path: 'Kitchen/photo-2.jpg',
+              id: 'mine',
+              renamed: true,
+              received: 0,
+              keptBoth: KEPT,
+            })),
+          })
+        },
+      })
+      const record = await stageReplace()
+      expect(await runUploads()).toBe('finished')
+      const [notice] = await replaceNotices()
+      expect(notice).toMatchObject({ state: 'done', notice: 'kept-both', keptBoth: KEPT })
+      expect(await uploadQueue().blob(record.sha256)).toBeDefined()
+
+      expect(await useMineInPages('r-1')).toBe(true)
+      const again = (await ownUploads())[0]!
+      expect(again).toMatchObject({
+        state: 'staged',
+        mode: 'replace',
+        path: KEPT.path,
+        base: { sha256: KEPT.sha256 },
+        replaces: 'theirs',
+        // the copy the server made of it: the file of the last chunk's answer
+        thenDelete: { id: 'final-r-1', sha256: record.sha256 },
+      })
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+      expect(await uploadQueue().blob(record.sha256)).toBeDefined()
+    })
+
+    const COPY = { id: 'mine', path: 'Kitchen/photo-2.jpg', sha256: 'd'.repeat(64) }
+
+    function stageUseMine() {
+      return stageFile({
+        reservationId: 'r-2',
+        blob: bytes(10),
+        path: 'Kitchen/photo.jpg',
+        mimeType: 'image/jpeg',
+        replace: { replaces: 'final-r-2', base: 'c'.repeat(64), thenDelete: COPY },
+      })
+    }
+
+    it('queues the delete of the earlier copy once the new version is there, once', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      fakeServer()
+      await stageUseMine()
+      const told: string[] = []
+      const off = onReplaced((r) => told.push(r.thenDelete!.id))
+      expect(await runUploads()).toBe('finished')
+      off()
+      expect(told).toEqual(['mine'])
+      const deletes = await deleteQueue().all()
+      expect(deletes).toHaveLength(1)
+      // the pages of the first look are the user's: "Use mine" covers them
+      expect(deletes[0]).toMatchObject({
+        resourceId: 'mine',
+        sha256: COPY.sha256,
+        backlinks: null,
+        confirmFirstLook: true,
+      })
+      // a start after a crash before the record went does not lose it, nor send it twice for long
+      await cleanUpUploads()
+      expect(await deleteQueue().all()).toHaveLength(1)
+      setDeleteQueue(null)
+    })
+
+    it('queues the delete of the earlier copy also when the file changed again', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      const { server } = fakeServer({
+        register: (request) => {
+          const body = JSON.parse(String(request.body)) as {
+            items: { reservationId: string; path: string }[]
+          }
+          server.registered.push(body.items)
+          return json({
+            results: body.items.map((item) => ({
+              reservationId: item.reservationId,
+              state: 'registered',
+              path: 'Kitchen/photo-3.jpg',
+              id: 'mine-again',
+              received: server.received.get(item.reservationId) ?? 0,
+              keptBoth: KEPT,
+            })),
+          })
+        },
+      })
+      await stageUseMine()
+      expect(await runUploads()).toBe('finished')
+      expect((await replaceNotices())[0]).toMatchObject({ notice: 'kept-both' })
+      expect((await deleteQueue().all()).map((d) => d.resourceId)).toEqual(['mine'])
+      setDeleteQueue(null)
+    })
+
+    it('takes the pages the notice showed as the copy’s links', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      fakeServer()
+      await stageFile({
+        reservationId: 'r-2',
+        blob: bytes(10),
+        path: 'Kitchen/photo.jpg',
+        mimeType: 'image/jpeg',
+        replace: {
+          replaces: 'final-r-2',
+          base: 'c'.repeat(64),
+          thenDelete: { ...COPY, backlinks: ['p-1'] },
+        },
+      })
+      expect(await runUploads()).toBe('finished')
+      const [queued] = await deleteQueue().all()
+      expect(queued).toMatchObject({ resourceId: 'mine', backlinks: ['p-1'] })
+      expect(queued!.confirmFirstLook).toBeUndefined()
+      setDeleteQueue(null)
+    })
+
+    it('a start leaves the finished replaces of other accounts alone', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      await stageUseMine()
+      await uploadQueue().patch('r-2', {
+        state: 'done',
+        owner: { ...currentOwner(), account: 'someone-else' },
+      })
+      await cleanUpUploads()
+      expect(await deleteQueue().all()).toEqual([])
+      expect(await uploadQueue().get('r-2')).toMatchObject({ thenDelete: COPY })
+      setDeleteQueue(null)
+    })
+
+    it('a start queues the copy delete a closed tab left', async () => {
+      setDeleteQueue(memoryDeleteQueue())
+      await stageUseMine()
+      await uploadQueue().patch('r-2', { state: 'done' })
+      await cleanUpUploads()
+      expect((await deleteQueue().all()).map((d) => d.resourceId)).toEqual(['mine'])
+      expect(await uploadQueue().get('r-2')).toBeUndefined()
+      setDeleteQueue(null)
+    })
+
+    it('closing the notice drops the record and its bytes', async () => {
+      const record = await stageReplace()
+      await uploadQueue().patch('r-1', { state: 'done', notice: 'recreated' })
+      await cleanUpUploads()
+      expect(await uploadQueue().get('r-1')).toBeDefined()
+      await closeReplaceNotice('r-1')
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+      expect(await uploadQueue().blob(record.sha256)).toBeUndefined()
+    })
   })
 })

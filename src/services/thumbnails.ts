@@ -66,7 +66,8 @@ export function thumbnailUrl(resource: ResourceModel, size = 256): Promise<strin
   // another browser has the bytes of a file it still uploads
   if (resourceKind(resource) !== 'image' || resource.pending?.uploader) return null
   const key = keyOf(resource, size)
-  if (!resource.thumbnail || failed.has(key)) return resourceObjectUrl(resource)
+  // a new version only in this browser has no thumbnail on the server yet
+  if (!resource.thumbnail || resource.pending || failed.has(key)) return resourceObjectUrl(resource)
   return backendThumbnail(resource, size).catch(() => {
     failed.add(key)
     return resourceObjectUrl(resource)

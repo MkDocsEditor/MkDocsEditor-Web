@@ -7,9 +7,16 @@ import { formatSize } from '@/services/icons'
 import { pendingLabel } from '@/services/pendingUploads'
 import { encodeSegment } from '@/services/linkPath'
 import { plural } from '@/services/names'
-import { forgetLocalUrl, seedResourceUrl, setLocalBytes } from '@/services/resourceUrls'
+import {
+  cachedResourceObjectUrl,
+  forgetLocalUrl,
+  resourceBlob,
+  seedResourceUrl,
+  setLocalBytes,
+} from '@/services/resourceUrls'
 import { sanitizeFileName, shrinkImage, stagedName } from '@/services/upload'
 import { useAuthStore } from '@/stores/auth'
+import { useDeletesStore } from '@/stores/deletes'
 import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
 import { useTransfersStore } from '@/stores/transfers'
@@ -21,17 +28,22 @@ import {
   adoptReservations,
   cancelUpload,
   cleanUpUploads,
+  closeReplaceNotice,
   currentOwner,
   discardUploads,
   dismissUpload,
+  onReplaced,
   onUploads,
   reopenGate,
+  replaceNotices as storedReplaceNotices,
   retryUpload,
   reviveLost,
   runUploads,
   runnerFree,
+  sha256Hex,
   stageFile,
   stagedBlob,
+  useMineInPages,
 } from '@/sync/uploads'
 
 /** After a failed run, the next one starts this much later (and on `online`). */
@@ -50,12 +62,21 @@ export interface LinkSource {
   path: string
 }
 
+/**
+ * Whether a record is a new version that takes the place of its file: a replace, unless the server
+ * kept both (the new version is a file of its own then) or brought a deleted file back.
+ */
+export function replacing(record: StagedUpload): boolean {
+  return record.mode === 'replace' && !record.keptBoth && !record.recreated
+}
+
 /** The file of a record, as the tree shows it until the server has it. */
 export function pendingResource(record: StagedUpload): ResourceModel {
   const path = record.finalPath ?? record.path
+  const replaces = replacing(record) ? (record.finalId ?? record.replaces) : undefined
   return {
     type: 'resource',
-    id: record.finalId ?? `staged:${record.reservationId}`,
+    id: replaces ?? record.finalId ?? `staged:${record.reservationId}`,
     name: path.split('/').pop() ?? path,
     path,
     filesize: record.size,
@@ -67,7 +88,8 @@ export function pendingResource(record: StagedUpload): ResourceModel {
       received: record.received,
       reason: record.reason,
       message: record.message,
-      ...(record.finalPath && record.finalPath !== record.path
+      ...(replaces ? { replaces } : {}),
+      ...(record.mode === 'create' && record.finalPath && record.finalPath !== record.path
         ? {
             requestedPath: record.path,
             documentIds: record.documents.flatMap((d) => (d.id ? [d.id] : [])),
@@ -118,6 +140,8 @@ export const useUploadsStore = defineStore('uploads', () => {
   const foreign = shallowRef<StagedUpload[]>([])
   /** Files for other servers waiting in this browser: only counted. */
   const otherServers = shallowRef<StagedUpload[]>([])
+  /** Finished replaces of the account with a notice: kept both, or brought a deleted file back. */
+  const replaceNotices = shallowRef<StagedUpload[]>([])
   /** Reservation ids this tab knows: a new one from another tab is a file to send. */
   let known = new Set<string>()
   /** What the last refused registration said, so it is told once. */
@@ -225,6 +249,7 @@ export const useUploadsStore = defineStore('uploads', () => {
       .sort((a, b) => a.createdAt - b.createdAt)
     foreign.value = all.filter((r) => r.owner.server === owner.server && !sameOwner(r.owner, owner))
     otherServers.value = all.filter((r) => r.owner.server !== owner.server)
+    replaceNotices.value = (await storedReplaceNotices()).sort((a, b) => a.updatedAt - b.updatedAt)
     const fresh = records.value.some((r) => r.state === 'staged' && !known.has(r.reservationId))
     known = new Set(all.map((r) => r.reservationId))
     return fresh
@@ -264,6 +289,8 @@ export const useUploadsStore = defineStore('uploads', () => {
         })
       },
     })
+    // "Use mine in the pages" is there: the delete of the copy the earlier replace left is queued
+    onReplaced(() => void useDeletesStore().run())
     // a newer version of the app in another tab: this one cannot keep files any more
     let toldOutdated = false
     onQueueOutdated(() => {
@@ -475,6 +502,158 @@ export const useUploadsStore = defineStore('uploads', () => {
     return created
   }
 
+  /**
+   * The bytes of the version of a file the user sees, for the base of a replace: from what this
+   * tab loaded already, else downloaded. Offline without them, a replace cannot say what it
+   * replaces, so it is refused.
+   */
+  async function currentBytes(resource: ResourceModel): Promise<Blob> {
+    const cached = cachedResourceObjectUrl(resource)
+    if (cached) {
+      try {
+        return await (await fetch(await cached)).blob()
+      } catch (error) {
+        console.warn('mkdocseditor: the loaded version of a file is gone, it is downloaded', error)
+      }
+    }
+    try {
+      return await resourceBlob(resource)
+    } catch (error) {
+      if (!(error instanceof ApiError && error.isNetworkError)) throw error
+      console.warn('mkdocseditor: could not download the version of a file to replace', error)
+      throw new Error(
+        `This browser does not have the current version of “${resource.name}”, and the server cannot be reached. Open the file once while online to replace it offline.`,
+      )
+    }
+  }
+
+  /**
+   * Replaces a file with a new version (`docs/offline-resources.md` section 14): staged like any
+   * upload, online too, with the hash of the version it replaces. The file keeps its name, id and
+   * links; it shows the new version at once. Resolves with whether it was staged.
+   */
+  async function replace(resource: ResourceModel, file: File): Promise<boolean> {
+    const notify = useNotifyStore()
+    if (file.size === 0) {
+      notify.error(new Error(`“${file.name}” is empty: there is nothing to upload.`), 'Empty file')
+      return false
+    }
+    const limit = await maxUploadBytes()
+    if (limit !== null && file.size > limit) {
+      notify.error(
+        new Error(`“${file.name}” is larger than the ${formatSize(limit)} the server takes.`),
+        'File too large',
+      )
+      return false
+    }
+    // a replace not on the server yet is taken over: the server only knows the version before it
+    const earlier = stagedReplace(resource.id)
+    let base: string
+    try {
+      base = earlier?.base?.sha256 ?? (await sha256Hex(await currentBytes(resource)))
+    } catch (error) {
+      notify.error(error, `Could not replace “${resource.name}”`)
+      return false
+    }
+    const offline = serverUnreachable()
+    const blob = await shrinkImage(file)
+    try {
+      const { kept } = await stageFile({
+        reservationId: crypto.randomUUID(),
+        blob,
+        path: resource.path ?? tree.path(resource.id),
+        mimeType: blob.type || file.type || resource.mimeType || 'application/octet-stream',
+        replace: { replaces: resource.id, base },
+        allowMemory: !offline,
+      })
+      if (kept === 'memory')
+        notify.push(
+          `The browser did not store the new version of “${resource.name}”: it uploads while this tab is open. Closing the tab before loses it.`,
+        )
+    } catch (error) {
+      notify.error(
+        error,
+        offline
+          ? `No room in this browser for the new version of “${resource.name}”`
+          : `Could not replace “${resource.name}”`,
+      )
+      return false
+    }
+    if (earlier) await cancel(earlier.reservationId)
+    await refresh()
+    void run()
+    return true
+  }
+
+  /**
+   * The replace of a file the server does not have yet, if any: the file shows its bytes, but a
+   * delete or another replace has to name the version before it (its `base`). A refused one
+   * counts too: the server never applied it, so its base is still the version there.
+   */
+  function stagedReplace(resourceId: string): StagedUpload | undefined {
+    return records.value.find(
+      (r) =>
+        r.mode === 'replace' &&
+        r.replaces === resourceId &&
+        r.base !== undefined &&
+        (r.state === 'staged' ||
+          r.state === 'registered' ||
+          r.state === 'uploading' ||
+          r.state === 'rejected'),
+    )
+  }
+
+  /** "Keep both" (already done) and closing a replace notice: the notice and its bytes go. */
+  async function keepBoth(reservationId: string): Promise<void> {
+    await closeReplaceNotice(reservationId)
+    forgetLocalUrl(reservationId)
+    await refresh()
+  }
+
+  /**
+   * "Use mine in the pages": the version that stayed is replaced with this one, then this copy
+   * goes; `copyPages` are the pages the notice showed linking to the copy, when known.
+   */
+  async function useMine(reservationId: string, copyPages?: string[] | null): Promise<void> {
+    try {
+      if (!(await useMineInPages(reservationId, copyPages ?? undefined)))
+        useNotifyStore().push('This version is not in this browser any more.')
+    } catch (error) {
+      console.warn('mkdocseditor: could not use the own version in the pages', error)
+      useNotifyStore().error(
+        error,
+        'Could not use your version',
+        () => void useMine(reservationId, copyPages),
+      )
+    }
+    await refresh()
+    void run()
+  }
+
+  /**
+   * "Discard mine" after keep-both, and "Delete it again" after a replace brought a deleted file
+   * back: this version goes, only while it is still the one there.
+   */
+  async function deleteOwnVersion(reservationId: string, pages?: string[] | null): Promise<void> {
+    const record = replaceNotices.value.find((r) => r.reservationId === reservationId)
+    if (!record?.finalId) {
+      useNotifyStore().push(
+        'This browser does not know which file your version became. Delete it in its folder.',
+      )
+      return
+    }
+    // the pages the notice showed, else those of the first look: the user's choice covers them
+    await useDeletesStore().queue({
+      resourceId: record.finalId,
+      path: record.finalPath ?? record.path,
+      sha256: record.sha256,
+      size: record.size,
+      backlinks: pages ?? null,
+      confirmFirstLook: pages ? undefined : true,
+    })
+    await keepBoth(reservationId)
+  }
+
   async function retry(reservationId: string): Promise<void> {
     await retryUpload(reservationId)
     await refresh()
@@ -528,6 +707,13 @@ export const useUploadsStore = defineStore('uploads', () => {
   return {
     records,
     foreign,
+    replaceNotices,
+    replace,
+    keepBoth,
+    useMine,
+    deleteOwnVersion,
+    serverUnreachable,
+    stagedReplace,
     reservations,
     fetchReservations,
     foreignText,

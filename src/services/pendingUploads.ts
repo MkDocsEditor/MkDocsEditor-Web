@@ -67,6 +67,19 @@ export function pendingLabel(
     const waiting = `Waiting for upload from ${uploaderName(pending, me)}`
     return received > 0 ? `${waiting}, ${percent(received)} %` : waiting
   }
+  if (pending.replaces) {
+    // a new version: the server still has the one before
+    switch (pending.state) {
+      case 'staged':
+        return 'New version not on the server yet'
+      case 'registered':
+        return 'New version waiting to upload'
+      case 'uploading':
+        return `New version uploading ${percent(sent ?? pending.received ?? 0)} %`
+      case 'rejected':
+        return `New version failed: ${rejectionText(pending.reason, pending.message)}`
+    }
+  }
   switch (pending.state) {
     case 'staged':
       return 'Not on the server yet'

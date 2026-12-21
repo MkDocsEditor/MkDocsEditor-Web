@@ -33,18 +33,20 @@ const cancelOpen = computed({
     if (!open) uploads.cancelling = null
   },
 })
-const cancelText = computed(() =>
-  shown.value
-    ? `“${shown.value.name}” is not on the server yet. It is removed from this browser and lost; links to it in pages stay and show as not found.`
-    : '',
-)
+const cancelText = computed(() => {
+  const resource = shown.value
+  if (!resource) return ''
+  if (resource.pending?.replaces)
+    return `The new version of “${resource.name}” is not on the server yet. It is removed from this browser and lost; the server keeps the version it has.`
+  return `“${resource.name}” is not on the server yet. It is removed from this browser and lost; links to it in pages stay and show as not found.`
+})
 
 async function cancel(): Promise<void> {
   const resource = shown.value
   const reservationId = resource?.pending?.reservationId
   if (!resource || !reservationId) return
   // leave the file's page first: it is gone afterwards
-  if (route.name === 'resource' && route.params.id === resource.id) {
+  if (route.name === 'resource' && route.params.id === resource.id && !resource.pending?.replaces) {
     const parent = tree.parentOf(resource.id)?.id
     await router.replace(
       parent && parent !== tree.root?.id

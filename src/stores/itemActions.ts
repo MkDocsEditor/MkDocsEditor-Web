@@ -21,6 +21,8 @@ export const useItemActionsStore = defineStore('itemActions', () => {
   const creating = ref<Creating | null>(null)
   /** The folder the file picker of the app shell chooses files for. */
   const choosingFilesFor = ref<SectionModel | null>(null)
+  /** The file the file picker of the app shell chooses a new version for. */
+  const choosingReplacementFor = ref<ResourceModel | null>(null)
   /** The folder being printed (`PrintFolderDialog`). */
   const printingFolder = ref<SectionModel | null>(null)
 
@@ -44,6 +46,16 @@ export const useItemActionsStore = defineStore('itemActions', () => {
     }
   }
 
+  /** Replaces `resource` with `file`: the new version shows at once and uploads in the background. */
+  async function replace(resource: ResourceModel, file: File): Promise<void> {
+    try {
+      if (await useUploadsStore().replace(resource, file))
+        useNotifyStore().success(`Replacing “${resource.name}” with the new version`)
+    } catch (error) {
+      useNotifyStore().error(error, 'Replacing the file failed')
+    }
+  }
+
   return {
     deleting,
     remove: (item: TreeItem) => void (deleting.value = item),
@@ -53,6 +65,9 @@ export const useItemActionsStore = defineStore('itemActions', () => {
     choosingFilesFor,
     chooseFiles: (section: SectionModel) => void (choosingFilesFor.value = section),
     upload,
+    choosingReplacementFor,
+    chooseReplacement: (resource: ResourceModel) => void (choosingReplacementFor.value = resource),
+    replace,
     printingFolder,
     printFolder: (section: SectionModel) => void (printingFolder.value = section),
   }

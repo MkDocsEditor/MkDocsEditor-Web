@@ -1,5 +1,5 @@
 import { computed, ref, watch } from 'vue'
-import type { ComputedRef } from 'vue'
+import type { ComputedRef, Ref } from 'vue'
 
 import { ApiError, useApi } from '@/api'
 import type { Backlink, ItemRef, ItemType } from '@/api'
@@ -50,10 +50,13 @@ export function breakWarning(backlinks: readonly Backlink[] | null, what: string
   } will break.`
 }
 
-/** The warning for deleting `target` (see `breakWarning`), loaded whenever the target changes. */
-export function useBreakWarning(
+/**
+ * The pages that link to `target` from outside it, loaded whenever the target changes; null while
+ * loading and when the server cannot tell.
+ */
+export function useExternalBacklinks(
   target: () => { type: ItemType; id: string } | null | undefined,
-): ComputedRef<string> {
+): Ref<Backlink[] | null> {
   const backlinks = ref<Backlink[] | null>(null)
   watch(target, async (item) => {
     backlinks.value = null
@@ -61,8 +64,63 @@ export function useBreakWarning(
     const links = await externalBacklinks(item.type, item.id).catch(() => null)
     if (target()?.id === item.id) backlinks.value = links
   })
+  return backlinks
+}
+
+/** The warning for deleting `target` (see `breakWarning`), loaded whenever the target changes. */
+export function useBreakWarning(
+  target: () => { type: ItemType; id: string } | null | undefined,
+  backlinks: Ref<Backlink[] | null> = useExternalBacklinks(target),
+): ComputedRef<string> {
   return computed(() => {
     const item = target()
     return item ? breakWarning(backlinks.value, ITEM_LABELS[item.type]) : ''
   })
+}
+
+/**
+ * The pages that link to files, loaded once per file id on first ask, for notices that compare
+ * versions: `pagesOf` gives their paths, `pageIdsOf` their ids. Both are undefined while loading
+ * and null when the server cannot tell.
+ */
+export function useLinkingPages(): {
+  pagesOf(id: string): string[] | null | undefined
+  pageIdsOf(id: string): string[] | null | undefined
+} {
+  const pages = ref(new Map<string, { id: string; path: string }[] | null>())
+  const asked = new Set<string>()
+  function load(id: string): { id: string; path: string }[] | null | undefined {
+    if (!asked.has(id)) {
+      asked.add(id)
+      externalBacklinks('resource', id)
+        .catch((error: unknown) => {
+          console.warn('mkdocseditor: could not load the pages linking to a file', error)
+          return null
+        })
+        .then((links) => {
+          const found = new Map((links ?? []).map((l) => [l.source.id, l.source.path]))
+          const list = links && [...found].map(([page, path]) => ({ id: page, path }))
+          pages.value = new Map(pages.value).set(id, list)
+        })
+        .catch((error: unknown) => console.warn('mkdocseditor: linking pages', error))
+    }
+    return pages.value.has(id) ? pages.value.get(id) : undefined
+  }
+  return {
+    pagesOf: (id) => {
+      const list = load(id)
+      return list && list.map((p) => p.path)
+    },
+    pageIdsOf: (id) => {
+      const list = load(id)
+      return list && list.map((p) => p.id)
+    },
+  }
+}
+
+/** "Linked from Kitchen/index.md, Garden.md", "No page links to it", or '' while unknown. */
+export function linkedFromLabel(paths: readonly string[] | null | undefined): string {
+  if (!paths) return ''
+  if (paths.length === 0) return 'No page links to it'
+  return `Linked from ${paths.join(', ')}`
 }
