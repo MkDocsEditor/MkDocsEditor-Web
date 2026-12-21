@@ -54,7 +54,10 @@ export function createDocumentSession(
       completeRenew,
       saved: () => pageQueue().copySaved(),
       applied: async (id) => {
-        await pageQueue().patch(id, { applied: true })
+        await pageQueue().patch(id, { applied: true, unsent: true })
+      },
+      synced: async (id) => {
+        await pageQueue().patch(id, (r) => (r.unsent ? { unsent: undefined } : null))
       },
       headsUsable,
     },

@@ -322,6 +322,116 @@ describe('pages created in this browser', () => {
     expect(await pageQueue().all()).toEqual([])
   })
 
+  /** A file linked from the page `id`. */
+  const linkedFile = (id: string, owner: StagedUpload['owner']): StagedUpload => ({
+    reservationId: 'file-1',
+    type: 'resource',
+    path: 'bild.png',
+    sha256: 'a'.repeat(64),
+    size: 1,
+    mimeType: 'image/png',
+    mode: 'create',
+    documents: [{ id, actorId: 'a1' }],
+    owner,
+    state: 'staged',
+    createdAt: 0,
+    updatedAt: 0,
+  })
+
+  it('renames the links of files also when the browser stops before the record is renamed', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    await uploadQueue().put(linkedFile(page.reservationId, page.owner))
+    const queue = pageQueue()
+    const replace = queue.replace.bind(queue)
+    queue.replace = () => Promise.reject(new Error('stopped'))
+    await expect(renew(page.reservationId, store)).rejects.toThrow('stopped')
+    queue.replace = replace
+    // the next start
+    await cleanUpPages(store)
+    const [record] = await queue.all()
+    expect(record!.reservationId).not.toBe(page.reservationId)
+    expect((await uploadQueue().get('file-1'))!.documents[0]!.id).toBe(record!.reservationId)
+  })
+
+  it('moves the kept copies also when the page itself has moved already', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const oldId = page.reservationId
+    const copy = (await store.get(oldId))!
+    await store.put({ ...copy, documentId: refusedCopyId(oldId, 'ab12') })
+    // an earlier start got as far as this
+    await pageQueue().patch(oldId, { renewTo: 'new-id' })
+    await store.put({ ...copy, documentId: 'new-id' })
+    await store.delete(oldId)
+    await cleanUpPages(store)
+    expect(await store.keptKeys()).toEqual([refusedCopyId('new-id', 'ab12')])
+  })
+
+  it('discards a page that gets a new id while the server is asked for it', async () => {
+    const calls = serve(() => ({
+      state: 'rejected',
+      reason: 'id-exists',
+      path: undefined,
+      id: undefined,
+    }))
+    const page = await createLocalPage('Seite.md', store)
+    await pageQueue().patch(page.reservationId, { sent: true })
+    const outcome = await discardPage(
+      page.reservationId,
+      () => registerPages('Firefox', store),
+      store,
+    )
+    expect(outcome.kind).toBe('discarded')
+    expect(await pageQueue().all()).toEqual([])
+    expect(await store.keys()).toEqual([])
+    await registerPages('Firefox', store)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('asks the server when a registration starts while the page is being discarded', async () => {
+    serve()
+    const page = await createLocalPage('Seite.md', store)
+    const queue = pageQueue()
+    const patch = queue.patch.bind(queue)
+    // another tab sends it between the look at the record and the discard
+    queue.patch = async (id, change) => {
+      queue.patch = patch
+      await patch(id, { sent: true })
+      return patch(id, change)
+    }
+    const outcome = await discardPage(
+      page.reservationId,
+      () => registerPages('Firefox', store),
+      store,
+    )
+    expect(outcome.kind).toBe('exists')
+    expect(await store.get(page.reservationId)).toBeDefined()
+  })
+
+  it('keeps a page waiting whose copy cannot be read now', async () => {
+    const calls = serve()
+    const page = await createLocalPage('Seite.md', store)
+    const failing: OfflineStore = {
+      ...store,
+      get: (id, strict) =>
+        strict ? Promise.reject(new Error('read failed')) : store.get(id, strict),
+    }
+    await registerPages('Firefox', failing)
+    expect(calls).toHaveLength(0)
+    expect((await pageQueue().get(page.reservationId))!.state).toBe('staged')
+    await registerPages('Firefox', store)
+    expect((await pageQueue().get(page.reservationId))!.state).toBe('done')
+  })
+
+  it('says when the browser did not store a page, and refuses it where it could get lost', async () => {
+    // a store in memory never outlives the tab
+    expect((await createLocalPage('Seite.md', store)).memoryTab).toBeDefined()
+    await expect(createLocalPage('Zwei.md', store, false)).rejects.toThrow('No room')
+    expect(await store.keys()).toHaveLength(1)
+    expect(await pageQueue().all()).toHaveLength(1)
+    const durable: OfflineStore = { ...store, put: async (c) => (await store.put(c), true) }
+    expect((await createLocalPage('Drei.md', durable, false)).memoryTab).toBeUndefined()
+  })
+
   it('moves the kept copies of a page along to its new id', async () => {
     const page = await createLocalPage('Seite.md', store)
     const copy = (await store.get(page.reservationId))!

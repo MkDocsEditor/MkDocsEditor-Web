@@ -194,7 +194,7 @@ describe('tree store', () => {
       { type: 'section', id: 'f-neu', path: 'Rezepte/Neu', local: local('f-neu') },
       { type: 'document', id: 'p-a', path: 'Rezepte/Neu/Seite.md', local: local('p-a') },
       { type: 'document', id: 'p-b', path: 'Rezepte/Kuchen/Torte.md', local: local('p-b') },
-      // the tree has a page of that name: it wins
+      // the tree has a page of that name: both show
       { type: 'document', id: 'p-c', path: 'Rezepte/Kuchen/Apfelkuchen.md', local: local('p-c') },
       // a folder of the tree's name takes what is below it
       { type: 'section', id: 'f-kuchen', path: 'Rezepte/Kuchen', local: local('f-kuchen') },
@@ -215,7 +215,8 @@ describe('tree store', () => {
     expect(store.parentOf('staged:x')?.id).toBe('f-neu')
     expect(store.document('p-a')).toMatchObject({ name: 'Seite', local: { reservationId: 'p-a' } })
     expect(store.parentOf('p-b')?.id).toBe('s-kuchen')
-    expect(store.get('p-c')).toBeUndefined()
+    expect(store.parentOf('p-c')?.id).toBe('s-kuchen')
+    expect(store.byPath('Rezepte/Kuchen/Apfelkuchen.md')?.id).toBe('d-apfel')
     expect(store.get('f-kuchen')).toBeUndefined()
     expect(store.path('p-a')).toBe('Rezepte/Neu/Seite.md')
     store.setLocal([])

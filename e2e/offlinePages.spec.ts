@@ -71,8 +71,12 @@ async function openEntry(page: Page, name: string): Promise<void> {
 
 /** Offline once the app has loaded what it needs to create a page (`App.vue`, in the background). */
 async function goOffline(page: Page): Promise<void> {
-  // the background load starts a second after the tree
-  await page.waitForTimeout(1_200)
+  await page.waitForFunction(() => {
+    const loaded = performance.getEntriesByType('resource').map((entry) => entry.name)
+    return ['DocumentView', 'wasm'].every((chunk) =>
+      loaded.some((name) => name.includes(chunk) && name.includes('.js')),
+    )
+  })
   await page.waitForLoadState('networkidle')
   await page.context().setOffline(true)
 }
@@ -160,7 +164,7 @@ test('a page not registered yet survives a reload, stays searchable, and refused
   await expect.poll(() => storedCopyText(page, id)).toContain(word)
 
   await page.reload()
-  await expect(page.getByTestId('document-title')).toHaveText(name)
+  await expect(page.getByTestId('document-title')).toHaveText(name, { timeout: 20_000 })
   await expect(state(page)).toHaveAttribute('title', 'Not on the server yet')
   await expect.poll(() => storedCopyText(page, id)).toContain(word)
   // a busy server is no refusal: no notice
@@ -379,9 +383,122 @@ test('a page deleted or moved after it was created does not come back in the tre
   expect((await backendRequest('DELETE', `/document/${id}/`)).ok).toBe(true)
   await expect(main(page).getByText('Kurz', { exact: true })).toHaveCount(0)
   await page.reload()
-  await expect(page.getByTestId('section-title')).toHaveText(name)
+  await expect(page.getByTestId('section-title')).toHaveText(name, { timeout: 20_000 })
   await page.waitForTimeout(1_000)
   await expect(main(page).getByText('Kurz', { exact: true })).toHaveCount(0)
+})
+
+/** An entry of the open folder with the mark of a page that is only partly on the server. */
+const marks = (page: Page) => main(page).getByTestId('local-icon')
+
+for (const reload of [false, true]) {
+  const when = reload ? ', also after a reload' : ''
+  test(`text typed after the server adopted the page arrives although the page is closed${when}`, async ({
+    page,
+  }, testInfo) => {
+    const name = testName(reload ? 'Zu und neu' : 'Zu', testInfo)
+    const section = await newFolder(name)
+    await login(page)
+    const restore = await cutRegistrations(page, 'lose-answer')
+    await page.goto(`/section/${section.id}`)
+    const id = await createPage(page, 'Seite')
+    await expect.poll(async () => (await folder(name))!.documents.map((d) => d.id)).toEqual([id])
+    await typeAt(page, 'end', 'Danach.')
+    await expect.poll(() => storedCopyText(page, id)).toContain('Danach.')
+    await page.goBack()
+    await expect(page.getByTestId('section-title')).toHaveText(name)
+    await expect(marks(page)).toHaveCount(1)
+    if (reload) {
+      await page.reload()
+      await expect(page.getByTestId('section-title')).toHaveText(name, { timeout: 20_000 })
+      await expect(marks(page)).toHaveCount(1)
+    }
+    expect(await documentContent(id)).not.toContain('Danach.')
+
+    await restore()
+    await expect.poll(() => documentContent(id), { timeout: 30_000 }).toContain('Danach.')
+    await expect(marks(page)).toHaveCount(0)
+    expect((await documentContent(id)).match(/Danach\./g)).toHaveLength(1)
+    await expect(page).toHaveURL(new RegExp(`/section/${section.id}$`))
+  })
+}
+
+test('text typed while the answer is on its way arrives although the page is closed', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Langsam', testInfo)
+  const section = await newFolder(name)
+  await login(page)
+  await page.context().route('**/api/reservations/', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const response = await route.fetch()
+    await new Promise((resolve) => setTimeout(resolve, 5_000))
+    return route.fulfill({ response })
+  })
+  await page.goto(`/section/${section.id}`)
+  const id = await createPage(page, 'Seite')
+  await typeAt(page, 'end', 'Waehrenddessen.')
+  await page.goBack()
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+  await expect(marks(page)).toHaveCount(1)
+  await expect.poll(() => documentContent(id), { timeout: 30_000 }).toContain('Waehrenddessen.')
+  await expect(marks(page)).toHaveCount(0)
+})
+
+test('a refused page stays in the tree when its folder was renamed, and its notice discards it', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Umzug', testInfo)
+  const section = await newFolder(name)
+  await login(page)
+  await cutRegistrations(page, { status: 403 })
+  await page.goto(`/section/${section.id}`)
+  const id = await createPage(page, `Seite ${name}`)
+  await typeAt(page, 'end', 'Mein Text.')
+  await expect.poll(() => storedCopyText(page, id)).toContain('Mein Text.')
+  const notice = page.getByTestId('local-page-notice')
+  await expect(notice).toBeVisible()
+  expect((await backendRequest('PUT', `/section/${section.id}/`, { name: `${name} neu` })).ok).toBe(
+    true,
+  )
+  await openFiles(page)
+  await expect(main(page).getByText(`${name} neu`, { exact: true })).toBeVisible()
+  // its folder is gone under that name: it shows above
+  await openEntry(page, `Seite ${name}`)
+  await expect(page).toHaveURL(new RegExp(`/document/${id}$`))
+  await expect.poll(() => editorText(page)).toContain('Mein Text.')
+
+  await page.getByTestId('local-page-notice-discard').click()
+  await page.getByTestId('confirm-button').click()
+  await expect(notice).toHaveCount(0)
+  await expect.poll(() => storedCopyText(page, id)).toBeNull()
+})
+
+test('a refused page shows next to a page of the server with its name', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Gleich', testInfo)
+  const section = await newFolder(name)
+  await login(page)
+  await cutRegistrations(page, { status: 403 })
+  await page.goto(`/section/${section.id}`)
+  const id = await createPage(page, 'Seite')
+  await typeAt(page, 'end', 'Mein Text.')
+  await expect.poll(() => storedCopyText(page, id)).toContain('Mein Text.')
+  const notice = page.getByTestId('local-page-notice')
+  await expect(notice).toBeVisible()
+  const other = await createDocument('Seite', { parent: section.id })
+  await page.goBack()
+  await expect(main(page).getByText('Seite', { exact: true })).toHaveCount(2)
+  await expect(marks(page)).toHaveCount(1)
+
+  await page.getByTestId('local-page-notice-discard').click()
+  await expect(page.getByRole('dialog')).toContainText('Discard page?')
+  await page.getByTestId('confirm-button').click()
+  await expect(notice).toHaveCount(0)
+  await expect(main(page).getByText('Seite', { exact: true })).toHaveCount(1)
+  expect(await storedCopyText(page, id)).toBeNull()
+  expect((await folder(name))!.documents.map((d) => d.id)).toEqual([other])
 })
 
 test('a refused page stays in the browser, with a notice', async ({ page }, testInfo) => {

@@ -46,9 +46,12 @@ test('an open page follows a rename made while it was offline', async ({
   })
   await typeAt(page, 'end', ' Offline.')
   const renamed = await rename('document', doc.id, 'Neu')
+  // the id stays the same through the rename
+  expect(renamed.id).toBe(doc.id)
   await context.setOffline(false)
 
-  await expect(page).toHaveURL(new RegExp(`/document/${renamed.id}$`), { timeout: 30_000 })
+  await expect(page.getByTestId('document-title')).toHaveText('Neu', { timeout: 30_000 })
+  await expect(page).toHaveURL(new RegExp(`/document/${doc.id}$`))
   await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved', {
     timeout: 20_000,
   })
@@ -77,12 +80,14 @@ test('offline edits of a closed page reach it after it moved', async ({
   await page.close()
 
   const renamed = await rename('document', doc.id, 'Neu')
+  expect(renamed.id).toBe(doc.id)
   await context.setOffline(false)
   const again = await context.newPage()
-  // an old link or bookmark: the stored copy loads and follows the redirect
+  // a link or bookmark from before the move: the id is the same
   await again.goto(`/document/${doc.id}`)
   await again.getByRole('button', { name: 'Edit', exact: true }).click()
-  await expect(again).toHaveURL(new RegExp(`/document/${renamed.id}$`), { timeout: 30_000 })
+  await expect(again.getByTestId('document-title')).toHaveText('Neu', { timeout: 30_000 })
+  await expect(again).toHaveURL(new RegExp(`/document/${doc.id}$`))
   await expect.poll(() => documentContent(renamed.id), { timeout: 20_000 }).toBe('Start. Offline.')
 })
 
@@ -94,10 +99,13 @@ test('folders follow moves: open views and old links', async ({ page }, testInfo
 
   // someone else renames the open folder
   const renamed = await rename('section', folder.id, `${folder.name} neu`)
-  await expect(page).toHaveURL(new RegExp(`/section/${renamed.id}$`))
+  expect(renamed.id).toBe(folder.id)
+  await expect(page.getByTestId('section-title')).toHaveText(`${folder.name} neu`)
+  await expect(page).toHaveURL(new RegExp(`/section/${folder.id}$`))
 
-  // a bookmark with the old id
+  // a bookmark from before
   await page.goto(`/section/${folder.id}`)
-  await expect(page).toHaveURL(new RegExp(`/section/${renamed.id}$`))
+  await expect(page.getByTestId('section-title')).toHaveText(`${folder.name} neu`)
+  await expect(page).toHaveURL(new RegExp(`/section/${folder.id}$`))
   await expect(page.locator('main')).not.toContainText('Not found')
 })

@@ -38,6 +38,7 @@ test('the open folder and the open page have their own actions', async ({ page }
   await dialog.getByTestId('move-apply').click()
   await expect(dialog).toBeHidden()
   await expect(page.getByTestId('section-title')).toHaveText(`${base} neu`)
+  await expect(page).toHaveURL(new RegExp(`/section/${folder.id}$`))
   const folderUrl = page.url()
 
   // the page deletes itself from its menu and leaves for its folder

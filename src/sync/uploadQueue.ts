@@ -169,7 +169,7 @@ let tabLockHeld = false
  * Browsers without `navigator.locks` get a timestamp in `localStorage` instead, renewed while the
  * tab is open.
  */
-function holdTabLock(): void {
+export function holdTabLock(): void {
   if (tabLockHeld || typeof navigator === 'undefined') return
   tabLockHeld = true
   if (!navigator.locks) {

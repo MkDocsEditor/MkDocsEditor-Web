@@ -32,7 +32,11 @@ export interface StoredCopy {
 }
 
 export interface OfflineStore {
-  get(documentId: string): Promise<StoredCopy | undefined>
+  /**
+   * Reads a copy. Undefined without one, and also when reading failed; `strict` rejects then, for
+   * callers that must not take an error for a missing copy.
+   */
+  get(documentId: string, strict?: boolean): Promise<StoredCopy | undefined>
   /**
    * Writes a copy. Resolves to true when the record outlives this tab, false when it is only held
    * in memory (no IndexedDB, or it failed).
@@ -146,8 +150,8 @@ export async function keptCopies(
 export function accountStore(inner: OfflineStore, accountId: string): OfflineStore {
   const prefix = `${ACCOUNT_PREFIX}${encodeURIComponent(accountId)}:`
   return {
-    get: async (id) => {
-      const copy = await inner.get(prefix + id)
+    get: async (id, strict) => {
+      const copy = await inner.get(prefix + id, strict)
       return copy && { ...copy, documentId: id }
     },
     put: (copy) => inner.put({ ...copy, documentId: prefix + copy.documentId }),
@@ -202,13 +206,14 @@ export function indexedDbStore(): OfflineStore {
   }
 
   return {
-    async get(id) {
+    async get(id, strict) {
       // a write that failed went to memory, also while reading works
       const inMemory = await fallback.get(id)
       if (inMemory) return inMemory
       try {
         return (await withStore('readonly', (s) => s.get(id))) as StoredCopy | undefined
       } catch (error) {
+        if (strict) throw error
         console.warn('mkdocseditor: could not read a local copy, using memory', error)
         return fallback.get(id)
       }

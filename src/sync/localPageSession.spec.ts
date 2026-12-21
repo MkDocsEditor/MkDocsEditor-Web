@@ -1,18 +1,29 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ApiClient, setApiClient } from '@/api'
+import { createFetchMock, json } from '@/test/fetchMock'
 import { FakeSocket, FakeSyncServer } from '@/test/fakeSyncServer'
 
 import { loadAutomerge } from './automerge'
 import type { Automerge, DocContent } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import type { LocalPageHooks } from './automergeSession'
-import { completeRenew, createLocalPage, headsUsable, renew } from './localPages'
+import {
+  cleanUpPages,
+  completeRenew,
+  createLocalPage,
+  headsUsable,
+  renew,
+  retryPage,
+  unsentPages,
+} from './localPages'
 import { memoryStore } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
 import { isPlaceholderEpoch, memoryPageQueue, pageQueue, setPageQueue } from './pageQueue'
 import { memoryUploadQueue, setUploadQueue } from './uploadQueue'
 import type { DocumentSession } from './session'
+import { sendUnsent } from './unsentPages'
 
 let A: typeof Automerge
 beforeAll(async () => {
@@ -40,7 +51,10 @@ const hooks: LocalPageHooks = {
   completeRenew,
   saved: () => pageQueue().copySaved(),
   applied: async (id) => {
-    await pageQueue().patch(id, { applied: true })
+    await pageQueue().patch(id, { applied: true, unsent: true })
+  },
+  synced: async (id) => {
+    await pageQueue().patch(id, { unsent: undefined })
   },
   headsUsable,
 }
@@ -212,6 +226,138 @@ describe('a page of this browser the server does not have yet', () => {
     expect(server.text).toBe(text)
     expect(second.session.status.value.readOnly).toBe(false)
     release()
+  })
+
+  it('leaves the unsent text of the first tab to it when the server has a newer epoch', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const id = page.reservationId
+    const server = new FakeSyncServer(A, '', id)
+    const release = (await store.claim(id))!
+    const second = open(server, store, id)
+    await second.session.ready
+    const heads = await adopt(server, store, id)
+    // the first tab typed since, and this one follows: it has the adopted heads and more
+    const copy = (await store.get(id))!
+    const typed = A.change(A.load<DocContent>(copy.bytes), (d) =>
+      A.splice(d, ['content'], 0, 0, 'Vom ersten Tab\n'),
+    )
+    await store.put({ ...copy, bytes: A.save(typed) })
+    pageQueue().copySaved()
+    await vi.waitFor(() => expect(second.session.getText()).toBe(typed.content))
+    // meanwhile the server started over
+    server.doc = A.from({ content: server.text })
+    server.epoch = 'epoch-2'
+    const text = server.text
+    await pageQueue().patch(id, { state: 'done', epoch: 'epoch-new', heads })
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('online'))
+    await vi.waitFor(() => expect(second.session.getText()).toBe(text))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(server.text).toBe(text)
+    release()
+  })
+
+  it('does not take the route along when the page was closed during the move to a new id', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const oldId = page.reservationId
+    const renamed: string[] = []
+    const { session } = open(new FakeSyncServer(A, '', oldId), store, oldId, (id) =>
+      renamed.push(id),
+    )
+    await session.ready
+    await vi.waitFor(() => expect(session.status.value.connection).toBe('local'))
+    // closed while the record takes the new id
+    const queue = pageQueue()
+    const replace = queue.replace.bind(queue)
+    queue.replace = (id, next) => {
+      session.close()
+      return replace(id, next)
+    }
+    const newId = (await renew(oldId, store))!
+    await vi.waitFor(async () => expect(await queue.get(newId)).toBeDefined())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(renamed).toEqual([])
+    expect(await store.get(newId)).toBeDefined()
+  })
+
+  describe('text typed while the server adopted the page', () => {
+    const type = async (id: string, text: string) => {
+      const copy = (await store.get(id))!
+      const doc = A.change(A.load<DocContent>(copy.bytes, { actor: copy.actorId }), (d) =>
+        A.splice(d, ['content'], 0, 0, text),
+      )
+      await store.put({ ...copy, bytes: A.save(doc) })
+    }
+
+    /** A page the server adopted before `Spaeter` was typed, closed since. */
+    async function closedPage() {
+      const page = await createLocalPage('Seite.md', store)
+      const id = page.reservationId
+      const server = new FakeSyncServer(A, '', id)
+      const heads = await adopt(server, store, id)
+      await type(id, 'Spaeter\n')
+      await pageQueue().patch(id, { state: 'done', epoch: 'epoch-new', heads })
+      return { id, server }
+    }
+
+    it('is sent in the background, and the page stays marked until the server has it', async () => {
+      const { id, server } = await closedPage()
+      await cleanUpPages(store)
+      expect((await unsentPages()).map((r) => r.reservationId)).toEqual([id])
+      expect(server.text).not.toContain('Spaeter')
+      expect(await sendUnsent(store, (page) => open(server, store, page).session)).toBe('none')
+      expect(server.text.match(/Spaeter/g)).toHaveLength(1)
+      expect(await unsentPages()).toEqual([])
+    })
+
+    it('is left to an open page, and sent once that closed', async () => {
+      const { id, server } = await closedPage()
+      const release = (await store.claim(id))!
+      const send = () => sendUnsent(store, (page) => open(server, store, page).session)
+      expect(await send()).toBe('busy')
+      expect(await unsentPages()).toHaveLength(1)
+      release()
+      expect(await send()).toBe('none')
+      expect(server.text).toContain('Spaeter')
+    })
+
+    it('stays marked when an open page closes before it could send it', async () => {
+      const page = await createLocalPage('Seite.md', store)
+      const id = page.reservationId
+      const server = new FakeSyncServer(A, '', id)
+      const { session } = open(server, store, id)
+      await session.ready
+      const heads = await adopt(server, store, id)
+      session.applyLocalChanges([{ from: 0, to: 0, insert: 'Spaeter\n' }])
+      server.offline = true
+      await pageQueue().patch(id, { state: 'done', epoch: 'epoch-new', heads })
+      await vi.waitFor(async () => expect((await pageQueue().get(id))!.applied).toBe(true))
+      session.close()
+      expect(await unsentPages()).toHaveLength(1)
+      server.offline = false
+      await vi.waitFor(async () =>
+        expect(await sendUnsent(store, (page) => open(server, store, page).session)).toBe('none'),
+      )
+      expect(server.text.match(/Spaeter/g)).toHaveLength(1)
+    })
+
+    it('becomes a refused page when the page was deleted on the server', async () => {
+      const { id, server } = await closedPage()
+      const mock = createFetchMock({
+        [`GET /document/${id}/`]: () => json({ message: 'gone' }, 404),
+      })
+      setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+      server.deleted = true
+      expect(await sendUnsent(store, (page) => open(server, store, page).session)).toBe('none')
+      expect(await pageQueue().get(id)).toMatchObject({ state: 'rejected', reason: 'page-deleted' })
+      // created again, with the text
+      await retryPage(id, store)
+      const [again] = await pageQueue().all()
+      expect(again).toMatchObject({ state: 'staged', formerIds: [id] })
+      expect(again!.applied).toBeUndefined()
+      const copy = (await store.get(again!.reservationId))!
+      expect(isPlaceholderEpoch(copy.epoch)).toBe(true)
+      expect(A.load<DocContent>(copy.bytes).content).toContain('Spaeter')
+    })
   })
 
   it('ends without writing its copy again when the page is discarded', async () => {

@@ -3,8 +3,9 @@ import { mdiClose } from '@mdi/js'
 import { ref } from 'vue'
 
 import { localLabel } from '@/services/localItems'
+import { localTreeItem } from '@/services/treeIndex'
 import { useItemActionsStore } from '@/stores/itemActions'
-import { useLocalPagesStore } from '@/stores/localPages'
+import { treeItemOf, useLocalPagesStore } from '@/stores/localPages'
 import { useTreeStore } from '@/stores/tree'
 import type { StagedPage } from '@/sync/pageQueue'
 
@@ -58,10 +59,14 @@ function compare(record: StagedPage): void {
   compareOpen.value = true
 }
 
-/** "Discard…" through the delete confirmation, which discards a page of this browser. */
+/**
+ * "Discard…" through the delete confirmation, which discards a page of this browser. By the record:
+ * the tree may not show the item, or have one of the server under its id.
+ */
 function discard(record: StagedPage): void {
   const item = tree.get(record.reservationId)
-  if (item) actions.remove(item)
+  const shown = item && item.type !== 'resource' && item.local
+  actions.remove(shown ? item : localTreeItem(treeItemOf(record)))
 }
 </script>
 

@@ -88,6 +88,8 @@ export interface LocalPageHooks {
   saved(): void
   /** The session wrote the server's answer into its stored copy. */
   applied(id: string): Promise<void>
+  /** The server has all of the page since then. */
+  synced(id: string): Promise<void>
   /** Whether a document has the heads the server adopted (`headsUsable`). */
   headsUsable(A: AutomergeApi, doc: AmDoc, heads: readonly string[]): boolean
 }
@@ -170,6 +172,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let headsUnusable = false
   /** A page of this browser open in a second tab, read-only until this tab has its copy. */
   let localReadOnly = false
+  /** The copy here was another tab's, only read: the files that tab linked keep its actor. */
+  let otherTabsCopy = false
+  /** The server adopted the page in this session, and does not have all of its text yet. */
+  let adopting = false
   /** While a page of this browser waits for the server: looks at its record again. */
   let checkLocal: (() => void) | null = null
   let syncState: Automerge.SyncState | null = null
@@ -296,6 +302,12 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   function updateUnsynced(): void {
     const unsynced = doc ? !sameHeads(A.getHeads(doc), serverHeads) : false
     if (unsynced !== status.value.unsynced) setStatus({ unsynced })
+    if (adopting && !unsynced && status.value.connection === 'online') {
+      adopting = false
+      options.localPages?.synced(documentId).catch((error: unknown) => {
+        console.warn('mkdocseditor: could not note that a new page is synced', error)
+      })
+    }
   }
 
   function emit(
@@ -646,12 +658,13 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       serverHeads = A.getHeads(loaded)
       doc = next
       epoch = serverEpoch
-      if (previousActor !== null && previousActor !== actorId)
+      if (previousActor !== null && previousActor !== actorId && !otherTabsCopy)
         options.onActorChanged?.(documentId, actorId, serverEpoch)
       authors.reset()
       // a new lineage: announced changes and their hashes mean nothing here
       agentChanges.clear()
       discardLocalEdits = false
+      otherTabsCopy = false
       headsUnusable = false
       emit(diffText(before, text()))
       if (kept) tellKept(UNMERGED, kept)
@@ -835,16 +848,19 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     epoch = placeholderEpoch(newId)
     await copy.moveTo(newId, claim)
     await hooks.completeRenew(oldId)
-    options.onRenamed?.(newId)
+    // the user went to another page meanwhile: its route stays
+    if (!closed) options.onRenamed?.(newId)
   }
 
   /** The server adopted the page: its epoch and heads come into this copy, which then connects. */
   async function adoptAnswer(record: StagedPage, hooks: LocalPageHooks): Promise<void> {
     const heads = record.heads ?? []
-    if (localReadOnly && !copy.claimed && !(doc && heads.length > 0 && A.hasHeads(doc, heads))) {
-      // Only a reader of the other tab's copy, and behind it: nothing here is unsynced, so this
-      // tab starts on the server's document. It stays read-only until that is here.
+    if (localReadOnly && !copy.claimed) {
+      // Only a reader of the other tab's copy: what it has beyond the server's text is that tab's
+      // to send (both would rebase it onto a newer epoch), so this one starts on the server's
+      // document. It stays read-only until that is here.
       localReadOnly = false
+      otherTabsCopy = true
       epoch = null
       serverHeads = []
       discardLocalEdits = true
@@ -865,6 +881,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     if (copy.claimed) {
       await copy.persist()
       await hooks.applied(documentId)
+      adopting = true
     }
   }
 

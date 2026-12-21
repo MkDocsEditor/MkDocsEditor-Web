@@ -16,6 +16,7 @@ import {
   createLocalFolder,
   createLocalPage,
   discardPage,
+  isUnsent,
   localPageText,
   onPages,
   ownPages,
@@ -25,12 +26,30 @@ import {
 import type { DiscardOutcome } from '@/sync/localPages'
 import { landedElsewhere, pageQueue } from '@/sync/pageQueue'
 import type { StagedPage } from '@/sync/pageQueue'
+import { sendUnsent } from '@/sync/unsentPages'
 import { registerStaged, reopenGate } from '@/sync/uploads'
 
 /** After a registration that could not reach the server, the next one starts this much later. */
 const RETRY_MS = 60_000
 /** Pages and folders that got a new reservation id go again at once, this often in a run. */
 const MAX_RENEWALS = 5
+/** How soon to look again whether an open page sent its text, or was closed before it did. */
+const UNSENT_BUSY_MS = 2_000
+
+/** The item of a record, as the tree shows it. */
+export function treeItemOf(record: StagedPage): LocalTreeItem {
+  return {
+    type: record.type,
+    id: record.finalId ?? record.reservationId,
+    path: (record.state === 'done' ? record.finalPath : undefined) ?? record.path,
+    local: {
+      reservationId: record.reservationId,
+      state: record.state,
+      ...(record.reason ? { reason: record.reason } : {}),
+      ...(record.message ? { message: record.message } : {}),
+    },
+  }
+}
 
 /**
  * Pages and folders created in this browser (`docs/offline-resources.md` of the backend,
@@ -60,22 +79,63 @@ export const useLocalPagesStore = defineStore('localPages', () => {
         .filter((r) => !r.discarded)
         // the server's tree has them, or they moved or went since
         .filter((r) => r.state !== 'done' || (loadedFrom ?? 0) < (r.doneAt ?? 0))
-        .map((r): LocalTreeItem => ({
-          type: r.type,
-          id: r.finalId ?? r.reservationId,
-          path: (r.state === 'done' ? r.finalPath : undefined) ?? r.path,
-          local: {
-            reservationId: r.reservationId,
-            state: r.state,
-            ...(r.reason ? { reason: r.reason } : {}),
-            ...(r.message ? { message: r.message } : {}),
-          },
-        })),
+        .map(treeItemOf),
     ),
   )
 
+  /** Pages the server has without the text typed since they were registered. */
+  const unsent = computed(() => new Set(records.value.filter(isUnsent).map((r) => r.reservationId)))
+  /**
+   * Pages with text that is only here: also those the server has already, as the tree shows, while
+   * this browser waits for the answer to their registration.
+   */
+  const incomplete = computed(
+    () =>
+      new Set([
+        ...unsent.value,
+        ...records.value
+          .filter((r) => r.type === 'document' && r.state !== 'done' && !r.discarded)
+          .map((r) => r.reservationId),
+      ]),
+  )
+  let sending = false
+  let sendTimer: ReturnType<typeof setTimeout> | undefined
+  /** The pages of the last attempt: another one does not wait for its timer. */
+  let tried: ReadonlySet<string> = new Set()
+
+  /** Sends the text of closed pages in `unsent`; `now` also when a later attempt is planned. */
+  function sendLaterText(now = false): void {
+    if (!started || sending || unsent.value.size === 0) return
+    if (sendTimer !== undefined && !now && [...unsent.value].every((id) => tried.has(id))) return
+    // the connection coming back calls again
+    if (!navigator.onLine || useLiveStore().connectionLost) return
+    clearTimeout(sendTimer)
+    sendTimer = undefined
+    sending = true
+    tried = unsent.value
+    void sendUnsent()
+      .catch((error: unknown) => {
+        console.warn('mkdocseditor: could not send the text of new pages', error)
+        return 'failed' as const
+      })
+      .then((left) => {
+        sending = false
+        if (left !== 'none')
+          sendTimer = setTimeout(
+            () => {
+              sendTimer = undefined
+              sendLaterText()
+            },
+            left === 'busy' ? UNSENT_BUSY_MS : RETRY_MS,
+          )
+        return refresh()
+      })
+      .catch((error: unknown) => console.warn('mkdocseditor: could not read the new pages', error))
+  }
+
   async function refresh(): Promise<void> {
     records.value = (await ownPages()).sort((a, b) => a.createdAt - b.createdAt)
+    sendLaterText()
   }
 
   /** The record of a page or folder of this browser, by its id. */
@@ -159,13 +219,17 @@ export const useLocalPagesStore = defineStore('localPages', () => {
         if (!running) void run()
       },
     })
-    window.addEventListener('online', () => void run())
+    window.addEventListener('online', () => {
+      void run()
+      sendLaterText(true)
+    })
     // the live connection is back, or another account signed in
     watch(
       () => [useLiveStore().connectionLost, useAuthStore().user?.id] as const,
       ([lost]) => {
-        if (!lost) void run()
-        else void refresh()
+        if (lost) return void refresh()
+        void run()
+        sendLaterText(true)
       },
     )
     // shown at once; the cleanup may wait for copies
@@ -182,7 +246,16 @@ export const useLocalPagesStore = defineStore('localPages', () => {
    */
   async function createPage(parentPath: string, name: string): Promise<string> {
     const path = parentPath ? `${parentPath}/${name}.md` : `${name}.md`
-    const created = await createLocalPage(path)
+    const created = await createLocalPage(
+      path,
+      undefined,
+      // offline, a page only in memory could be lost before it is ever sent
+      !useUploadsStore().serverUnreachable(),
+    )
+    if (created.memoryTab)
+      useNotifyStore().push(
+        `The browser did not store the page “${name}”: it is only kept while this tab is open, until the server has it.`,
+      )
     usePagesStore().edited(created.reservationId, newPageText(path))
     reopenGate()
     await refresh()
@@ -245,6 +318,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     records,
     notices,
     keptBoth,
+    incomplete,
     record,
     currentId,
     saveAsFile,

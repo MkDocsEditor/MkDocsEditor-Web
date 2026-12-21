@@ -38,6 +38,18 @@ export interface StagedPage {
   /** Pages: the answer is in the stored copy (or the open session took it). */
   applied?: boolean
   /**
+   * Pages the server adopted: text typed since the registration may not be there yet. Set with
+   * `applied`, gone once a session saw the server have it all (`unsentPages.ts`).
+   */
+  unsent?: boolean
+  /** The ids this item had before it registered again under a new one, the oldest first. */
+  formerIds?: string[]
+  /**
+   * Pages whose text the browser did not store: it is only in the memory of this tab (`TAB_ID`),
+   * so other tabs do not take the page for lost while that one lives.
+   */
+  memoryTab?: string
+  /**
    * Pages that register again under a new reservation id (`page-deleted`, `id-exists`,
    * `changed`, `foreign-reservation`): the new id. Whoever holds the stored copy moves it there,
    * then the record takes the new id.
@@ -84,8 +96,14 @@ export interface PageQueue {
   /** Changes a record in one transaction; undefined when it is gone. */
   patch(reservationId: string, change: PageChange): Promise<StagedPage | undefined>
   remove(reservationId: string): Promise<StagedPage | undefined>
-  /** Puts `record` in place of the record `oldId`, in one transaction (a new reservation id). */
-  replace(oldId: string, record: StagedPage): Promise<void>
+  /**
+   * Puts what `next` makes of the record `oldId` in its place, in one transaction (a new
+   * reservation id). Undefined when the record is gone or `next` gives null.
+   */
+  replace(
+    oldId: string,
+    next: (record: StagedPage) => StagedPage | null,
+  ): Promise<StagedPage | undefined>
   /** Tells other tabs that the stored copy of a page changed: one that only reads it follows. */
   copySaved(): void
   /** Called when the queue or a copy changed, `remote` when another tab changed it. */
@@ -128,10 +146,14 @@ export function memoryPageQueue(): PageQueue {
       changed()
       return record
     },
-    replace: async (oldId, record) => {
+    replace: async (oldId, next) => {
+      const record = records.get(oldId)
+      const replaced = record && next(structuredClone(record))
+      if (!replaced) return undefined
       records.delete(oldId)
-      records.set(record.reservationId, structuredClone(record))
+      records.set(replaced.reservationId, structuredClone(replaced))
       changed()
+      return structuredClone(replaced)
     },
     copySaved: changed,
     onChange: (listener) => {
@@ -202,14 +224,23 @@ export function indexedDbPageQueue(): PageQueue {
       if (removed) told()
       return removed
     },
-    async replace(oldId, record) {
-      await transactAll<void>([STORE], 'readwrite', (transaction, finish) => {
-        const store = transaction.objectStore(STORE)
-        store.delete(oldId)
-        store.put(record)
-        finish()
-      })
-      told()
+    async replace(oldId, next) {
+      const replaced = await transactAll<StagedPage | undefined>(
+        [STORE],
+        'readwrite',
+        (transaction, finish) => {
+          const store = transaction.objectStore(STORE)
+          const read = store.get(oldId) as IDBRequest<StagedPage | undefined>
+          read.onsuccess = () => {
+            const record = read.result && next(read.result)
+            if (!record) return finish(undefined)
+            store.delete(oldId)
+            store.put(record).onsuccess = () => finish(record)
+          }
+        },
+      )
+      if (replaced) told()
+      return replaced
     },
     copySaved: () => channel?.postMessage('copy'),
     onChange(listener) {
