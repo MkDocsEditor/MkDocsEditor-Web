@@ -139,12 +139,23 @@ function openDetails(root: HTMLElement): void {
 
 /**
  * Links to other pages of the wiki: to the published page with `wikiUrl`, else plain text. The
- * address they had would point into the client (Android's made-up origin, the web app).
+ * address they had would point into the client (Android's made-up origin, the web app). `inside`
+ * gives the place in the printed document of a link to a page that is printed too.
  */
-function rewriteLinks(root: HTMLElement, wikiUrl: string | undefined, pagePath: string): void {
+function rewriteLinks(
+  root: HTMLElement,
+  wikiUrl: string | undefined,
+  pagePath: string,
+  inside?: (href: string) => string | null,
+): void {
   for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
     const href = anchor.dataset.wikiHref ?? anchor.getAttribute('href') ?? ''
     if (!href || href.startsWith('#')) continue
+    const place = isExternal(href) ? null : (inside?.(href) ?? null)
+    if (place) {
+      anchor.setAttribute('href', place)
+      continue
+    }
     if (isExternal(href)) {
       // the address is printed after the text, unless the text is the address
       const text = anchor.textContent?.trim() ?? ''
@@ -216,7 +227,10 @@ async function showImage(
 }
 
 /** Loads every image, models as stills; the names of those that failed, each with a box. */
-async function loadImages(root: HTMLElement, options: PrintOptions): Promise<string[]> {
+async function loadImages(
+  root: HTMLElement,
+  options: Pick<PrintOptions, 'resolveImage' | 'modelStill'>,
+): Promise<string[]> {
   const doc = root.ownerDocument
   const images = [...root.querySelectorAll<HTMLImageElement>('img')]
   const results = await Promise.all(
@@ -351,16 +365,19 @@ export function cssString(text: string): string {
   return `"${escaped}"`
 }
 
-/**
- * The page title in the footer of every page; CSS cannot know it. One for the whole document:
- * a print of several pages (folder PDFs) needs a title per page instead.
- */
+/** The rule of a page footer with `title`, in the look of the page number of `print.css`. */
+function footerRule(page: string, title: string): string {
+  return (
+    `@page ${page} { @bottom-left { content: ${cssString(title)}; ` +
+    `font-family: 'MkDocs Print Sans', sans-serif; font-size: 9pt; color: #5f6368; } }`
+  )
+}
+
+/** The page title in the footer of every page; CSS cannot know it. */
 function addFooterTitle(doc: Document, title: string): void {
   const style = doc.createElement('style')
   style.dataset.print = 'footer'
-  style.textContent =
-    `@media print { @page { @bottom-left { content: ${cssString(title)}; ` +
-    `font-family: 'MkDocs Print Sans', sans-serif; font-size: 9pt; color: #5f6368; } } }`
+  style.textContent = `@media print { ${footerRule('', title)} }`
   doc.head.append(style)
 }
 
@@ -386,4 +403,171 @@ export async function prepareForPrint(
   }
   const [missingImages] = await Promise.all([loadImages(root, options), loadFonts(doc)])
   return { missingImages }
+}
+
+/** One page of a folder print. */
+export interface PrintFolderPage {
+  /** The element with the class `markdown-preview` that holds the page, in the printed document. */
+  root: HTMLElement
+  /** The page's header block. Its `path` is where the relative links of the page start from. */
+  header: PrintHeader
+}
+
+export interface PrintFolderOptions {
+  /**
+   * As for a page, but relative links of images arrive as paths from the top of the wiki
+   * (`/Kitchen/garden.jpg`, encoded like a URL): the pages come from different folders. Hold the
+   * `src` of the images back until then (`data-resource-src`), else the document loads them
+   * from the wrong folder.
+   */
+  resolveImage(src: string): Promise<string | null>
+  /** A still of a 3D model, its link as for `resolveImage`. */
+  modelStill(src: string): Promise<string | null>
+  /**
+   * The contents page: the folder's name as `title`, its `path` (`""` for the whole wiki), and
+   * its published address as `url`.
+   */
+  folder: PrintHeader
+  /** The pages in the order they are printed, each in its own element. */
+  pages: PrintFolderPage[]
+  /** Address of the published wiki, for links to pages that are not printed. */
+  wikiUrl?: string
+}
+
+/** The place of page `n` (from 1) in a folder print: also its anchor and the name of its pages. */
+function pageId(n: number): string {
+  return `print-page-${n}`
+}
+
+/** An id of page `n` in a folder print; the pages' ids (headings, footnotes) would clash. */
+function pageScopedId(n: number, id: string): string {
+  return `p${n}-${id}`
+}
+
+/** A path of the wiki as a link: every part encoded, from the top of the wiki. */
+function wikiLink(path: string): string {
+  return (
+    '/' +
+    path
+      .split('/')
+      .map((part) => encodeURIComponent(part))
+      .join('/')
+  )
+}
+
+/** Gives every id of page `n` its prefix, also in the page's links to its own places. */
+function scopeIds(root: HTMLElement, n: number): void {
+  for (const element of root.querySelectorAll('[id]')) element.id = pageScopedId(n, element.id)
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')) {
+    const id = anchor.getAttribute('href')!.slice(1)
+    if (id) anchor.setAttribute('href', `#${pageScopedId(n, decodeFragment(id))}`)
+  }
+}
+
+function decodeFragment(fragment: string): string {
+  try {
+    return decodeURIComponent(fragment)
+  } catch {
+    return fragment
+  }
+}
+
+/** Relative image links of a page as paths from the top of the wiki; see `PrintFolderOptions`. */
+function rootImageLinks(root: HTMLElement, pagePath: string): void {
+  for (const img of root.querySelectorAll<HTMLImageElement>('img')) {
+    const attr = img.dataset.resourceSrc !== undefined ? 'data-resource-src' : 'src'
+    const src = img.getAttribute(attr) ?? ''
+    if (!src || isExternal(src) || src.startsWith('/')) continue
+    const path = resolveWikiPath(pagePath, src)
+    // a link out of the wiki has no picture; resolveImage says so
+    if (path !== null) img.setAttribute(attr, wikiLink(path))
+  }
+}
+
+/**
+ * The page a link leads to in a folder print, as MkDocs resolves it: `Page.md`, or a folder
+ * address (`Page/`) for `Page.md`, `Page/index.md` or `Page/README.md`.
+ */
+function printedPage(pages: Map<string, number>, pagePath: string, href: string): number | null {
+  const path = resolveWikiPath(pagePath, href)
+  if (path === null) return null
+  if (/\.md$/i.test(path)) return pages.get(path) ?? null
+  if (!linkPath(href).endsWith('/') && path !== '') return null
+  const prefix = path ? `${path}/` : ''
+  for (const candidate of [`${path}.md`, `${prefix}index.md`, `${prefix}README.md`]) {
+    const n = pages.get(candidate)
+    if (n !== undefined) return n
+  }
+  return null
+}
+
+/** The contents page: the folder's header, then the page titles with their path as links. */
+function contentsPage(doc: Document, options: PrintFolderOptions): HTMLElement {
+  const nav = doc.createElement('nav')
+  nav.className = 'markdown-preview print-contents'
+  const list = doc.createElement('ol')
+  list.className = 'print-contents__list'
+  options.pages.forEach((page, index) => {
+    const item = doc.createElement('li')
+    const link = doc.createElement('a')
+    link.href = `#${pageId(index + 1)}`
+    link.textContent = page.header.title
+    const path = doc.createElement('span')
+    path.className = 'print-contents__path'
+    path.textContent = page.header.path
+    item.append(link, path)
+    list.append(item)
+  })
+  nav.append(list)
+  addHeader(nav, options.folder)
+  return nav
+}
+
+/**
+ * Gets several rendered pages ready to be printed as one document (`docs/pdf.md` of the backend,
+ * section 7): a contents page first, then every page on a new sheet with its header block and its
+ * title in the footer. Links between the printed pages lead to their place in the document;
+ * links to other pages are rewritten as `prepareForPrint` does. Otherwise as `prepareForPrint`.
+ *
+ * The contents page goes before the first page's element. Call it once per document, with the
+ * pages' elements in the order they are printed.
+ */
+export async function prepareFolderForPrint(options: PrintFolderOptions): Promise<PrintResult> {
+  const first = options.pages[0]
+  if (!first) throw new RangeError('A folder print needs at least one page.')
+  const doc = first.root.ownerDocument
+  const paths = new Map(options.pages.map((page, index) => [page.header.path, index + 1]))
+  const footers = [footerRule('print-contents', options.folder.title)]
+  const placement = ['.print-contents { page: print-contents; }']
+  options.pages.forEach((page, index) => {
+    const n = index + 1
+    const { root, header } = page
+    scopeIds(root, n)
+    root.id = pageId(n)
+    root.classList.add('print-page')
+    openDetails(root)
+    rewriteLinks(root, options.wikiUrl, header.path, (href) => {
+      const target = printedPage(paths, header.path, href)
+      if (target === null) return null
+      const fragment = /#(.+)$/.exec(href)?.[1]
+      return `#${fragment ? pageScopedId(target, decodeFragment(fragment)) : pageId(target)}`
+    })
+    rootImageLinks(root, header.path)
+    addHeader(root, header)
+    footers.push(footerRule(pageId(n), header.title))
+    placement.push(`#${pageId(n)} { page: ${pageId(n)}; }`)
+  })
+  first.root.before(contentsPage(doc, options))
+  const style = doc.createElement('style')
+  style.dataset.print = 'footer'
+  // a page of its own name per printed page carries its title (Chromium 131 and later)
+  style.textContent = `@media print { ${footers.join(' ')} ${placement.join(' ')} }`
+  doc.head.append(style)
+
+  const hooks = { resolveImage: options.resolveImage, modelStill: options.modelStill }
+  const [missing] = await Promise.all([
+    Promise.all(options.pages.map((page) => loadImages(page.root, hooks))),
+    loadFonts(doc),
+  ])
+  return { missingImages: missing.flat() }
 }

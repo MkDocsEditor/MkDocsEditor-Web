@@ -10,6 +10,7 @@ import {
   mdiPencil,
   mdiPin,
   mdiPinOff,
+  mdiPrinterOutline,
   mdiUpload,
 } from '@mdi/js'
 
@@ -22,8 +23,8 @@ import { useMoveStore } from '@/stores/move'
 import { usePinsStore } from '@/stores/pins'
 
 /**
- * New page, folder and upload (folders only), pin (pages only), download (files only), rename,
- * move and delete of an item, as entries of a menu.
+ * New page, folder and upload (folders only), print (folders only), pin (pages only), download
+ * (files only), rename, move and delete of an item, as entries of a menu.
  */
 defineProps<{ item: TreeItem }>()
 
@@ -56,6 +57,15 @@ const auth = useAuthStore()
       title="Upload files…"
       data-testid="item-upload"
       @click="actions.chooseFiles(item)"
+    />
+    <v-divider />
+  </template>
+  <template v-if="item.type === 'section'">
+    <v-list-item
+      :prepend-icon="mdiPrinterOutline"
+      title="Print folder / save as PDF…"
+      data-testid="item-print-folder"
+      @click="actions.printFolder(item)"
     />
     <v-divider />
   </template>

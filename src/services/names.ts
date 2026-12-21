@@ -31,5 +31,12 @@ export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
+/** The first five names, and how many more: `"A", "B", "C", "D", "E" and 2 more`. */
+export function listNames(names: readonly string[], quote = (name: string) => `"${name}"`): string {
+  const shown = names.slice(0, 5).map(quote)
+  const more = names.length - shown.length
+  return more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ')
+}
+
 /** What the items are called in sentences. */
 export const ITEM_LABELS = { section: 'folder', document: 'page', resource: 'file' } as const

@@ -4,7 +4,14 @@ import { ApiClient, setApiClient } from '@/api'
 import type { ResourceModel } from '@/api'
 import { createFetchMock } from '@/test/fetchMock'
 
-import { PrintPictures, isPhoto, printDocumentHtml, printPage } from './printPage'
+import {
+  PrintPictures,
+  countImages,
+  isPhoto,
+  printDocumentHtml,
+  printFolder,
+  printPage,
+} from './printPage'
 import type { PrintPageOptions } from './printPage'
 import { clearResourceUrls, resourceObjectUrl } from './resourceUrls'
 
@@ -131,6 +138,13 @@ describe('printDocumentHtml', () => {
   })
 })
 
+describe('countImages', () => {
+  it('counts the pictures a page prints with, 3D models included', () => {
+    expect(countImages('![A](a.png) text ![B](https://x.example/b.jpg)\n\n![M](m.stl)')).toBe(3)
+    expect(countImages('no pictures')).toBe(0)
+  })
+})
+
 describe('printPage', () => {
   /** The print function of each print document, in the order they were made. */
   const prints = new Map<HTMLIFrameElement, ReturnType<typeof vi.fn>>()
@@ -195,6 +209,34 @@ describe('printPage', () => {
     expect(result).toEqual({ missingImages: ['Plan'], printed: false })
     expect(frames()).toHaveLength(0)
     expect([...prints.values()].map((print) => print.mock.calls.length)).toEqual([0])
+  })
+
+  it('prints a folder: a contents page, then the pages with their images by wiki path', async () => {
+    const resolve = vi.fn<(href: string) => ResourceModel | undefined>(() => undefined)
+    const confirmMissing = vi.fn(async () => true)
+    const result = await printFolder({
+      folder: { title: 'Kitchen', path: 'Kitchen' },
+      pages: [
+        {
+          text: '# Start\n\n[Oven](Tools/Oven.md)',
+          header: { title: 'Start', path: 'Kitchen/index.md' },
+        },
+        { text: '![Door](door.jpg)', header: { title: 'Oven', path: 'Kitchen/Tools/Oven.md' } },
+      ],
+      resolve,
+      confirmMissing,
+    })
+    expect(result).toEqual({ missingImages: ['Door'], printed: true })
+    expect(resolve).toHaveBeenCalledWith('/Kitchen/Tools/door.jpg')
+    const doc = frames()[0]!.contentDocument!
+    expect(doc.title).toBe('Kitchen')
+    expect([...doc.body.children].map((e) => e.id || e.className)).toEqual([
+      'markdown-preview print-contents',
+      'print-page-1',
+      'print-page-2',
+    ])
+    expect(doc.querySelector('#print-page-1 p a')?.getAttribute('href')).toBe('#print-page-2')
+    expect(prints.get(frames()[0]!)).toHaveBeenCalledTimes(1)
   })
 
   it('stops a print that is still being made when the next one starts', async () => {

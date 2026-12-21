@@ -1,14 +1,15 @@
 /**
- * "Print / save as PDF…" of a page (`docs/pdf.md` of the backend, section 6): the page is
- * rendered into a hidden iframe with the print stylesheet, made ready with `prepareForPrint`,
- * and printed from there; the browser's dialog saves it as PDF or prints it.
+ * "Print / save as PDF…" of a page or a folder (`docs/pdf.md` of the backend, sections 6 and 7):
+ * the pages are rendered into a hidden iframe with the print stylesheet, made ready with
+ * `prepareForPrint` (`prepareFolderForPrint`), and printed from there; the browser's dialog saves
+ * them as PDF or prints them.
  *
  * Load this module lazily (`import()`): it brings the print stylesheet and its fonts, which the
  * app does not need otherwise.
  */
 import { useApi } from '@/api'
 import type { ResourceModel } from '@/api'
-import { IMAGE_TIMEOUT_MS, prepareForPrint } from '@/markdown/print'
+import { IMAGE_TIMEOUT_MS, prepareFolderForPrint, prepareForPrint } from '@/markdown/print'
 import type { PrintHeader, PrintResult } from '@/markdown/print'
 import previewCss from '@/markdown/preview.css?inline'
 import printCss from '@/markdown/print.css?inline'
@@ -109,26 +110,59 @@ function escapeHtml(text: string): string {
 }
 
 /**
- * The document that is printed: the page rendered with the preview's and the print stylesheet.
- * The images keep their link in `data-resource-src` and load nothing yet: the browser would ask
- * the app's server for their path. `prepareForPrint` gives them their pictures.
+ * A page rendered for printing. The images keep their link in `data-resource-src` and load
+ * nothing yet: the browser would ask the app's server for their path. `prepareForPrint` gives
+ * them their pictures.
  */
-export function printDocumentHtml(text: string, title: string, lang = 'en'): string {
+function printedPage(text: string): DocumentFragment {
   const template = document.createElement('template')
   template.innerHTML = renderMarkdown(text)
   for (const img of template.content.querySelectorAll('img[src]')) {
     img.setAttribute('data-resource-src', img.getAttribute('src') ?? '')
     img.removeAttribute('src')
   }
+  return template.content
+}
+
+function articleHtml(content: DocumentFragment): string {
+  const article = document.createElement('article')
+  article.className = 'markdown-preview'
+  article.append(content)
+  return article.outerHTML
+}
+
+/** The pictures a page prints with: its images and 3D models. */
+export function countImages(text: string): number {
+  return printedPage(text).querySelectorAll('img').length
+}
+
+/** The document that is printed: pages with the preview's and the print stylesheet. */
+function documentHtml(articles: string[], title: string, lang: string): string {
   return (
     `<!doctype html><html lang="${escapeHtml(lang)}"><head><meta charset="utf-8">` +
     `<title>${escapeHtml(title)}</title>` +
     `<style>${previewCss}</style><style>${printCss}</style>` +
-    `</head><body><article class="markdown-preview">${template.innerHTML}</article></body></html>`
+    `</head><body>${articles.join('')}</body></html>`
   )
 }
 
-export interface PrintPageOptions {
+/** The document that is printed for a page: the page in an `article.markdown-preview`. */
+export function printDocumentHtml(text: string, title: string, lang = 'en'): string {
+  return documentHtml([articleHtml(printedPage(text))], title, lang)
+}
+
+/** What a print asks before its dialog opens, and how it is stopped. */
+interface PrintControl {
+  /**
+   * Asked before the dialog opens when images could not be loaded: print anyway? Without it,
+   * the pages are printed with boxes in their place.
+   */
+  confirmMissing?(names: string[]): Promise<boolean>
+  /** Stops the print and takes its document away: the page was left. */
+  signal?: AbortSignal
+}
+
+export interface PrintPageOptions extends PrintControl {
   /** The text of the page, unsynced edits included. */
   text: string
   /** The page title; the browser proposes it as the file name. */
@@ -141,13 +175,6 @@ export interface PrintPageOptions {
   wikiUrl?: string
   /** The item a link of the page leads to, from the tree. */
   resolve(href: string): ResourceModel | undefined
-  /**
-   * Asked before the dialog opens when images could not be loaded: print anyway? Without it,
-   * the page is printed with boxes in their place.
-   */
-  confirmMissing?(names: string[]): Promise<boolean>
-  /** Stops the print and takes its document away: the page was left. */
-  signal?: AbortSignal
 }
 
 export interface PrintPageResult extends PrintResult {
@@ -187,19 +214,25 @@ function frameLoaded(iframe: HTMLIFrameElement, signal: AbortSignal): Promise<Do
 }
 
 /**
- * Prints a page from a hidden iframe. Resolves once the browser's dialog was opened (in Chrome,
- * once it is closed again), with the images that could not be loaded. A print that is stopped
- * (`signal`, or the next print) rejects with the signal's reason, an `AbortError`.
+ * Prints `html` from a hidden iframe once `prepare` has made it ready. Resolves once the
+ * browser's dialog was opened (in Chrome, once it is closed again), with the images that could
+ * not be loaded. A print that is stopped (`signal`, or the next print) rejects with the signal's
+ * reason, an `AbortError`.
  *
  * The iframe stays until the browser says that printing is over (`afterprint`), the next print
  * or the signal: Firefox and Safari return from `print()` while their dialog is still open.
  */
-export async function printPage(options: PrintPageOptions): Promise<PrintPageResult> {
+async function printFrame(
+  html: string,
+  title: string,
+  prepare: (doc: Document, pictures: PrintPictures) => Promise<PrintResult>,
+  control: PrintControl,
+): Promise<PrintPageResult> {
   // the print before this one stops, and its iframe goes
   current?.abort()
   const own = new AbortController()
   current = own
-  const signal = options.signal ? AbortSignal.any([options.signal, own.signal]) : own.signal
+  const signal = control.signal ? AbortSignal.any([control.signal, own.signal]) : own.signal
 
   const iframe = document.createElement('iframe')
   iframe.dataset.testid = 'print-frame'
@@ -210,11 +243,7 @@ export async function printPage(options: PrintPageOptions): Promise<PrintPageRes
   // not `display: none`: some browsers do not print such a frame, or load nothing in it
   iframe.style.cssText =
     'position: fixed; right: 0; bottom: 0; width: 0; height: 0; border: 0; visibility: hidden;'
-  iframe.srcdoc = printDocumentHtml(
-    options.text,
-    options.title,
-    document.documentElement.lang || 'en',
-  )
+  iframe.srcdoc = html
   const pictures = new PrintPictures(signal)
   const remove = () => {
     signal.removeEventListener('abort', remove)
@@ -227,26 +256,11 @@ export async function printPage(options: PrintPageOptions): Promise<PrintPageRes
   document.body.append(iframe)
   try {
     const doc = await loaded
-    const root = doc.querySelector<HTMLElement>('.markdown-preview')!
     // a stopped print does not wait for its pictures
-    const prepared = prepareForPrint(root, {
-      resolveImage: async (src) => {
-        if (isExternalUrl(src)) return src
-        const item = options.resolve(src)
-        return item ? pictures.image(item) : null
-      },
-      modelStill: async (src) => {
-        const item = options.resolve(src)
-        return item && isModel(item) ? pictures.still(item) : null
-      },
-      header: options.header,
-      wikiUrl: options.wikiUrl,
-      pagePath: options.pagePath,
-    })
-    const result = await untilStopped(prepared, signal)
-    doc.title = options.title
-    if (result.missingImages.length > 0 && options.confirmMissing) {
-      const print = await untilStopped(options.confirmMissing(result.missingImages), signal)
+    const result = await untilStopped(prepare(doc, pictures), signal)
+    doc.title = title
+    if (result.missingImages.length > 0 && control.confirmMissing) {
+      const print = await untilStopped(control.confirmMissing(result.missingImages), signal)
       if (!print) {
         remove()
         return { ...result, printed: false }
@@ -262,4 +276,82 @@ export async function printPage(options: PrintPageOptions): Promise<PrintPageRes
     remove()
     throw error
   }
+}
+
+/** The hooks of `prepareForPrint` that take the pictures from the tree. */
+function pictureHooks(
+  pictures: PrintPictures,
+  resolve: (href: string) => ResourceModel | undefined,
+) {
+  return {
+    resolveImage: async (src: string) => {
+      if (isExternalUrl(src)) return src
+      const item = resolve(src)
+      return item ? pictures.image(item) : null
+    },
+    modelStill: async (src: string) => {
+      const item = resolve(src)
+      return item && isModel(item) ? pictures.still(item) : null
+    },
+  }
+}
+
+function documentLang(): string {
+  return document.documentElement.lang || 'en'
+}
+
+/** Prints a page from a hidden iframe; see `printFrame`. */
+export function printPage(options: PrintPageOptions): Promise<PrintPageResult> {
+  const html = printDocumentHtml(options.text, options.title, documentLang())
+  return printFrame(
+    html,
+    options.title,
+    (doc, pictures) =>
+      prepareForPrint(doc.querySelector<HTMLElement>('.markdown-preview')!, {
+        ...pictureHooks(pictures, options.resolve),
+        header: options.header,
+        wikiUrl: options.wikiUrl,
+        pagePath: options.pagePath,
+      }),
+    options,
+  )
+}
+
+/** A page of a folder print. */
+export interface FolderPrintPage {
+  /** Its text, unsynced edits included. */
+  text: string
+  /** Its header block; `path` is where its relative links start from. */
+  header: PrintHeader
+}
+
+export interface PrintFolderOptions extends PrintControl {
+  /** The contents page: the folder's name (also the proposed file name), path and address. */
+  folder: PrintHeader
+  /** The pages in the order they are printed. */
+  pages: FolderPrintPage[]
+  /** Address of the published wiki, for links to pages that are not printed. */
+  wikiUrl?: string
+  /** The item at a path from the top of the wiki (`/Kitchen/garden.jpg`), from the tree. */
+  resolve(href: string): ResourceModel | undefined
+}
+
+/** Prints several pages as one document, after a contents page; see `printFrame`. */
+export function printFolder(options: PrintFolderOptions): Promise<PrintPageResult> {
+  const articles = options.pages.map((page) => articleHtml(printedPage(page.text)))
+  const html = documentHtml(articles, options.folder.title, documentLang())
+  return printFrame(
+    html,
+    options.folder.title,
+    (doc, pictures) => {
+      const roots = [...doc.querySelectorAll<HTMLElement>('article.markdown-preview')]
+      return prepareFolderForPrint({
+        ...pictureHooks(pictures, options.resolve),
+        folder: options.folder,
+        pages: options.pages.map((page, index) => ({ root: roots[index]!, header: page.header })),
+        wikiUrl: options.wikiUrl,
+      })
+    },
+    options,
+  )
 }

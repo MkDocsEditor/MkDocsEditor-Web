@@ -134,6 +134,29 @@ assert.equal(
 assert.equal(printed.querySelector('.print-header h2')?.textContent, 'Title¶', 'title not twice')
 printed.remove()
 
+// a folder: a contents page, the links between the pages inside the document
+const folderPages = ['Kitchen/index.md', 'Kitchen/Oven.md'].map((path, index) => {
+  const article = window.document.createElement('article')
+  article.className = 'markdown-preview'
+  article.innerHTML = window.MkDocsRenderer.renderMarkdown(
+    index === 0 ? '# Kitchen\n\n[Oven](Oven.md#door)' : '# Oven\n\n## Door\n\n[Back](index.md)',
+  )
+  window.document.body.append(article)
+  return { root: article, header: { title: index === 0 ? 'Kitchen' : 'Oven', path } }
+})
+const folderResult = await window.MkDocsRenderer.prepareFolderForPrint({
+  resolveImage: async (src) => src,
+  modelStill: async () => null,
+  folder: { title: 'Kitchen', path: 'Kitchen' },
+  pages: folderPages,
+})
+assert.equal(folderResult.missingImages.length, 0)
+assert.ok(window.document.querySelector('nav.print-contents + #print-page-1'), 'contents first')
+assert.equal(folderPages[0].root.querySelector('p a')?.getAttribute('href'), '#p2-door')
+assert.ok(window.document.getElementById('p2-door'), 'the heading ids are those of their page')
+assert.equal(folderPages[1].root.querySelector('p a')?.getAttribute('href'), '#print-page-1')
+window.document.body.replaceChildren()
+
 assert.match(css, /\.markdown-preview/)
 assert.doesNotMatch(css, /@font-face|@media print/, 'printing has a stylesheet of its own')
 assert.ok(css.length < 20_000, 'every preview loads this stylesheet: keep it small')
