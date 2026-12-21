@@ -25,7 +25,7 @@ const props = defineProps<{
   documentId: string
   /** The file name of the page, for downloads. */
   name: string
-  /** Read the copies again when this changes (the session set one aside). */
+  /** Read the copies again when this changes (the session's `keptVersion`). */
   refresh?: unknown
 }>()
 
@@ -34,11 +34,14 @@ const viewing = ref<KeptCopyText | null>(null)
 const discarding = ref<KeptCopyText | null>(null)
 const notify = useNotifyStore()
 
+/** Counts the loads: only the newest one shows, so a slow older one cannot bring back a copy. */
+let loads = 0
+
 async function load(): Promise<void> {
-  const id = props.documentId
+  const seq = ++loads
   try {
-    const found = await keptCopiesOf(id)
-    if (id === props.documentId) copies.value = found
+    const found = await keptCopiesOf(props.documentId)
+    if (seq === loads) copies.value = found
   } catch (error) {
     console.error('mkdocseditor: could not read the kept copies', error)
   }
@@ -92,8 +95,8 @@ function askDiscard(kept: KeptCopyText): void {
     data-testid="kept-copies"
   >
     <div class="text-body-medium">
-      Kept copies: your text of this page that could not be merged. It stays in this browser until
-      you discard it.
+      Kept copies: your text of this page that could not be merged or sent, kept in this browser.
+      Copy or download what you need, then discard it.
     </div>
     <div v-for="kept in copies" :key="kept.key" class="kept-copy" data-testid="kept-copy">
       <span class="flex-grow-1">From {{ when(kept) }}</span>

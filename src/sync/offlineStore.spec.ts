@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { accountStore, keptCopies, memoryStore, refusedCopyId, unownedStore } from './offlineStore'
+import {
+  accountStore,
+  indexedDbStore,
+  keptCopies,
+  memoryStore,
+  moveKeptCopies,
+  refusedCopyId,
+  unownedStore,
+} from './offlineStore'
 import type { StoredCopy } from './offlineStore'
 
 function copy(documentId: string): StoredCopy {
@@ -66,6 +75,20 @@ describe('offline store', () => {
     expect(await unownedStore(raw).keys()).toEqual(['old'])
   })
 
+  it('moves the copies of a page set aside to its new id, and only those', async () => {
+    const raw = memoryStore()
+    const anna = accountStore(raw, 'anna')
+    await anna.put(copy(refusedCopyId('old', 'a1')))
+    await anna.put(copy(refusedCopyId('other', 'a2')))
+    await accountStore(raw, 'ben').put(copy(refusedCopyId('old', 'b1')))
+    await moveKeptCopies(anna, 'old', 'new')
+    expect((await anna.keptKeys()).sort()).toEqual([
+      refusedCopyId('new', 'a1'),
+      refusedCopyId('other', 'a2'),
+    ])
+    expect(await accountStore(raw, 'ben').keptKeys()).toEqual([refusedCopyId('old', 'b1')])
+  })
+
   it('says that a copy in memory does not outlive the tab', async () => {
     expect(await memoryStore().put(copy('d'))).toBe(false)
   })
@@ -90,5 +113,62 @@ describe('offline store', () => {
     expect((await keptCopies(raw, 'anna', 'a:b')).map((c) => c.actorId)).toEqual(['a1'])
     // without login, the records without an owner
     expect((await keptCopies(raw, null, 'a:b')).map((c) => c.actorId)).toEqual(['u1'])
+  })
+})
+
+describe('offline store in IndexedDB', () => {
+  beforeEach(() => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const failPuts = () =>
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+
+  it('keeps a copy in memory when IndexedDB does not take it, and says so', async () => {
+    const store = indexedDbStore()
+    expect(await store.put(copy('d'))).toBe(true)
+    failPuts()
+    expect(await store.put({ ...copy('d'), savedAt: 2 })).toBe(false)
+    // the newer copy in memory wins over the older one in IndexedDB
+    expect((await store.get('d'))?.savedAt).toBe(2)
+    expect(await store.keys()).toEqual(['d'])
+  })
+
+  it('takes a copy out of memory once IndexedDB takes it again', async () => {
+    const store = indexedDbStore()
+    const puts = failPuts()
+    await store.put({ ...copy('d'), savedAt: 2 })
+    puts.mockRestore()
+    expect(await store.put({ ...copy('d'), savedAt: 3 })).toBe(true)
+    expect((await store.get('d'))?.savedAt).toBe(3)
+  })
+
+  it('deletes a copy from memory and from IndexedDB', async () => {
+    const store = indexedDbStore()
+    await store.put(copy('a'))
+    failPuts()
+    await store.put(copy(refusedCopyId('d', 'x')))
+    expect(await store.keptKeys()).toEqual([refusedCopyId('d', 'x')])
+    await store.delete(refusedCopyId('d', 'x'))
+    await store.delete('a')
+    expect(await store.get(refusedCopyId('d', 'x'))).toBeUndefined()
+    expect(await store.get('a')).toBeUndefined()
+    expect(await store.keys()).toEqual([])
+  })
+
+  it('fails a delete that IndexedDB refuses, so the user hears of it', async () => {
+    const store = indexedDbStore()
+    await store.put(copy('a'))
+    vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(() => {
+      throw new DOMException('broken', 'UnknownError')
+    })
+    await expect(store.delete('a')).rejects.toThrow()
   })
 })

@@ -854,7 +854,7 @@ async function share(): Promise<void> {
       <KeptCopiesBanner
         :document-id="id"
         :name="tree.path(id) || `${page?.name ?? id}.md`"
-        :refresh="status?.message"
+        :refresh="status?.keptVersion"
       />
       <ChangesBanner
         v-if="sinceVisit"

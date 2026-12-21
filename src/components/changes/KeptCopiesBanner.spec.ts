@@ -1,5 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
 
 import { mountWithPlugins } from '@/test/mount'
 
@@ -44,10 +45,12 @@ describe('KeptCopiesBanner', () => {
     document.body.innerHTML = ''
   })
 
-  const mount = (documentId = 'doc') =>
-    mountWithPlugins(KeptCopiesBanner, {
-      props: { documentId, name: 'Rezepte/Kuchen.md' },
-    })
+  // reactive: the wrapper's render reads it, so changes reach the banner
+  const props = reactive({ documentId: 'doc', name: 'Rezepte/Kuchen.md', refresh: 0 })
+  const mount = (documentId = 'doc') => {
+    Object.assign(props, { documentId, refresh: 0 })
+    return mountWithPlugins(KeptCopiesBanner, { props })
+  }
 
   it('shows nothing for a page without kept copies', async () => {
     const { wrapper } = await mount('other')
@@ -83,6 +86,36 @@ describe('KeptCopiesBanner', () => {
     q('[data-testid="confirm-button"]')!.click()
     await flushPromises()
     expect(kept.discarded).toEqual(['k1'])
+    expect(all('[data-testid="kept-copy"]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('reads the copies again when the session sets one aside', async () => {
+    const { wrapper } = await mount()
+    await flushPromises()
+    kept.copies.push({ key: 'k0', savedAt: Date.UTC(2026, 11, 18), text: 'Ganz alt\n' })
+    props.refresh++
+    await flushPromises()
+    expect(all('[data-testid="kept-copy"]')).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  it('shows only the newest read when reads finish out of order', async () => {
+    const { keptCopiesOf } = await import('@/sync/localCopies')
+    let finishSlow!: () => void
+    const slow = new Promise<void>((resolve) => (finishSlow = resolve))
+    const stale = [...kept.copies]
+    vi.mocked(keptCopiesOf).mockImplementationOnce(async () => {
+      await slow
+      return stale
+    })
+    const { wrapper } = await mount()
+    // the first copy is discarded meanwhile, and a second read finishes first
+    kept.copies = kept.copies.slice(1)
+    props.refresh++
+    await flushPromises()
+    finishSlow()
+    await flushPromises()
     expect(all('[data-testid="kept-copy"]')).toHaveLength(1)
     wrapper.unmount()
   })

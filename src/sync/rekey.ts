@@ -1,4 +1,5 @@
 import type { Automerge } from './automerge'
+import { moveKeptCopies } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
 
 /**
@@ -26,6 +27,8 @@ export async function rekeyStoredCopy(
   // another tab has the document open; its session follows the rename itself
   if (!releaseOld) return 'kept'
   try {
+    // copies set aside move along, also without a copy in use
+    await moveKeptCopies(store, oldId, newId)
     const copy = await store.get(oldId)
     if (!copy) return 'none'
     const releaseNew = await store.claim(newId)

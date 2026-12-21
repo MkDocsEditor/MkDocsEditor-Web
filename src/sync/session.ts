@@ -126,6 +126,8 @@ export interface SessionStatus {
   unsynced: boolean
   /** Human readable reason for `closed`, `offline` or a read-only state. */
   message?: string
+  /** Counts the copies this session set aside ("Kept copies"); changes with every one. */
+  keptVersion?: number
 }
 
 export interface DocumentSession {

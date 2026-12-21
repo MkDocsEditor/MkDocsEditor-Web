@@ -1,4 +1,4 @@
-import { refusedCopyId } from './offlineStore'
+import { moveKeptCopies, refusedCopyId } from './offlineStore'
 import type { OfflineStore, StoredCopy } from './offlineStore'
 
 export interface StoredCopyOptions {
@@ -156,6 +156,8 @@ export function createStoredCopy(options: StoredCopyOptions) {
       storedId = newId
       await persist()
       await options.store.delete(oldId)
+      // its copies set aside move along, or "Kept copies" would not find them any more
+      await moveKeptCopies(options.store, oldId, newId)
       if (closed) {
         claim()
         return
@@ -189,10 +191,13 @@ export function createStoredCopy(options: StoredCopyOptions) {
     /**
      * Keeps the current copy out of the way, for edits the server will not take. Resolves to
      * whether it outlives this tab (see `OfflineStore.put`), null when there was nothing to keep.
-     * The snapshot is taken at the call.
+     * The snapshot is taken at the call; `snapshot` replaces it (a record without an owner, whose
+     * snapshot the session does not give).
      */
-    async setAside(): Promise<boolean | null> {
-      const copy = options.snapshot()
+    async setAside(
+      snapshot: ReturnType<StoredCopyOptions['snapshot']> = options.snapshot(),
+    ): Promise<boolean | null> {
+      const copy = snapshot
       if (!copy) return null
       return options.store.put({
         ...copy,

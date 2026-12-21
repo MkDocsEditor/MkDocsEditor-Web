@@ -35,6 +35,8 @@ export interface OfflineStore {
   delete(documentId: string): Promise<void>
   /** Ids of all stored copies. */
   keys(): Promise<string[]>
+  /** Ids of the copies set aside (`refusedCopyId`) in this store. */
+  keptKeys(): Promise<string[]>
   /**
    * Claims the record of a document for this tab. Resolves to a release function, or null when
    * another tab holds it (this tab then works with an unpersisted copy).
@@ -55,6 +57,7 @@ export function memoryStore(): OfflineStore {
       records.delete(id)
     },
     keys: async () => [...records.keys()],
+    keptKeys: async () => [...records.keys()].filter((key) => key.startsWith(REFUSED_PREFIX)),
     claim: async (id) => {
       if (claimed.has(id)) return null
       claimed.add(id)
@@ -67,11 +70,40 @@ const ACCOUNT_PREFIX = 'account:'
 const REFUSED_PREFIX = 'refused:'
 
 /**
- * Where a copy goes whose actor the server refused. Nothing reads it any more, and nothing deletes
- * it: only a person could still recover its edits from the browser's storage.
+ * Where a copy goes that was set aside: its actor was refused, or a new epoch could not take in
+ * its edits. The page shows it under "Kept copies" until the user discards it.
  */
 export function refusedCopyId(documentId: string, actorId: string): string {
   return `${REFUSED_PREFIX}${actorId}:${documentId}`
+}
+
+/** The actor and document of an id from `refusedCopyId`, or null for any other id. */
+export function parseRefusedCopyId(id: string): { actorId: string; documentId: string } | null {
+  if (!id.startsWith(REFUSED_PREFIX)) return null
+  // the actor id is hex, so the first colon ends it; the document id may have colons itself
+  const rest = id.slice(REFUSED_PREFIX.length)
+  const colon = rest.indexOf(':')
+  return colon < 0 ? null : { actorId: rest.slice(0, colon), documentId: rest.slice(colon + 1) }
+}
+
+/**
+ * Moves the copies of `oldId` set aside in `store` to `newId` after a rename, so they stay with
+ * the page. Each is written under the new id before the old record goes.
+ */
+export async function moveKeptCopies(
+  store: OfflineStore,
+  oldId: string,
+  newId: string,
+): Promise<void> {
+  if (oldId === newId) return
+  for (const key of await store.keptKeys()) {
+    const parsed = parseRefusedCopyId(key)
+    if (parsed?.documentId !== oldId) continue
+    const copy = await store.get(key)
+    if (!copy) continue
+    await store.put({ ...copy, documentId: refusedCopyId(newId, parsed.actorId) })
+    await store.delete(key)
+  }
 }
 
 /** A copy that was set aside (`refusedCopyId`), under its key in the raw store. */
@@ -92,18 +124,14 @@ export async function keptCopies(
   account: string | null,
   documentId: string,
 ): Promise<KeptCopy[]> {
-  const prefix =
-    (account === null ? '' : `${ACCOUNT_PREFIX}${encodeURIComponent(account)}:`) + REFUSED_PREFIX
+  const prefix = account === null ? '' : `${ACCOUNT_PREFIX}${encodeURIComponent(account)}:`
   const kept: KeptCopy[] = []
   for (const key of await raw.keys()) {
     if (!key.startsWith(prefix)) continue
-    // the actor id is hex, so the first colon ends it; the document id may have colons itself
-    const rest = key.slice(prefix.length)
-    const colon = rest.indexOf(':')
-    if (colon < 0 || rest.slice(colon + 1) !== documentId) continue
+    const parsed = parseRefusedCopyId(key.slice(prefix.length))
+    if (parsed?.documentId !== documentId) continue
     const copy = await raw.get(key)
-    if (copy)
-      kept.push({ key, actorId: rest.slice(0, colon), savedAt: copy.savedAt, bytes: copy.bytes })
+    if (copy) kept.push({ key, actorId: parsed.actorId, savedAt: copy.savedAt, bytes: copy.bytes })
   }
   return kept.sort((a, b) => b.savedAt - a.savedAt)
 }
@@ -123,6 +151,10 @@ export function accountStore(inner: OfflineStore, accountId: string): OfflineSto
         .filter((key) => key.startsWith(prefix))
         .map((key) => key.slice(prefix.length))
         .filter((id) => !id.startsWith(REFUSED_PREFIX)),
+    keptKeys: async () =>
+      (await inner.keys())
+        .filter((key) => key.startsWith(prefix + REFUSED_PREFIX))
+        .map((key) => key.slice(prefix.length)),
     claim: (id) => inner.claim(prefix + id),
   }
 }
@@ -135,14 +167,19 @@ export function unownedStore(inner: OfflineStore): OfflineStore {
       (await inner.keys()).filter(
         (key) => !key.startsWith(ACCOUNT_PREFIX) && !key.startsWith(REFUSED_PREFIX),
       ),
+    keptKeys: async () => (await inner.keys()).filter((key) => key.startsWith(REFUSED_PREFIX)),
   }
 }
 
 const DB_NAME = 'mkdocseditor'
 const STORE = 'documents'
 
-/** IndexedDB store; falls back to memory when IndexedDB is unavailable (private mode). */
-function indexedDbStore(): OfflineStore {
+/**
+ * IndexedDB store; falls back to memory when IndexedDB is unavailable (private mode) or a write
+ * fails. A record in memory is newer than one in IndexedDB under the same id: a successful write
+ * removes it from memory again.
+ */
+export function indexedDbStore(): OfflineStore {
   const withStore = idbStore(DB_NAME, STORE, (database) =>
     database.createObjectStore(STORE, { keyPath: 'documentId' }),
   )
@@ -150,12 +187,11 @@ function indexedDbStore(): OfflineStore {
 
   return {
     async get(id) {
+      // a write that failed went to memory, also while reading works
+      const inMemory = await fallback.get(id)
+      if (inMemory) return inMemory
       try {
-        // a write that failed went to memory, also while reading works
-        return (
-          ((await withStore('readonly', (s) => s.get(id))) as StoredCopy | undefined) ??
-          (await fallback.get(id))
-        )
+        return (await withStore('readonly', (s) => s.get(id))) as StoredCopy | undefined
       } catch (error) {
         console.warn('mkdocseditor: could not read a local copy, using memory', error)
         return fallback.get(id)
@@ -164,6 +200,7 @@ function indexedDbStore(): OfflineStore {
     async put(copy) {
       try {
         await withStore('readwrite', (s) => s.put(copy))
+        await fallback.delete(copy.documentId)
         return true
       } catch (error) {
         console.warn('mkdocseditor: could not store a local copy, keeping it in memory', error)
@@ -177,15 +214,20 @@ function indexedDbStore(): OfflineStore {
         await withStore('readwrite', (s) => s.delete(id))
       } catch (error) {
         console.warn('mkdocseditor: could not delete a local copy', error)
+        throw error
       }
     },
     async keys() {
       try {
         const keys = (await withStore('readonly', (s) => s.getAllKeys())) as string[]
         return [...new Set([...keys, ...(await fallback.keys())])]
-      } catch {
+      } catch (error) {
+        console.warn('mkdocseditor: could not list the local copies, using memory', error)
         return fallback.keys()
       }
+    },
+    async keptKeys() {
+      return (await this.keys()).filter((key) => key.startsWith(REFUSED_PREFIX))
     },
     async claim(id) {
       const locks = (globalThis.navigator as Navigator | undefined)?.locks
