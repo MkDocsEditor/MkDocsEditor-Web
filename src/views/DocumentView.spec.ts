@@ -22,7 +22,7 @@ vi.mock('@/sync', () => ({
   },
 }))
 
-type PrintPage = (options: unknown) => Promise<{ missingImages: string[] }>
+type PrintPage = (options: unknown) => Promise<{ missingImages: string[]; printed?: boolean }>
 const printPage = vi.fn<PrintPage>(async () => ({ missingImages: [] }))
 vi.mock('@/services/printPage', () => ({ printPage }))
 
@@ -195,9 +195,13 @@ describe('DocumentView', () => {
     expect(pressP({ metaKey: true })).toBe(false)
     expect(pressP({ ctrlKey: true, shiftKey: true })).toBe(false)
     expect(printPage).not.toHaveBeenCalled()
-    // the physical key, also with another keyboard layout
-    expect(pressP({ ctrlKey: true, key: 'з' })).toBe(true)
+    // Dvorak: P is where QWERTY has R, and Ctrl+L (on the key of P) is no print
+    expect(pressP({ ctrlKey: true, key: 'l', code: 'KeyP' })).toBe(false)
+    expect(pressP({ ctrlKey: true, key: 'p', code: 'KeyR' })).toBe(true)
     await vi.waitFor(() => expect(printPage).toHaveBeenCalledTimes(1))
+    // a layout without Latin letters: the key of P
+    expect(pressP({ ctrlKey: true, key: 'з' })).toBe(true)
+    await vi.waitFor(() => expect(printPage).toHaveBeenCalledTimes(2))
     wrapper.unmount()
 
     // outside the document view, Ctrl+P is the browser's again
@@ -238,6 +242,46 @@ describe('DocumentView', () => {
     dialog.remove()
     await flushPromises()
     expect(printPage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('takes the print frame away when the page is left after printing', async () => {
+    // like printPage: the frame stays after print() until the dialog is closed or the signal
+    printPage.mockImplementationOnce(async (options: unknown) => {
+      const frame = document.createElement('iframe')
+      frame.dataset.testid = 'print-frame'
+      document.body.append(frame)
+      ;(options as { signal: AbortSignal }).signal.addEventListener('abort', () => frame.remove())
+      return { missingImages: [], printed: true }
+    })
+    const { wrapper } = await setup()
+    await wrapper.find('[aria-label="More"]').trigger('click')
+    await flushPromises()
+    ;(document.querySelector('[data-testid="print-document"]') as HTMLElement).click()
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="print-frame"]')).not.toBeNull(),
+    )
+    await flushPromises()
+    wrapper.unmount()
+    expect(document.querySelector('[data-testid="print-frame"]')).toBeNull()
+  })
+
+  it('names at most five missing images', async () => {
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G']
+    printPage.mockImplementationOnce(async (options: unknown) => {
+      const ask = (options as { confirmMissing(names: string[]): Promise<boolean> }).confirmMissing
+      await ask(names)
+      return { missingImages: names }
+    })
+    const { wrapper } = await setup()
+    await wrapper.find('[aria-label="More"]').trigger('click')
+    await flushPromises()
+    ;(document.querySelector('[data-testid="print-document"]') as HTMLElement).click()
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        '7 images could not be loaded: "A", "B", "C", "D", "E" and 2 more.',
+      ),
+    )
     wrapper.unmount()
   })
 

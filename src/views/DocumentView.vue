@@ -560,12 +560,19 @@ function answer(print: boolean): void {
   missingImages.value = null
 }
 
+/** The first five names, and how many more. */
+function listNames(names: string[]): string {
+  const shown = names.slice(0, 5).map((n) => `"${n}"`)
+  const more = names.length - shown.length
+  return more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ')
+}
+
 const missingText = computed(() => {
   const names = missingImages.value ?? []
   const what =
     names.length === 1
       ? `The image "${names[0]}" could not be loaded.`
-      : `${names.length} images could not be loaded: ${names.map((n) => `"${n}"`).join(', ')}.`
+      : `${names.length} images could not be loaded: ${listNames(names)}.`
   return `${what} They print as a box with their name.`
 })
 
@@ -588,6 +595,7 @@ async function printDocument(): Promise<void> {
     return
   }
   printing.value = true
+  let printed = false
   const stop = new AbortController()
   printStop = stop
   try {
@@ -595,7 +603,7 @@ async function printDocument(): Promise<void> {
     stop.signal.throwIfAborted()
     const path = tree.path(props.id) || `${page.value.name}.md`
     const folder = parentId.value
-    await printPage({
+    const result = await printPage({
       text: text.value,
       title: title.value,
       header: {
@@ -613,13 +621,16 @@ async function printDocument(): Promise<void> {
       confirmMissing: askMissing,
       signal: stop.signal,
     })
+    // the frame stays while the dialog may be open (Firefox and Safari return from print() at
+    // once): leaving the page still takes it away
+    printed = result.printed
   } catch (error) {
     // the page was left, or printed again: nothing went wrong
     if (!stop.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError'))
       notify.error(error, 'Printing failed')
   } finally {
     printing.value = false
-    if (printStop === stop) printStop = null
+    if (!printed && printStop === stop) printStop = null
   }
 }
 
@@ -628,11 +639,13 @@ const printShortcut = shortcutLabel('Mod-p')
 
 /**
  * Ctrl+P (⌘P on a Mac) prints the page as the menu does, not the app around it (`docs/pdf.md`).
- * Not when the editor took the keys (Ctrl+P is a cursor key on a Mac) or a dialog is open; the
- * physical key, so that it also works with other keyboard layouts.
+ * Not when the editor took the keys (Ctrl+P is a cursor key on a Mac) or a dialog is open.
  */
 function onKeydown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.code !== 'KeyP' || event.altKey || event.shiftKey) return
+  if (event.defaultPrevented || event.altKey || event.shiftKey) return
+  // the letter P where the layout has Latin letters (also Dvorak, Colemak), else the key of P
+  const latin = /^[a-z]$/i.test(event.key)
+  if (latin ? event.key.toLowerCase() !== 'p' : event.code !== 'KeyP') return
   if (isMac() ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return
   if (document.querySelector('.v-overlay--active.v-dialog')) return
   event.preventDefault()

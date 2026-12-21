@@ -223,6 +223,18 @@ describe('printPage', () => {
     expect(frames()).toHaveLength(0)
   })
 
+  it('stops at once while an image of the web loads, without waiting for its deadline', async () => {
+    const stop = new AbortController()
+    // jsdom loads no images: this one would wait out its 30 s, longer than the test may take
+    const pending = printPage(
+      options({ text: '![Web](https://x.example/a.png)', signal: stop.signal }),
+    )
+    await vi.waitFor(() => expect(prints.size).toBe(1))
+    stop.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(frames()).toHaveLength(0)
+  })
+
   it('stops before the dialog when the page is left while the pictures load', async () => {
     // the photo's download answers only when it is stopped
     const fetchFn = vi.fn(

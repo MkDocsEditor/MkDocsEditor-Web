@@ -228,7 +228,8 @@ export async function printPage(options: PrintPageOptions): Promise<PrintPageRes
   try {
     const doc = await loaded
     const root = doc.querySelector<HTMLElement>('.markdown-preview')!
-    const result = await prepareForPrint(root, {
+    // a stopped print does not wait for its pictures
+    const prepared = prepareForPrint(root, {
       resolveImage: async (src) => {
         if (isExternalUrl(src)) return src
         const item = options.resolve(src)
@@ -242,7 +243,7 @@ export async function printPage(options: PrintPageOptions): Promise<PrintPageRes
       wikiUrl: options.wikiUrl,
       pagePath: options.pagePath,
     })
-    signal.throwIfAborted()
+    const result = await untilStopped(prepared, signal)
     doc.title = options.title
     if (result.missingImages.length > 0 && options.confirmMissing) {
       const print = await untilStopped(options.confirmMissing(result.missingImages), signal)
