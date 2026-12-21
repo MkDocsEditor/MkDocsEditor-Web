@@ -64,7 +64,7 @@ const entries = computed<TreeItem[]>(() =>
 
 function subtitle(item: TreeItem): string {
   if (item.type === 'section') {
-    const count = item.documents.length + item.subsections.length
+    const count = item.subsections.length + item.documents.length + item.resources.length
     return plural(count, 'item')
   }
   if (item.type === 'resource') return formatSize(item.filesize)

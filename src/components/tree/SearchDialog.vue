@@ -100,6 +100,7 @@ function details(result: SearchResult): string {
     const counts = []
     if (item.documents.length > 0) counts.push(plural(item.documents.length, 'page'))
     if (item.subsections.length > 0) counts.push(plural(item.subsections.length, 'folder'))
+    if (item.resources.length > 0) counts.push(plural(item.resources.length, 'file'))
     return counts.join(' · ')
   }
   const parts = [formatSize(item.filesize)]

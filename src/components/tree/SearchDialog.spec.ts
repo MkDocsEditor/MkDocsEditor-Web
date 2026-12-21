@@ -127,7 +127,12 @@ describe('SearchDialog', () => {
     const { wrapper } = await setup()
     await type('rezepte')
     const folder = qa('[data-testid="search-result"]')[0]!
-    expect(folder.textContent).toMatch(/\d+ (page|folder)/)
+    expect(folder.textContent).toContain('1 page · 1 folder')
+    await type('kuchen')
+    const kuchen = qa('[data-testid="search-result"]').find((r) =>
+      r.textContent?.includes('Kuchen'),
+    )!
+    expect(kuchen.textContent).toContain('1 page · 2 files')
     await type('logo')
     expect(qa('[data-testid="search-result"]')[0]!.textContent).toMatch(/\d+ (B|KB|MB)/)
     wrapper.unmount()
