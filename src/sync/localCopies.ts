@@ -1,7 +1,7 @@
 import { currentAccount } from './account'
 import { loadAutomerge, sameHeads } from './automerge'
 import type { DocContent } from './automerge'
-import { accountStore, getOfflineStore, unownedStore } from './offlineStore'
+import { accountStore, getOfflineStore, keptCopies, unownedStore } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
 
 export interface LocalCopies {
@@ -65,4 +65,39 @@ export async function countUnsyncedCopies(
     }
   }
   return unsynced.size
+}
+
+/** A copy of a page set aside in this browser, with its text. */
+export interface KeptCopyText {
+  key: string
+  savedAt: number
+  text: string
+}
+
+/**
+ * The copies of `documentId` that were set aside for the current user: edits a new version of the
+ * page could not take in, or that the server refused from this account. The newest first.
+ */
+export async function keptCopiesOf(documentId: string): Promise<KeptCopyText[]> {
+  const copies = await keptCopies(getOfflineStore(), currentAccount(), documentId)
+  if (copies.length === 0) return []
+  const A = await loadAutomerge()
+  const texts: KeptCopyText[] = []
+  for (const copy of copies) {
+    try {
+      texts.push({
+        key: copy.key,
+        savedAt: copy.savedAt,
+        text: A.load<DocContent>(copy.bytes).content,
+      })
+    } catch (error) {
+      console.warn(`mkdocseditor: could not read the kept copy ${copy.key}`, error)
+    }
+  }
+  return texts
+}
+
+/** Deletes a copy from `keptCopiesOf`. */
+export function discardKeptCopy(key: string): Promise<void> {
+  return getOfflineStore().delete(key)
 }

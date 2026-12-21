@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { accountStore, memoryStore, refusedCopyId, unownedStore } from './offlineStore'
+import { accountStore, keptCopies, memoryStore, refusedCopyId, unownedStore } from './offlineStore'
 import type { StoredCopy } from './offlineStore'
 
 function copy(documentId: string): StoredCopy {
@@ -64,5 +64,31 @@ describe('offline store', () => {
     await accountStore(raw, 'anna').put(copy('d'))
     await raw.put(copy(refusedCopyId('x', 'a')))
     expect(await unownedStore(raw).keys()).toEqual(['old'])
+  })
+
+  it('says that a copy in memory does not outlive the tab', async () => {
+    expect(await memoryStore().put(copy('d'))).toBe(false)
+  })
+
+  it('finds the copies of a page set aside for one account, the newest first', async () => {
+    const raw = memoryStore()
+    const anna = accountStore(raw, 'anna')
+    const aside = (id: string, actor: string, savedAt: number) => ({
+      ...copy(refusedCopyId(id, actor)),
+      savedAt,
+    })
+    await anna.put(copy('a:b'))
+    await anna.put(aside('a:b', 'a1', 1))
+    await anna.put(aside('a:b', 'a2', 2))
+    await anna.put(aside('b', 'a3', 3))
+    await accountStore(raw, 'ben').put(aside('a:b', 'b1', 4))
+    await raw.put(aside('a:b', 'u1', 5))
+
+    const found = await keptCopies(raw, 'anna', 'a:b')
+    expect(found.map((c) => c.actorId)).toEqual(['a2', 'a1'])
+    await raw.delete(found[0]!.key)
+    expect((await keptCopies(raw, 'anna', 'a:b')).map((c) => c.actorId)).toEqual(['a1'])
+    // without login, the records without an owner
+    expect((await keptCopies(raw, null, 'a:b')).map((c) => c.actorId)).toEqual(['u1'])
   })
 })

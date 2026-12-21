@@ -96,9 +96,12 @@ const SYNC_FAILURES_FORGOTTEN_MS = 60_000
 const DELETED_MESSAGE =
   'This page was deleted. Your text is still here – copy it if you want to keep it.'
 
-const UNMERGED_MESSAGE =
-  'Your changes made offline could not be merged into the current version of this page, ' +
-  'which is shown now. A copy of your text was kept in this browser.'
+const UNMERGED =
+  'Your changes made offline could not be merged into the current version of this page, which is shown now.'
+const UNMERGED_KEPT = `${UNMERGED} Your text is kept in this browser, under "Kept copies".`
+const UNMERGED_MEMORY =
+  `${UNMERGED} This browser cannot store your text, so it is only kept until this tab is ` +
+  'closed: copy or download it now, under "Kept copies".'
 
 const TOO_LARGE_MESSAGE =
   'The server does not take the changes of this page: they are too large. They stay in this ' +
@@ -487,6 +490,13 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     return A.view(old, [...heads]).content
   }
 
+  /** Offline edits were set aside instead of merged; `durable`: the copy outlives this tab. */
+  function tellUnmerged(durable: boolean | null): void {
+    if (closed) return
+    unmergedMessage = durable === false ? UNMERGED_MEMORY : UNMERGED_KEPT
+    setStatus({ message: unmergedMessage })
+  }
+
   function onInitialContent(message: Extract<ServerMessage, { type: 'initial-content' }>): void {
     const serverEpoch = message.epoch ?? ''
     readOnly = message.readOnly === true
@@ -512,7 +522,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         actor: doc ? randomActorId() : actorId,
       })
       let next = loaded
-      let unmerged = false
+      /** Whether the set-aside copy outlives this tab; null without one. */
+      let kept: Promise<boolean | null> | null = null
       if (doc && !discardLocalEdits) {
         // The server started a new epoch: re-apply our unsynced edits onto its new document.
         const base = textAt(doc, serverHeads)
@@ -529,9 +540,12 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           // would drop them or apply them twice. The server's text wins, and the local copy is
           // kept aside (its snapshot is taken right away, before `doc` changes below). A record
           // without an owner stays where it is, which keeps it aside as well.
-          if (copy.isUnowned) copy.leaveUnowned()
-          else void copy.setAside()
-          unmerged = true
+          if (copy.isUnowned) {
+            copy.leaveUnowned()
+            kept = Promise.resolve(true)
+          } else {
+            kept = copy.setAside()
+          }
         }
       }
       const previousActor = doc ? actorId : null
@@ -546,7 +560,11 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       agentChanges.clear()
       discardLocalEdits = false
       emit(diffText(before, text()))
-      if (unmerged) unmergedMessage = UNMERGED_MESSAGE
+      if (kept)
+        void kept.then(tellUnmerged, (error: unknown) => {
+          console.error('mkdocseditor: could not keep the local copy aside', error)
+          tellUnmerged(false)
+        })
     }
 
     syncState = A.initSyncState()
@@ -555,7 +573,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     setStatus({
       connection: 'online',
       readOnly,
-      message: readOnly ? 'You can only read this page.' : unmergedMessage,
+      message: unmergedMessage ?? (readOnly ? 'You can only read this page.' : undefined),
     })
     updateUnsynced()
     markReady()

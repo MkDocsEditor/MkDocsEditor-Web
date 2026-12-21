@@ -813,8 +813,12 @@ describe('Automerge session: sync robustness', () => {
    * A stored copy of `server`'s page with an offline edit, whose server heads are replaced by
    * `heads`; then the server starts a new epoch from `fileText`.
    */
-  async function copyWithHeads(server: FakeSyncServer, heads: string[], fileText: string) {
-    const store = memoryStore()
+  async function copyWithHeads(
+    server: FakeSyncServer,
+    heads: string[],
+    fileText: string,
+    store: OfflineStore = memoryStore(),
+  ) {
     const first = client(server, 'anna', store)
     await online(first)
     server.offline = true
@@ -843,11 +847,37 @@ describe('Automerge session: sync robustness', () => {
       expect(anna.session.getText()).toBe('Zeile\nVon Git.\n')
       expect(anna.mirror).toBe(anna.session.getText())
       expect(server.text).toBe('Zeile\nVon Git.\n')
-      expect(anna.session.status.value.message).toContain('could not be merged')
+      // a store in memory: the text only stays while the tab is open
+      await vi.waitFor(() =>
+        expect(anna.session.status.value.message).toMatch(
+          /could not be merged.*only kept until this tab is closed/,
+        ),
+      )
       const aside = await store.get(refusedCopyId('doc-1', stored.actorId))
       expect(content(aside!)).toBe('Zeile\nOffline.\n')
     })
   }
+
+  it('says that the text set aside is kept in the browser when the store keeps it', async () => {
+    const server = new FakeSyncServer(A, 'Zeile\n')
+    const memory = memoryStore()
+    const durable: OfflineStore = {
+      ...memory,
+      put: async (copy) => {
+        await memory.put(copy)
+        return true
+      },
+    }
+    const { store } = await copyWithHeads(server, [], 'Zeile\nVon Git.\n', durable)
+
+    const anna = client(server, 'anna', store)
+    await online(anna)
+    await vi.waitFor(() =>
+      expect(anna.session.status.value.message).toMatch(
+        /could not be merged.*kept in this browser, under "Kept copies"/,
+      ),
+    )
+  })
 
   it('says nothing when a copy without server heads has the text of the new epoch', async () => {
     const server = new FakeSyncServer(A, 'Zeile\n')
@@ -1067,7 +1097,7 @@ describe('Automerge session: records without an owner', () => {
     const anna = open(server, 'anna', raw)
     await vi.waitFor(() => expect(anna.status.value.connection).toBe('online'))
     expect(anna.getText()).toBe('Hallo\nVon Git.\n')
-    expect(anna.status.value.message).toContain('could not be merged')
+    await vi.waitFor(() => expect(anna.status.value.message).toContain('could not be merged'))
     await vi.waitFor(async () =>
       expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe('Hallo\nVon Git.\n'),
     )

@@ -186,11 +186,15 @@ export function createStoredCopy(options: StoredCopyOptions) {
       unowned?.release()
       unowned = null
     },
-    /** Keeps the current copy out of the way, for edits the server will not take from this user. */
-    async setAside(): Promise<void> {
+    /**
+     * Keeps the current copy out of the way, for edits the server will not take. Resolves to
+     * whether it outlives this tab (see `OfflineStore.put`), null when there was nothing to keep.
+     * The snapshot is taken at the call.
+     */
+    async setAside(): Promise<boolean | null> {
       const copy = options.snapshot()
-      if (!copy) return
-      await options.store.put({
+      if (!copy) return null
+      return options.store.put({
         ...copy,
         documentId: refusedCopyId(storedId, copy.actorId),
         savedAt: Date.now(),
