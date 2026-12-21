@@ -22,6 +22,10 @@ vi.mock('@/sync', () => ({
   },
 }))
 
+type PrintPage = (options: unknown) => Promise<{ missingImages: string[]; printed?: boolean }>
+const printPage = vi.fn<PrintPage>(async () => ({ missingImages: [] }))
+vi.mock('@/services/printPage', () => ({ printPage }))
+
 const { default: DocumentView } = await import('./DocumentView.vue')
 
 async function setup(initialPath?: string) {
@@ -111,6 +115,7 @@ describe('DocumentView', () => {
     expect(mode(second.wrapper)).toBe('strip')
     expect(localStorage.getItem('mkdocseditor.authorHighlight')).toBe('"strip"')
     authorHighlight.value = 'marker'
+    second.wrapper.unmount()
   })
 
   it('shows editor and preview of the session text and follows remote edits', async () => {
@@ -141,6 +146,161 @@ describe('DocumentView', () => {
     expect(wrapper.findAll('[data-testid="online-users"] .v-avatar')).toHaveLength(1)
     expect(wrapper.find('[data-testid="online-users"]').text()).toBe('AM')
     expect(wrapper.find('[data-testid="connection-state"]').attributes('title')).toBe('Saved')
+    wrapper.unmount()
+  })
+
+  it('prints the page from the menu, unsynced text and header included', async () => {
+    printPage.mockClear()
+    const { wrapper } = await setup()
+    await wrapper.find('[aria-label="More"]').trigger('click')
+    await flushPromises()
+    ;(document.querySelector('[data-testid="print-document"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(printPage).toHaveBeenCalledTimes(1))
+    const options = (printPage.mock.calls[0] as unknown[])[0] as {
+      text: string
+      title: string
+      pagePath: string
+      header: { title: string; path: string; changed: string }
+    }
+    expect(options.text).toBe('# Apfelkuchen\n\nLecker.')
+    expect(options.title).toBe('Apfelkuchen')
+    expect(options.header.title).toBe('Apfelkuchen')
+    expect(options.header.path).toBe(options.pagePath)
+    expect(options.pagePath).toMatch(/Apfelkuchen\.md$/)
+    wrapper.unmount()
+  })
+
+  /** A Ctrl/Cmd+P on the page; whether the view took it from the browser. */
+  function pressP(keys: KeyboardEventInit, target: EventTarget = window): boolean {
+    const event = new KeyboardEvent('keydown', {
+      key: 'p',
+      code: 'KeyP',
+      cancelable: true,
+      bubbles: true,
+      ...keys,
+    })
+    target.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  function setPlatform(platform: string): void {
+    Object.defineProperty(navigator, 'platform', { value: platform, configurable: true })
+  }
+
+  it('prints the page with Ctrl+P instead of the browser printing the app', async () => {
+    setPlatform('Linux x86_64')
+    printPage.mockClear()
+    const { wrapper } = await setup()
+    // the browser's, or another shortcut
+    expect(pressP({ metaKey: true })).toBe(false)
+    expect(pressP({ ctrlKey: true, shiftKey: true })).toBe(false)
+    expect(printPage).not.toHaveBeenCalled()
+    // Dvorak: P is where QWERTY has R, and Ctrl+L (on the key of P) is no print
+    expect(pressP({ ctrlKey: true, key: 'l', code: 'KeyP' })).toBe(false)
+    expect(pressP({ ctrlKey: true, key: 'p', code: 'KeyR' })).toBe(true)
+    await vi.waitFor(() => expect(printPage).toHaveBeenCalledTimes(1))
+    // a layout without Latin letters: the key of P
+    expect(pressP({ ctrlKey: true, key: 'з' })).toBe(true)
+    await vi.waitFor(() => expect(printPage).toHaveBeenCalledTimes(2))
+    wrapper.unmount()
+
+    // outside the document view, Ctrl+P is the browser's again
+    expect(pressP({ ctrlKey: true })).toBe(false)
+  })
+
+  it('prints with ⌘P on a Mac, where Ctrl+P is a key of the editor', async () => {
+    setPlatform('MacIntel')
+    printPage.mockClear()
+    const { wrapper } = await setup()
+    try {
+      // Ctrl+P moves the cursor up on a Mac: left to the editor
+      expect(pressP({ ctrlKey: true })).toBe(false)
+      // a key the editor (or anything else) took is not printed
+      const taker = document.createElement('div')
+      taker.addEventListener('keydown', (event) => event.preventDefault())
+      document.body.append(taker)
+      pressP({ metaKey: true }, taker)
+      taker.remove()
+      await flushPromises()
+      expect(printPage).not.toHaveBeenCalled()
+      expect(pressP({ metaKey: true })).toBe(true)
+      await vi.waitFor(() => expect(printPage).toHaveBeenCalledTimes(1))
+    } finally {
+      wrapper.unmount()
+      setPlatform('Linux x86_64')
+    }
+  })
+
+  it('leaves Ctrl+P to the browser while a dialog is open', async () => {
+    setPlatform('Linux x86_64')
+    printPage.mockClear()
+    const { wrapper } = await setup()
+    const dialog = document.createElement('div')
+    dialog.className = 'v-overlay v-overlay--active v-dialog'
+    document.body.append(dialog)
+    expect(pressP({ ctrlKey: true })).toBe(false)
+    dialog.remove()
+    await flushPromises()
+    expect(printPage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('takes the print frame away when the page is left after printing', async () => {
+    // like printPage: the frame stays after print() until the dialog is closed or the signal
+    printPage.mockImplementationOnce(async (options: unknown) => {
+      const frame = document.createElement('iframe')
+      frame.dataset.testid = 'print-frame'
+      document.body.append(frame)
+      ;(options as { signal: AbortSignal }).signal.addEventListener('abort', () => frame.remove())
+      return { missingImages: [], printed: true }
+    })
+    const { wrapper } = await setup()
+    await wrapper.find('[aria-label="More"]').trigger('click')
+    await flushPromises()
+    ;(document.querySelector('[data-testid="print-document"]') as HTMLElement).click()
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="print-frame"]')).not.toBeNull(),
+    )
+    await flushPromises()
+    wrapper.unmount()
+    expect(document.querySelector('[data-testid="print-frame"]')).toBeNull()
+  })
+
+  it('names at most five missing images', async () => {
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G']
+    printPage.mockImplementationOnce(async (options: unknown) => {
+      const ask = (options as { confirmMissing(names: string[]): Promise<boolean> }).confirmMissing
+      await ask(names)
+      return { missingImages: names }
+    })
+    const { wrapper } = await setup()
+    await wrapper.find('[aria-label="More"]').trigger('click')
+    await flushPromises()
+    ;(document.querySelector('[data-testid="print-document"]') as HTMLElement).click()
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        '7 images could not be loaded: "A", "B", "C", "D", "E" and 2 more.',
+      ),
+    )
+    wrapper.unmount()
+  })
+
+  it('asks whether to print when images could not be loaded', async () => {
+    const answers: boolean[] = []
+    printPage.mockImplementationOnce(async (options: unknown) => {
+      const ask = (options as { confirmMissing(names: string[]): Promise<boolean> }).confirmMissing
+      answers.push(await ask(['Plan', 'Garden']))
+      return { missingImages: ['Plan', 'Garden'] }
+    })
+    const { wrapper } = await setup()
+    await wrapper.find('[aria-label="More"]').trigger('click')
+    await flushPromises()
+    ;(document.querySelector('[data-testid="print-document"]') as HTMLElement).click()
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('2 images could not be loaded: "Plan", "Garden"'),
+    )
+    ;(document.querySelector('[data-testid="confirm-button"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(answers).toEqual([true]))
     wrapper.unmount()
   })
 

@@ -1,9 +1,26 @@
 /**
  * Entry point of the standalone renderer (`npm run build:preview`), which the Android app ships
  * as an asset for its offline preview. It only sets this global and touches nothing else.
+ *
+ * `window.MkDocsRenderer`:
+ * - `renderMarkdown(source)`: sanitized HTML of a page, `renderPage(source)` also its meta data,
+ *   `parseFrontMatter(source)` the front matter alone.
+ * - `prepareForPrint(root, options)`: gets the rendered page in `root` (the element with the
+ *   class `markdown-preview`) ready for printing and resolves with `{ missingImages }` when it
+ *   may be printed. See `print.ts` for the options and `docs/pdf.md` of the backend.
+ *
+ * Files in `dist-preview/`:
+ * - `mkdocs-renderer.js`: this script, with no imports.
+ * - `mkdocs-renderer.css`: `preview.css`, the look of a rendered page. Every preview loads it.
+ * - `mkdocs-renderer-print.css`: `print.css`, the look on paper (`@media print`), with the fonts
+ *   Noto Sans and Noto Sans Mono inlined, about 0.5 MB. Only the print template loads it, next
+ *   to `mkdocs-renderer.css`. The fonts are under the SIL Open Font License 1.1: an app that
+ *   ships this file ships their licence text too, the `LICENSE` of the npm packages
+ *   `@fontsource/noto-sans` and `@fontsource/noto-sans-mono`.
  */
 import './preview.css'
 import { parseFrontMatter } from './frontMatter'
+import { prepareForPrint } from './print'
 import { renderMarkdown, renderPage } from './render'
 
 declare global {
@@ -12,8 +29,9 @@ declare global {
       renderMarkdown: typeof renderMarkdown
       renderPage: typeof renderPage
       parseFrontMatter: typeof parseFrontMatter
+      prepareForPrint: typeof prepareForPrint
     }
   }
 }
 
-window.MkDocsRenderer = { renderMarkdown, renderPage, parseFrontMatter }
+window.MkDocsRenderer = { renderMarkdown, renderPage, parseFrontMatter, prepareForPrint }

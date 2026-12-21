@@ -7,6 +7,7 @@ import {
   mdiOpenInNew,
   mdiImageSearchOutline,
   mdiPaperclip,
+  mdiPrinterOutline,
   mdiQrcode,
   mdiRobotOutline,
   mdiShareVariant,
@@ -14,13 +15,15 @@ import {
   mdiViewSplitVertical,
 } from '@mdi/js'
 import type { EditorView } from '@codemirror/view'
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDisplay } from 'vuetify'
 
 import { useApi } from '@/api'
 import type { QrKey, ResourceModel } from '@/api'
+import { getConfig } from '@/config'
 import ChangesBanner from '@/components/changes/ChangesBanner.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import HistoryDialog from '@/components/history/HistoryDialog.vue'
 import LinkPickerDialog from '@/components/pickers/LinkPickerDialog.vue'
 import ResourcePickerDialog from '@/components/pickers/ResourcePickerDialog.vue'
@@ -35,6 +38,7 @@ import PageQrDialog from '@/components/qr/PageQrDialog.vue'
 import ViewPanel from '@/editor/ViewPanel.vue'
 import FormatToolbar from '@/editor/FormatToolbar.vue'
 import { flashLines } from '@/editor/flashLines'
+import { isMac, shortcutLabel } from '@/editor/formatting'
 import MarkdownEditor from '@/editor/MarkdownEditor.vue'
 import { NO_REVEAL_PLACES, withRevealHeads } from '@/editor/revealHeads'
 import type { RevealPlaces } from '@/editor/revealHeads'
@@ -45,6 +49,7 @@ import { withQrKeys } from '@/markdown/qrKeys'
 import { pageTitle } from '@/markdown/pageTitle'
 import type { TextReference } from '@/markdown/references'
 import MarkdownPreview from '@/markdown/MarkdownPreview.vue'
+import '@/markdown/printColors.css'
 import { lineRange } from '@/markdown/sourceLines'
 import type { ScrollAnchor } from '@/markdown/sourceLines'
 import { pageForAgent } from '@/services/agentSnippets'
@@ -535,6 +540,120 @@ async function copyForAgent(): Promise<void> {
   else notify.push(text, 'warning')
 }
 
+/** While the print document is made: the images load, which can take a while. */
+const printing = ref(false)
+/** Stops the print of this page when it is left. */
+let printStop: AbortController | null = null
+
+/** The images that could not be loaded, while the user is asked whether to print anyway. */
+const missingImages = ref<string[] | null>(null)
+let answerMissing: ((print: boolean) => void) | null = null
+
+function askMissing(names: string[]): Promise<boolean> {
+  missingImages.value = names
+  return new Promise((resolve) => (answerMissing = resolve))
+}
+
+function answer(print: boolean): void {
+  answerMissing?.(print)
+  answerMissing = null
+  missingImages.value = null
+}
+
+/** The first five names, and how many more. */
+function listNames(names: string[]): string {
+  const shown = names.slice(0, 5).map((n) => `"${n}"`)
+  const more = names.length - shown.length
+  return more > 0 ? `${shown.join(', ')} and ${more} more` : shown.join(', ')
+}
+
+const missingText = computed(() => {
+  const names = missingImages.value ?? []
+  const what =
+    names.length === 1
+      ? `The image "${names[0]}" could not be loaded.`
+      : `${names.length} images could not be loaded: ${listNames(names)}.`
+  return `${what} They print as a box with their name.`
+})
+
+function stopPrinting(): void {
+  printStop?.abort()
+  printStop = null
+  answer(false)
+}
+watch(() => props.id, stopPrinting)
+onBeforeUnmount(stopPrinting)
+
+/**
+ * Prints the rendered page, unsynced edits included, from a hidden iframe: the browser's dialog
+ * saves it as PDF or prints it. Also in edit-only mode, where no rendered page is on screen.
+ */
+async function printDocument(): Promise<void> {
+  if (printing.value) return
+  if (!ready.value || !page.value) {
+    notify.push('The page is still loading.')
+    return
+  }
+  printing.value = true
+  let printed = false
+  const stop = new AbortController()
+  printStop = stop
+  try {
+    const { printPage } = await import('@/services/printPage')
+    stop.signal.throwIfAborted()
+    const path = tree.path(props.id) || `${page.value.name}.md`
+    const folder = parentId.value
+    const result = await printPage({
+      text: text.value,
+      title: title.value,
+      header: {
+        title: title.value,
+        path,
+        changed: page.value.modtime,
+        ...(wikiUrl.value ? { url: wikiUrl.value } : {}),
+      },
+      pagePath: path,
+      wikiUrl: getConfig().wikiUrl || undefined,
+      resolve: (href) => {
+        const item = folder ? tree.resolve(folder, href) : undefined
+        return item?.type === 'resource' ? item : undefined
+      },
+      confirmMissing: askMissing,
+      signal: stop.signal,
+    })
+    // the frame stays while the dialog may be open (Firefox and Safari return from print() at
+    // once): leaving the page still takes it away
+    printed = result.printed
+  } catch (error) {
+    // the page was left, or printed again: nothing went wrong
+    if (!stop.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError'))
+      notify.error(error, 'Printing failed')
+  } finally {
+    printing.value = false
+    if (!printed && printStop === stop) printStop = null
+  }
+}
+
+/** Ctrl+P (⌘P on a Mac), as it is shown next to the menu item. */
+const printShortcut = shortcutLabel('Mod-p')
+
+/**
+ * Ctrl+P (⌘P on a Mac) prints the page as the menu does, not the app around it (`docs/pdf.md`).
+ * Not when the editor took the keys (Ctrl+P is a cursor key on a Mac) or a dialog is open.
+ */
+function onKeydown(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.altKey || event.shiftKey) return
+  // the letter P where the layout has Latin letters (also Dvorak, Colemak), else the key of P
+  const latin = /^[a-z]$/i.test(event.key)
+  if (latin ? event.key.toLowerCase() !== 'p' : event.code !== 'KeyP') return
+  if (isMac() ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return
+  if (document.querySelector('.v-overlay--active.v-dialog')) return
+  event.preventDefault()
+  void printDocument()
+}
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+
 /** Shares the page with a link that leads others to where this user is right now. */
 async function share(): Promise<void> {
   const url = joinLink(props.id, auth.user?.id, session.value?.me.value?.instanceId ?? instanceId())
@@ -700,6 +819,17 @@ async function share(): Promise<void> {
               @click="copyForAgent()"
             />
             <v-list-item
+              :prepend-icon="mdiPrinterOutline"
+              title="Print / save as PDF…"
+              :disabled="!ready || printing"
+              data-testid="print-document"
+              @click="printDocument()"
+            >
+              <template #append>
+                <span class="text-body-small text-medium-emphasis ms-4">{{ printShortcut }}</span>
+              </template>
+            </v-list-item>
+            <v-list-item
               v-if="wikiUrl"
               :prepend-icon="mdiOpenInNew"
               title="View in the wiki"
@@ -737,6 +867,12 @@ async function share(): Promise<void> {
       indeterminate
       aria-label="Uploading a file"
       data-testid="upload-progress"
+    />
+    <v-progress-linear
+      v-else-if="printing"
+      indeterminate
+      aria-label="Preparing the print"
+      data-testid="print-progress"
     />
 
     <div
@@ -861,6 +997,14 @@ async function share(): Promise<void> {
       :suggested="qrSuggested"
       @change="setQrKeys"
     />
+    <ConfirmDialog
+      :model-value="missingImages !== null"
+      title="Print anyway?"
+      :text="missingText"
+      confirm-text="Print"
+      @update:model-value="(open: boolean) => open || answer(false)"
+      @confirm="answer(true)"
+    />
     <HistoryDialog
       v-model="historyOpen"
       :document-id="id"
@@ -897,5 +1041,33 @@ async function share(): Promise<void> {
 }
 .document-view__editor {
   flex: 1 1 0;
+}
+</style>
+
+<style>
+/* Printing from the browser's menu: only the rendered page, as far as it is shown. Ctrl/Cmd+P
+   and the menu item print a document of their own instead (services/printPage.ts). */
+@media print {
+  .v-app-bar,
+  .v-navigation-drawer,
+  .v-bottom-navigation,
+  .v-snackbar,
+  .document-view__bar,
+  .document-view .v-divider,
+  .document-view .v-progress-linear,
+  .document-view__panes--split .document-view__pane--editor {
+    display: none !important;
+  }
+  .v-main {
+    padding: 0 !important;
+  }
+  .document-view,
+  .document-view__panes,
+  .document-view__pane,
+  .document-view .markdown-preview {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
 }
 </style>

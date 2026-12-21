@@ -1,0 +1,342 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  FONT_TIMEOUT_MS,
+  IMAGE_TIMEOUT_MS,
+  cssString,
+  prepareForPrint,
+  publishedUrl,
+  resolveWikiPath,
+} from './print'
+import type { PrintOptions } from './print'
+import { renderMarkdown } from './render'
+
+/** A rendered page in the document, as a client has it before printing. */
+function page(markdown: string): HTMLElement {
+  document.body.innerHTML = ''
+  const root = document.createElement('article')
+  root.className = 'markdown-preview'
+  root.innerHTML = renderMarkdown(markdown)
+  document.body.append(root)
+  return root
+}
+
+interface FakeFace {
+  family: string
+  load: ReturnType<typeof vi.fn>
+}
+
+/** `document.fonts`, which jsdom lacks; `ready` resolves when the test says so. */
+function fakeFonts(families: string[]) {
+  let finish!: () => void
+  const ready = new Promise<void>((resolve) => (finish = resolve))
+  const faces: FakeFace[] = families.map((family) => ({ family, load: vi.fn(async () => {}) }))
+  Object.defineProperty(document, 'fonts', {
+    configurable: true,
+    value: { ready, forEach: (callback: (face: FakeFace) => void) => faces.forEach(callback) },
+  })
+  return { faces, finish }
+}
+
+const hooks = (overrides: Partial<PrintOptions> = {}): PrintOptions => ({
+  resolveImage: async (src) => `blob:${src}`,
+  modelStill: async (src) => `blob:still-${src}`,
+  ...overrides,
+})
+
+/** Settles the image with this link once it has its picture. */
+async function settle(root: HTMLElement, src: string, outcome: 'load' | 'error'): Promise<void> {
+  let img: HTMLImageElement | null = null
+  await vi.waitFor(() => {
+    img = root.querySelector<HTMLImageElement>(`img[src="${src}"]`)
+    expect(img).not.toBeNull()
+  })
+  img!.dispatchEvent(new Event(outcome))
+}
+
+/** Whether the promise has settled, after the pending callbacks ran. */
+async function isSettled(promise: Promise<unknown>): Promise<boolean> {
+  let settled = false
+  void promise.then(() => (settled = true))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  return settled
+}
+
+afterEach(() => {
+  document.documentElement.lang = ''
+  delete (document as { fonts?: unknown }).fonts
+  document.head.innerHTML = ''
+  document.body.innerHTML = ''
+})
+
+describe('prepareForPrint', () => {
+  it('opens collapsible admonitions', async () => {
+    const root = page('??? note "Closed"\n    Inside\n\n???+ tip "Open"\n    Too')
+    expect(root.querySelector('details')?.open).toBe(false)
+    await prepareForPrint(root, hooks())
+    expect([...root.querySelectorAll('details')].map((d) => d.open)).toEqual([true, true])
+  })
+
+  it('waits for every image and the fonts', async () => {
+    const fonts = fakeFonts(['"MkDocs Print Sans"', 'MkDocs Print Mono', 'Roboto'])
+    const root = page('![One](a.png) ![Two](sub/b.jpg)')
+    const done = prepareForPrint(root, hooks())
+
+    await settle(root, 'blob:a.png', 'load')
+    expect(await isSettled(done)).toBe(false)
+    await settle(root, 'blob:sub/b.jpg', 'load')
+    expect(await isSettled(done)).toBe(false)
+    fonts.finish()
+    expect(await done).toEqual({ missingImages: [] })
+    // only the print fonts: the screen never asks for them
+    expect(fonts.faces.map((f) => f.load.mock.calls.length)).toEqual([1, 1, 0])
+  })
+
+  it('takes the link a client held back in data-resource-src', async () => {
+    const root = page('![Plan](plan.png)')
+    const img = root.querySelector('img')!
+    img.dataset.resourceSrc = img.getAttribute('src')!
+    img.removeAttribute('src')
+    const resolveImage = vi.fn(async (src: string) => `blob:${src}`)
+    const done = prepareForPrint(root, hooks({ resolveImage }))
+    await settle(root, 'blob:plan.png', 'load')
+    await done
+    expect(resolveImage).toHaveBeenCalledWith('plan.png')
+  })
+
+  it('reports images that are not there or fail, and puts a box in their place', async () => {
+    const root = page('![Garden](garden.jpg) ![](sub/my%20plan.png) ![Broken](broken.png)')
+    const done = prepareForPrint(
+      root,
+      hooks({ resolveImage: async (src) => (src === 'garden.jpg' ? null : `blob:${src}`) }),
+    )
+    await settle(root, 'blob:sub/my%20plan.png', 'load')
+    await settle(root, 'blob:broken.png', 'error')
+    expect(await done).toEqual({ missingImages: ['Garden', 'Broken'] })
+
+    const boxes = [...root.querySelectorAll('.print-image-missing')]
+    expect(boxes.map((b) => b.querySelector('.print-image-missing__name')?.textContent)).toEqual([
+      'Garden',
+      'Broken',
+    ])
+    expect(boxes[0]?.textContent).toBe('GardenImage not available')
+    expect(root.querySelectorAll('img')).toHaveLength(1)
+  })
+
+  it('names a failed image without alt text by its file name', async () => {
+    const root = page('![](sub/my%20plan.png)')
+    const done = prepareForPrint(root, hooks({ resolveImage: async () => null }))
+    expect(await done).toEqual({ missingImages: ['my plan.png'] })
+  })
+
+  it('counts a hook that throws as a missing image', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const root = page('![Plan](plan.png)')
+    const done = prepareForPrint(
+      root,
+      hooks({ resolveImage: () => Promise.reject(new Error('offline')) }),
+    )
+    expect(await done).toEqual({ missingImages: ['Plan'] })
+    expect(console.warn).toHaveBeenCalled()
+  })
+
+  it('shows 3D models as stills with their file name', async () => {
+    const root = page('![Bracket](parts/bracket.stl){ width="300" } ![](box.SCAD)')
+    const resolveImage = vi.fn(async (src: string) => `blob:${src}`)
+    const done = prepareForPrint(
+      root,
+      hooks({
+        resolveImage,
+        modelStill: async (src) => (src === 'box.SCAD' ? null : `blob:still-${src}`),
+      }),
+    )
+    await settle(root, 'blob:still-parts/bracket.stl', 'load')
+    expect(await done).toEqual({ missingImages: ['box.SCAD'] })
+    expect(resolveImage).not.toHaveBeenCalled()
+
+    const figure = root.querySelector('figure.print-model')!
+    expect(figure.querySelector('img')?.getAttribute('width')).toBe('300')
+    expect(figure.querySelector('img')?.alt).toBe('Bracket')
+    expect(figure.querySelector('figcaption')?.textContent).toBe('bracket.stl')
+    expect(root.querySelector('.print-image-missing')?.textContent).toContain('3D model')
+  })
+
+  it('points links to other pages at the published wiki', async () => {
+    const root = page(
+      [
+        '[Other](../Garden/Beds.md#roses) [Index](./) [File](plan.pdf) [Top](/index.md)',
+        '[Part](#part) [Web](https://example.com/x) https://example.com [Mail](mailto:a@b.de)',
+      ].join('\n'),
+    )
+    await prepareForPrint(
+      root,
+      hooks({ wikiUrl: 'https://wiki.example.com/', pagePath: 'House/Kitchen.md' }),
+    )
+    const links = [...root.querySelectorAll('a')].map((a) => ({
+      href: a.getAttribute('href'),
+      wiki: a.classList.contains('print-wiki-link'),
+      shown: a.classList.contains('print-url-shown'),
+    }))
+    expect(links).toEqual([
+      { href: 'https://wiki.example.com/Garden/Beds/#roses', wiki: true, shown: false },
+      { href: 'https://wiki.example.com/House/', wiki: true, shown: false },
+      { href: 'https://wiki.example.com/House/plan.pdf', wiki: true, shown: false },
+      { href: 'https://wiki.example.com/', wiki: true, shown: false },
+      { href: '#part', wiki: false, shown: false },
+      { href: 'https://example.com/x', wiki: false, shown: false },
+      // the text is the address already: it is not printed again
+      { href: 'https://example.com', wiki: false, shown: true },
+      { href: 'mailto:a@b.de', wiki: false, shown: false },
+    ])
+  })
+
+  it('keeps only the text of wiki links without a wiki address', async () => {
+    const root = page('[Other](../Garden/Beds.md) [Web](https://example.com)')
+    await prepareForPrint(root, hooks({ pagePath: 'House/Kitchen.md' }))
+    const [other, web] = root.querySelectorAll('a')
+    expect(other?.hasAttribute('href')).toBe(false)
+    expect(other?.textContent).toBe('Other')
+    expect(web?.getAttribute('href')).toBe('https://example.com')
+  })
+
+  it('adds the header block, with the title in the footer', async () => {
+    document.documentElement.lang = 'en-US'
+    const root = page('Some text')
+    await prepareForPrint(
+      root,
+      hooks({
+        header: {
+          title: 'Kitchen "Plan"',
+          path: 'House/Kitchen.md',
+          changed: '2026-12-21T12:00:00Z',
+          url: 'https://wiki.example.com/House/Kitchen/',
+        },
+      }),
+    )
+    const header = root.firstElementChild!
+    expect(header.matches('header.print-header')).toBe(true)
+    expect(header.querySelector('h1.print-header__title')?.textContent).toBe('Kitchen "Plan"')
+    const meta = [...header.querySelectorAll('.print-header__meta > span')].map(
+      (s) => s.textContent,
+    )
+    expect(meta).toEqual([
+      'House/Kitchen.md',
+      'Last changed December 21, 2026',
+      'https://wiki.example.com/House/Kitchen/',
+    ])
+    expect(header.querySelector('a')?.getAttribute('href')).toBe(
+      'https://wiki.example.com/House/Kitchen/',
+    )
+    expect(document.head.querySelector('style[data-print="footer"]')?.textContent).toContain(
+      `@bottom-left { content: ${cssString('Kitchen "Plan"')};`,
+    )
+  })
+
+  it('moves a heading that says the title into the header instead of printing it twice', async () => {
+    const root = page('---\ntitle: Kitchen\ntags: [house]\n---\n# Kitchen\n\nText')
+    await prepareForPrint(root, hooks({ header: { title: 'Kitchen', path: 'Kitchen.md' } }))
+    expect(root.querySelectorAll('h1')).toHaveLength(1)
+    expect(root.querySelector<HTMLElement>('.print-header h1')?.dataset.sourceLine).toBe('0')
+
+    const plain = page('# Kitchen\n\nText')
+    await prepareForPrint(plain, hooks({ header: { title: 'Kitchen', path: 'Kitchen.md' } }))
+    expect(plain.querySelector('.print-header h2#kitchen')).not.toBeNull()
+    expect(plain.querySelectorAll('h1, h2')).toHaveLength(1)
+  })
+
+  it('adds no header block without a header', async () => {
+    const root = page('# Kitchen\n\nText')
+    await prepareForPrint(root, hooks())
+    expect(root.querySelector('.print-header')).toBeNull()
+    expect(document.head.querySelector('style[data-print]')).toBeNull()
+  })
+})
+
+describe('prepareForPrint deadlines', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('gives up on an image whose hook never answers', async () => {
+    vi.useFakeTimers()
+    const root = page('![Stalled](stalled.jpg) ![Model](part.stl)')
+    const done = prepareForPrint(
+      root,
+      hooks({ resolveImage: () => new Promise(() => {}), modelStill: () => new Promise(() => {}) }),
+    )
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS - 1)
+    expect(await isSettledFake(done)).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await done).toEqual({ missingImages: ['Stalled', 'Model'] })
+    expect(root.querySelectorAll('.print-image-missing')).toHaveLength(2)
+  })
+
+  it('gives up on an image that never loads, hook and loading together', async () => {
+    vi.useFakeTimers()
+    const root = page('![Slow](slow.jpg)')
+    const done = prepareForPrint(
+      root,
+      hooks({
+        resolveImage: () =>
+          new Promise((resolve) => setTimeout(() => resolve('blob:slow'), IMAGE_TIMEOUT_MS / 2)),
+      }),
+    )
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS / 2)
+    expect(root.querySelector('img')?.getAttribute('src')).toBe('blob:slow')
+    // no load, no error
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS / 2)
+    expect(await done).toEqual({ missingImages: ['Slow'] })
+  })
+
+  it('prints with fallback fonts when the fonts never get ready', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    fakeFonts(['MkDocs Print Sans'])
+    const done = prepareForPrint(page('Text'), hooks())
+    await vi.advanceTimersByTimeAsync(FONT_TIMEOUT_MS)
+    expect(await done).toEqual({ missingImages: [] })
+    expect(console.warn).toHaveBeenCalled()
+  })
+})
+
+/** `isSettled` for fake timers: lets the pending callbacks run without waiting. */
+async function isSettledFake(promise: Promise<unknown>): Promise<boolean> {
+  let settled = false
+  void promise.then(() => (settled = true))
+  await vi.advanceTimersByTimeAsync(0)
+  return settled
+}
+
+describe('cssString', () => {
+  it('escapes everything that could end the string or the rule', () => {
+    expect(cssString('Kitchen 2')).toBe('"Kitchen\\20 2"')
+    expect(cssString('Küche')).toBe('"K\\fc che"')
+    // a form feed is a line break to CSS: it would end the string, and the rest became rules
+    const evil = cssString('a"\\\f} @import url(//x.example/y.css); "\n')
+    expect(evil.slice(1, -1)).toMatch(/^[A-Za-z0-9\\ ]*$/)
+  })
+})
+
+describe('publishedUrl', () => {
+  const url = (pagePath: string, href: string) =>
+    publishedUrl('https://wiki.example.com', pagePath, href)
+
+  it('serves pages as folders, index and README pages as their folder', () => {
+    expect(url('A/B.md', 'C.md')).toBe('https://wiki.example.com/A/C/')
+    expect(url('A/B.md', '../index.md')).toBe('https://wiki.example.com/')
+    expect(url('A/B.md', 'Sub/README.md#x')).toBe('https://wiki.example.com/A/Sub/#x')
+    expect(url('A/B.md', 'my%20page.md')).toBe('https://wiki.example.com/A/my%20page/')
+  })
+
+  it('serves other files and folders as they are', () => {
+    expect(url('A/B.md', 'img/plan.png')).toBe('https://wiki.example.com/A/img/plan.png')
+    expect(url('A/B.md', '../C/')).toBe('https://wiki.example.com/C/')
+    expect(url('B.md', '/A/x.pdf?download')).toBe('https://wiki.example.com/A/x.pdf')
+  })
+
+  it('has none for links out of the wiki', () => {
+    expect(resolveWikiPath('A/B.md', '../../x.md')).toBeNull()
+    expect(url('A/B.md', '../../x.md')).toBeNull()
+  })
+})

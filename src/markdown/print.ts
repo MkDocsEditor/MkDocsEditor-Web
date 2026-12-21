@@ -1,0 +1,389 @@
+/**
+ * Gets a rendered page ready for printing (`docs/pdf.md` of the backend, section 4), for the web
+ * client and the Android app (`window.MkDocsRenderer.prepareForPrint` of the renderer bundle).
+ * `print.css` holds the look; this does what CSS cannot. Where the pictures come from is left to
+ * the client, through the hooks of `PrintOptions`.
+ */
+
+/** The header block above the page: title, then path, last change and address in small print. */
+export interface PrintHeader {
+  /** The page name as MkDocs shows it. */
+  title: string
+  /** Path of the page in the wiki, e.g. `Kitchen/Recipes.md`. */
+  path: string
+  /** Last change, an ISO 8601 time (the document's `modtime`), shown as a date. */
+  changed?: string
+  /** Published address of the page (`wikiUrl` joined with the document's `url`). */
+  url?: string
+}
+
+export interface PrintOptions {
+  /**
+   * The picture to show for an image of the text: a URL the document can load, or null when
+   * there is none (offline and never downloaded). `src` is the image's link as the text has it:
+   * its `data-resource-src` when the client held the `src` back, else its `src`. Called for
+   * every image, also for web addresses; the identity is fine where the document loads `src`
+   * itself (Android's request interception).
+   */
+  resolveImage(src: string): Promise<string | null>
+  /** A still of a 3D model (`.stl`, `.scad`) to show in place of its viewer, or null. */
+  modelStill(src: string): Promise<string | null>
+  /** The header block; left out when not given. Its title also goes into the page footer. */
+  header?: PrintHeader
+  /**
+   * Address of the published wiki. Links to other pages of the wiki point there in the print;
+   * without it they lose their link and keep their text.
+   */
+  wikiUrl?: string
+  /**
+   * Path of the page in the wiki (`Kitchen/Recipes.md`), which relative links start from.
+   * Defaults to the header's path.
+   */
+  pagePath?: string
+}
+
+export interface PrintResult {
+  /** The alt texts (else the file names) of the images that could not be loaded. */
+  missingImages: string[]
+}
+
+/**
+ * How long an image may take before it counts as missing: its hook, loading and decoding
+ * together. A stalled download must not keep the print from starting.
+ */
+export const IMAGE_TIMEOUT_MS = 30_000
+
+/** How long the fonts may take to load; the print then uses a fallback font. */
+export const FONT_TIMEOUT_MS = 10_000
+
+/** Resolves with `fallback` when the promise takes longer than `ms`. */
+function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<T>((resolve) => (timer = setTimeout(() => resolve(fallback), ms)))
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+}
+
+/** The font families of `print.css`, loaded before printing. */
+const PRINT_FONTS = ['MkDocs Print Sans', 'MkDocs Print Mono']
+
+const MODEL_EXTENSIONS = ['stl', 'scad']
+
+/** A link with a scheme (`https:`, `mailto:`, `data:`) or protocol relative: not into the wiki. */
+function isExternal(href: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//')
+}
+
+/** The path part of a link, without query and fragment, decoded where possible. */
+function linkPath(href: string): string {
+  const path = href.replace(/[?#].*$/, '')
+  try {
+    return decodeURIComponent(path)
+  } catch {
+    return path
+  }
+}
+
+function fileName(src: string): string {
+  return linkPath(src).split('/').filter(Boolean).pop() ?? src
+}
+
+function extensionOf(src: string): string {
+  const name = fileName(src)
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
+}
+
+/**
+ * Resolves a relative link of a page at `pagePath` to a path in the wiki, as MkDocs does: from
+ * the page's folder, `/` from the top of the wiki. Null when it leaves the wiki.
+ */
+export function resolveWikiPath(pagePath: string, href: string): string | null {
+  const path = linkPath(href)
+  const parts = path.startsWith('/') ? [] : pagePath.split('/').slice(0, -1)
+  for (const part of path.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (parts.length === 0) return null
+      parts.pop()
+    } else parts.push(part)
+  }
+  return parts.join('/')
+}
+
+/**
+ * The published address of a link to something in the wiki, with its fragment, as MkDocs serves
+ * it (`use_directory_urls`): a page at its path without `.md` as a folder, `index.md` and
+ * `README.md` as their folder, other files as they are.
+ */
+export function publishedUrl(wikiUrl: string, pagePath: string, href: string): string | null {
+  const path = resolveWikiPath(pagePath, href)
+  if (path === null) return null
+  const hash = /#.*$/.exec(href)?.[0] ?? ''
+  const segments = path.split('/').filter(Boolean)
+  let folder = linkPath(href).endsWith('/')
+  if (/\.md$/i.test(path)) {
+    // `index.md` and `README.md` are the page of their folder
+    const name = segments.pop()!.replace(/\.md$/i, '')
+    if (name !== 'index' && name !== 'README') segments.push(name)
+    folder = true
+  }
+  const encoded = segments.map((s) => encodeURIComponent(s)).join('/')
+  const tail = folder && encoded ? `${encoded}/` : encoded
+  return `${wikiUrl.replace(/\/+$/, '')}/${tail}${hash}`
+}
+
+/** Opens collapsible admonitions: CSS cannot. */
+function openDetails(root: HTMLElement): void {
+  for (const details of root.querySelectorAll('details')) details.open = true
+}
+
+/**
+ * Links to other pages of the wiki: to the published page with `wikiUrl`, else plain text. The
+ * address they had would point into the client (Android's made-up origin, the web app).
+ */
+function rewriteLinks(root: HTMLElement, wikiUrl: string | undefined, pagePath: string): void {
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    const href = anchor.dataset.wikiHref ?? anchor.getAttribute('href') ?? ''
+    if (!href || href.startsWith('#')) continue
+    if (isExternal(href)) {
+      // the address is printed after the text, unless the text is the address
+      const text = anchor.textContent?.trim() ?? ''
+      if (text === href || text === href.replace(/^[a-z]+:\/\//i, '').replace(/\/$/, ''))
+        anchor.classList.add('print-url-shown')
+      continue
+    }
+    const url = wikiUrl ? publishedUrl(wikiUrl, pagePath, href) : null
+    if (url) {
+      anchor.setAttribute('href', url)
+      anchor.classList.add('print-wiki-link')
+    } else {
+      anchor.removeAttribute('href')
+    }
+  }
+}
+
+/** A box in place of a picture that could not be loaded; CSS cannot write on a failed image. */
+function missingBox(doc: Document, name: string, reason: string): HTMLElement {
+  const box = doc.createElement('span')
+  box.className = 'print-image-missing'
+  const label = doc.createElement('span')
+  label.className = 'print-image-missing__name'
+  label.textContent = name
+  box.append(label, reason)
+  return box
+}
+
+/** Resolves when the image has loaded (true) or failed (false); `loadImages` sets the deadline. */
+function loaded(img: HTMLImageElement): Promise<boolean> {
+  if (img.complete && img.getAttribute('src')) {
+    // an SVG without a size has no natural width; decoding tells a broken image apart
+    if (typeof img.decode !== 'function') return Promise.resolve(img.naturalWidth > 0)
+    return img.decode().then(
+      () => true,
+      () => false,
+    )
+  }
+  return new Promise((resolve) => {
+    const done = (ok: boolean) => {
+      img.removeEventListener('load', onLoad)
+      img.removeEventListener('error', onError)
+      resolve(ok)
+    }
+    const onLoad = () => done(true)
+    const onError = () => done(false)
+    img.addEventListener('load', onLoad)
+    img.addEventListener('error', onError)
+  })
+}
+
+/** Loads the picture of an image of the text; false when there is none. */
+async function showImage(
+  img: HTMLImageElement,
+  src: string,
+  url: () => Promise<string | null>,
+): Promise<boolean> {
+  let resolved: string | null
+  try {
+    resolved = await url()
+  } catch (error) {
+    console.warn(`prepareForPrint: no picture for ${src}`, error)
+    resolved = null
+  }
+  if (!resolved) return false
+  img.loading = 'eager'
+  if (img.getAttribute('src') !== resolved) img.setAttribute('src', resolved)
+  return loaded(img)
+}
+
+/** Loads every image, models as stills; the names of those that failed, each with a box. */
+async function loadImages(root: HTMLElement, options: PrintOptions): Promise<string[]> {
+  const doc = root.ownerDocument
+  const images = [...root.querySelectorAll<HTMLImageElement>('img')]
+  const results = await Promise.all(
+    images.map(async (img) => {
+      const src = img.dataset.resourceSrc ?? img.getAttribute('src') ?? ''
+      const name = img.alt.trim() || fileName(src)
+      const model = MODEL_EXTENSIONS.includes(extensionOf(src)) && !isExternal(src)
+      if (model) {
+        // the still stands in for the viewer, with the file name below it
+        const figure = doc.createElement('figure')
+        figure.className = 'print-model'
+        const still = doc.createElement('img')
+        still.alt = img.alt
+        for (const attr of ['width', 'height']) {
+          const value = img.getAttribute(attr)
+          if (value) still.setAttribute(attr, value)
+        }
+        const caption = doc.createElement('figcaption')
+        caption.textContent = fileName(src)
+        figure.append(still, caption)
+        img.replaceWith(figure)
+        const shown = showImage(still, src, () => options.modelStill(src))
+        if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+        figure.replaceWith(missingBox(doc, name, 'Picture of the 3D model not available'))
+        return name
+      }
+      const shown = showImage(img, src, () => options.resolveImage(src))
+      if (await withDeadline(shown, IMAGE_TIMEOUT_MS, false)) return null
+      img.replaceWith(missingBox(doc, name, 'Image not available'))
+      return name
+    }),
+  )
+  return results.filter((name): name is string => name !== null)
+}
+
+/** Loads the print fonts, which the screen never asks for, and waits for all fonts. */
+async function loadFonts(doc: Document): Promise<void> {
+  const ready = await withDeadline(
+    fontsLoaded(doc).then(() => true),
+    FONT_TIMEOUT_MS,
+    false,
+  )
+  // the print then uses a fallback font
+  if (!ready) console.warn(`prepareForPrint: the fonts took longer than ${FONT_TIMEOUT_MS} ms`)
+}
+
+async function fontsLoaded(doc: Document): Promise<void> {
+  const fonts = doc.fonts as FontFaceSet | undefined
+  if (!fonts) return
+  const faces: FontFace[] = []
+  fonts.forEach((face) => {
+    if (PRINT_FONTS.includes(face.family.replace(/^["']|["']$/g, ''))) faces.push(face)
+  })
+  await Promise.all(
+    faces.map((face) =>
+      face.load().catch((error: unknown) => {
+        // the print then uses a fallback font
+        console.warn(`prepareForPrint: font ${face.family} did not load`, error)
+      }),
+    ),
+  )
+  await fonts.ready
+}
+
+function formatDate(iso: string, doc: Document): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  const locale = doc.documentElement.lang || undefined
+  return date.toLocaleDateString(locale, { year: 'numeric', month: 'long', day: 'numeric' })
+}
+
+/** The text of a heading without its permalink. */
+function headingText(heading: Element): string {
+  const copy = heading.cloneNode(true) as Element
+  for (const extra of copy.querySelectorAll('.headerlink, .md-status')) extra.remove()
+  return copy.textContent?.trim() ?? ''
+}
+
+/**
+ * The heading the page starts with, when it says the title: it moves into the header block, so
+ * the title is not printed twice. Only the front matter's warning and tags may come before it.
+ */
+function leadingTitle(root: HTMLElement, title: string): HTMLElement | null {
+  for (const child of root.children) {
+    if (child.matches('h1, h2'))
+      return headingText(child) === title.trim() ? (child as HTMLElement) : null
+    if (!child.matches('.md-meta-error, .md-tags')) return null
+  }
+  return null
+}
+
+function addHeader(root: HTMLElement, header: PrintHeader): void {
+  const doc = root.ownerDocument
+  const block = doc.createElement('header')
+  block.className = 'print-header'
+  let title = leadingTitle(root, header.title)
+  if (!title) {
+    title = doc.createElement('h1')
+    title.textContent = header.title
+  }
+  title.classList.add('print-header__title')
+  const meta = doc.createElement('p')
+  meta.className = 'print-header__meta'
+  const part = (text: string, href?: string) => {
+    const span = doc.createElement('span')
+    if (href) {
+      const link = doc.createElement('a')
+      link.href = href
+      link.textContent = text
+      link.className = 'print-url-shown'
+      span.append(link)
+    } else span.textContent = text
+    meta.append(span)
+  }
+  if (header.path) part(header.path)
+  if (header.changed) part(`Last changed ${formatDate(header.changed, doc)}`)
+  if (header.url) part(header.url, header.url)
+  block.append(title)
+  if (meta.childElementCount > 0) block.append(meta)
+  root.prepend(block)
+}
+
+/**
+ * A CSS string of any text: every character but letters and digits as a hex escape, so that no
+ * title ends the string or the rule (a quote, a backslash, a line break, also a form feed).
+ */
+export function cssString(text: string): string {
+  let escaped = ''
+  for (const char of text.replace(/[\n\r\f]+/g, ' ')) {
+    escaped += /^[A-Za-z0-9]$/.test(char) ? char : `\\${char.codePointAt(0)!.toString(16)} `
+  }
+  return `"${escaped}"`
+}
+
+/**
+ * The page title in the footer of every page; CSS cannot know it. One for the whole document:
+ * a print of several pages (folder PDFs) needs a title per page instead.
+ */
+function addFooterTitle(doc: Document, title: string): void {
+  const style = doc.createElement('style')
+  style.dataset.print = 'footer'
+  style.textContent =
+    `@media print { @page { @bottom-left { content: ${cssString(title)}; ` +
+    `font-family: 'MkDocs Print Sans', sans-serif; font-size: 9pt; color: #5f6368; } } }`
+  doc.head.append(style)
+}
+
+/**
+ * Gets a rendered page ready for printing, in place: opens collapsible admonitions, rewrites the
+ * links to other wiki pages, adds the header block, loads every image (3D models as stills) and
+ * the print fonts. Images that cannot be loaded become a box with their name.
+ *
+ * `root` is the element with the class `markdown-preview` that holds the page, in the document
+ * that is printed. Resolves when all images have loaded or failed and the fonts are ready; then
+ * the client calls `print()`. Call it once per rendered page.
+ */
+export async function prepareForPrint(
+  root: HTMLElement,
+  options: PrintOptions,
+): Promise<PrintResult> {
+  const doc = root.ownerDocument
+  openDetails(root)
+  rewriteLinks(root, options.wikiUrl, options.pagePath ?? options.header?.path ?? '')
+  if (options.header) {
+    addHeader(root, options.header)
+    addFooterTitle(doc, options.header.title)
+  }
+  const [missingImages] = await Promise.all([loadImages(root, options), loadFonts(doc)])
+  return { missingImages }
+}

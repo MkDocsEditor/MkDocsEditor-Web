@@ -8,3 +8,5 @@ public
 .github/ISSUE_TEMPLATE
 .github/*.yml
 dist-e2e
+# the print fixture keeps the exact MkDocs syntax it tests
+src/test/data/print

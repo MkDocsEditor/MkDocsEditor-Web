@@ -10,6 +10,7 @@ import { JSDOM } from 'jsdom'
 
 const script = readFileSync('dist-preview/mkdocs-renderer.js', 'utf8')
 const css = readFileSync('dist-preview/mkdocs-renderer.css', 'utf8')
+const printCss = readFileSync('dist-preview/mkdocs-renderer-print.css', 'utf8')
 
 assert.doesNotMatch(script, /\bimport\s*\(/, 'the script must not load chunks')
 assert.doesNotMatch(script, /^\s*(import|export)\s/m, 'the script must not be a module')
@@ -110,8 +111,53 @@ for (const language of [
   assert.ok(fence.includes(`class="language-${language}"`), `highlights ${language}`)
 }
 
-assert.match(css, /\.markdown-preview/)
-assert.doesNotMatch(css, /--v-/, 'the stylesheet must not depend on Vuetify')
-assert.doesNotMatch(css, /overflow-y|height:\s*100%/, 'the layout belongs to the clients')
+// printing (print.ts): a page without images, so jsdom needs to load nothing
+const printed = window.document.createElement('div')
+printed.className = 'markdown-preview'
+printed.innerHTML = window.MkDocsRenderer.renderMarkdown(
+  '# Title\n\n??? note "Closed"\n    Inside\n\n[Other](../Other/Page.md#part) [Web](https://example.com)',
+)
+window.document.body.append(printed)
+const result = await window.MkDocsRenderer.prepareForPrint(printed, {
+  resolveImage: async (src) => src,
+  modelStill: async () => null,
+  header: { title: 'Title', path: 'Folder/Page.md', changed: '2026-12-21T10:00:00Z' },
+  wikiUrl: 'https://wiki.example.com',
+})
+// an array of the page's realm
+assert.equal(result.missingImages.length, 0)
+assert.ok(printed.querySelector('details')?.open, 'collapsible admonitions print open')
+assert.equal(
+  printed.querySelector('a.print-wiki-link')?.getAttribute('href'),
+  'https://wiki.example.com/Other/Page/#part',
+)
+assert.equal(printed.querySelector('.print-header h2')?.textContent, 'Title¶', 'title not twice')
+printed.remove()
 
-console.log('preview bundle ok:', script.length, 'bytes of script,', css.length, 'bytes of css')
+assert.match(css, /\.markdown-preview/)
+assert.doesNotMatch(css, /@font-face|@media print/, 'printing has a stylesheet of its own')
+assert.ok(css.length < 20_000, 'every preview loads this stylesheet: keep it small')
+for (const sheet of [css, printCss]) {
+  assert.doesNotMatch(sheet, /url\((?!data:)/, 'the stylesheets load nothing')
+  assert.doesNotMatch(sheet, /--v-/, 'the stylesheets must not depend on Vuetify')
+  assert.doesNotMatch(sheet, /overflow-y|height:\s*100%/, 'the layout belongs to the clients')
+}
+
+// the print stylesheet, which only the print template loads: everything under @media print but
+// its fonts, which are inlined
+assert.match(printCss, /^@media print\{/, 'the print rules apply only on paper')
+assert.match(printCss, /\.markdown-preview/)
+assert.match(printCss, /@page\{/)
+const faces = printCss.match(/@font-face\{[^}]*\}/g) ?? []
+assert.equal(faces.length, 12, 'Noto Sans (4 styles) and Noto Sans Mono (2), Latin and Latin-Ext')
+for (const face of faces) assert.match(face, /url\(data:font\/woff2;base64,/, 'fonts are inlined')
+
+console.log(
+  'preview bundle ok:',
+  script.length,
+  'bytes of script,',
+  css.length,
+  'bytes of css,',
+  printCss.length,
+  'bytes of print css',
+)
