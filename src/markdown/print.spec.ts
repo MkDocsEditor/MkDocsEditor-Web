@@ -4,8 +4,10 @@ import {
   FONT_TIMEOUT_MS,
   IMAGE_CONCURRENCY,
   IMAGE_TIMEOUT_MS,
+  RESOLVE_TIMEOUT_MS,
   countPrintImages,
   cssString,
+  holdImagesForPrint,
   prepareFolderForPrint,
   prepareForPrint,
   publishedUrl,
@@ -397,10 +399,10 @@ describe('prepareForPrint deadlines', () => {
     expect(asked).toHaveLength(IMAGE_CONCURRENCY)
     // the first ones give up; their slots go to the others, which get their full time
     active = 0
-    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS)
+    await vi.advanceTimersByTimeAsync(RESOLVE_TIMEOUT_MS)
     expect(asked).toHaveLength(count)
     expect(await isSettledFake(done)).toBe(false)
-    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS)
+    await vi.advanceTimersByTimeAsync(RESOLVE_TIMEOUT_MS)
     expect((await done).missingImages).toHaveLength(count)
     expect(most).toBe(IMAGE_CONCURRENCY)
     expect(progress[0]).toEqual([0, count])
@@ -414,28 +416,62 @@ describe('prepareForPrint deadlines', () => {
       root,
       hooks({ resolveImage: () => new Promise(() => {}), modelStill: () => new Promise(() => {}) }),
     )
-    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS - 1)
+    await vi.advanceTimersByTimeAsync(RESOLVE_TIMEOUT_MS - 1)
     expect(await isSettledFake(done)).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
     expect(await done).toEqual({ missingImages: ['Stalled', 'Model'] })
     expect(root.querySelectorAll('.print-image-missing')).toHaveLength(2)
   })
 
-  it('gives up on an image that never loads, hook and loading together', async () => {
+  it('gives loading its own time after a slow hook, so a fallback to the original fits', async () => {
     vi.useFakeTimers()
-    const root = page('![Slow](slow.jpg)')
+    const root = page('![Slow](slow.jpg) ![Stuck](stuck.jpg)')
+    // a thumbnail that timed out, then the original: longer than one download may take
+    const late = IMAGE_TIMEOUT_MS + 5_000
     const done = prepareForPrint(
       root,
       hooks({
-        resolveImage: () =>
-          new Promise((resolve) => setTimeout(() => resolve('blob:slow'), IMAGE_TIMEOUT_MS / 2)),
+        resolveImage: (src) =>
+          new Promise((resolve) => setTimeout(() => resolve(`blob:${src}`), late)),
       }),
     )
-    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS / 2)
-    expect(root.querySelector('img')?.getAttribute('src')).toBe('blob:slow')
-    // no load, no error
-    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS / 2)
-    expect(await done).toEqual({ missingImages: ['Slow'] })
+    await vi.advanceTimersByTimeAsync(late)
+    // not settle(): its waitFor moves fake time on
+    root.querySelector('img[src="blob:slow.jpg"]')!.dispatchEvent(new Event('load'))
+    // the other never loads nor fails: it has its own time from here
+    await vi.advanceTimersByTimeAsync(IMAGE_TIMEOUT_MS - 1)
+    expect(await isSettledFake(done)).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await done).toEqual({ missingImages: ['Stuck'] })
+  })
+
+  it('asks for no more pictures once stopped, and rejects', async () => {
+    vi.useFakeTimers()
+    const stop = new AbortController()
+    const pages = folder({
+      'A/One.md': Array.from(
+        { length: IMAGE_CONCURRENCY * 2 },
+        (_, i) => `![P${i}](p${i}.jpg)`,
+      ).join(' '),
+    })
+    let asked = 0
+    const done = prepareFolderForPrint({
+      resolveImage: () => {
+        asked++
+        return new Promise((resolve) => setTimeout(() => resolve(null), 1_000))
+      },
+      modelStill: async () => null,
+      folder: { title: 'A', path: 'A' },
+      pages,
+      signal: stop.signal,
+    })
+    const failure = done.catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toBe(IMAGE_CONCURRENCY)
+    stop.abort()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await failure).toMatchObject({ name: 'AbortError' })
+    expect(asked).toBe(IMAGE_CONCURRENCY)
   })
 
   it('prints with fallback fonts when the fonts never get ready', async () => {
@@ -470,6 +506,23 @@ describe('renderForPrint', () => {
     ])
     expect(countPrintImages(html)).toBe(3)
     expect(countPrintImages(renderForPrint('no pictures'))).toBe(0)
+  })
+
+  it('also holds back srcset, the sources of a picture and video posters', () => {
+    const template = document.createElement('template')
+    template.innerHTML = holdImagesForPrint(
+      '<picture><source srcset="big.webp 2x" type="image/webp"><img src="a.png" srcset="a2.png 2x"></picture>' +
+        '<video poster="still.jpg" controls></video>',
+    )
+    const content = template.content
+    expect(content.querySelector('source')?.hasAttribute('srcset')).toBe(false)
+    expect(content.querySelector('source')?.getAttribute('data-resource-srcset')).toBe(
+      'big.webp 2x',
+    )
+    const img = content.querySelector('img')!
+    expect([img.getAttribute('src'), img.getAttribute('srcset')]).toEqual([null, null])
+    expect(img.dataset.resourceSrc).toBe('a.png')
+    expect(content.querySelector('video')?.hasAttribute('poster')).toBe(false)
   })
 })
 

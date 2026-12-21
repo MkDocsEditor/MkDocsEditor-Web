@@ -19,8 +19,11 @@ const doc = (id: string, modtime = '2026-03-01T00:00:00Z'): DocumentModel => ({
   url: `${id}/`,
 })
 
-/** A server whose pages say where they come from, or that is out of reach; `gone` are 404. */
-function server(reachable = true, gone: string[] = []) {
+/**
+ * A server whose pages say where they come from, or that is out of reach; `gone` are 404,
+ * `refused` 401.
+ */
+function server(reachable = true, gone: string[] = [], refused: string[] = []) {
   const mock = createFetchMock({})
   const signals: (AbortSignal | undefined)[] = []
   const fetchFn = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -29,6 +32,8 @@ function server(reachable = true, gone: string[] = []) {
     if (!reachable) throw new TypeError('Failed to fetch')
     const id = /\/document\/([^/]+)\/content/.exec(String(input))?.[1]
     if (id && gone.includes(id)) return new Response('{"error":"not found"}', { status: 404 })
+    if (id && refused.includes(id))
+      return new Response('{"error":"not signed in"}', { status: 401 })
     return id ? new Response(`server ${id}`) : response
   }
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn }))
@@ -114,6 +119,19 @@ describe('folderTexts', () => {
     expect(fetched()).toEqual(['gone', 'there'])
     // Cancel stops the request too
     expect(signals.every((signal) => signal === stop.signal)).toBe(true)
+  })
+
+  it('asks for no more pages once the server refused one, and keeps what it has', async () => {
+    const { fetched } = server(true, [], ['first'])
+    await wikiCopy().putPage('stored', { text: 'stored text', modtime: '2026-01-01T00:00:00Z' })
+    const result = await folderTexts([doc('first'), doc('later'), doc('stored')])
+    expect(fetched()).toEqual(['first'])
+    expect(result.unavailable.map((u) => [u.document.id, u.reason])).toEqual([
+      ['first', 'refused'],
+      ['later', 'refused'],
+    ])
+    // an older stored text is better than none
+    expect(result.texts.get('stored')).toBe('stored text')
   })
 
   it('stops with the signal', async () => {

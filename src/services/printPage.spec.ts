@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
+import { IMAGE_CONCURRENCY } from '@/markdown/print'
 import type { ResourceModel } from '@/api'
 import { createFetchMock } from '@/test/fetchMock'
 
@@ -237,6 +238,37 @@ describe('printPage', () => {
     stop.abort()
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
     expect(frames()).toHaveLength(0)
+  })
+
+  it('asks for no more pictures of a folder once it is stopped', async () => {
+    // the downloads answer only when they are stopped
+    const fetchFn = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) =>
+          init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)),
+        ),
+    )
+    setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: fetchFn as typeof fetch }))
+    const resolve = vi.fn(() => resource({}))
+    const stop = new AbortController()
+    const count = IMAGE_CONCURRENCY * 2
+    const pending = printFolder({
+      folder: { title: 'Kitchen', path: 'Kitchen' },
+      pages: [
+        {
+          text: Array.from({ length: count }, (_, i) => `![P${i}](p${i}.jpg)`).join(' '),
+          header: { title: 'A', path: 'A.md' },
+        },
+      ],
+      resolve,
+      signal: stop.signal,
+    })
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(IMAGE_CONCURRENCY))
+    stop.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await new Promise((done) => setTimeout(done, 0))
+    expect(resolve).toHaveBeenCalledTimes(IMAGE_CONCURRENCY)
+    expect(fetchFn).toHaveBeenCalledTimes(IMAGE_CONCURRENCY)
   })
 
   it('prepares its own pages, not page elements a page brings in its HTML', async () => {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
 import type { DocumentModel, SectionModel } from '@/api'
+import { renderForPrint } from '@/markdown/print'
 import type { FolderTexts } from '@/stores/folderTexts'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useNotifyStore } from '@/stores/notify'
@@ -91,7 +92,11 @@ describe('PrintFolderDialog', () => {
     await vi.waitFor(() => expect(printFolder).toHaveBeenCalledTimes(1))
     const options = printFolder.mock.calls[0]![0] as {
       folder: { title: string; path: string }
-      pages: { text: string; header: { title: string; path: string; url?: string } }[]
+      pages: {
+        text: string
+        html?: string
+        header: { title: string; path: string; url?: string }
+      }[]
       resolve(href: string): unknown
     }
     expect(options.folder).toEqual({ title: 'Rezepte', path: 'Rezepte' })
@@ -100,6 +105,10 @@ describe('PrintFolderDialog', () => {
       ['Kürbissuppe', 'Rezepte/Kürbissuppe.md'],
     ])
     expect(options.pages[0]!.text).toBe(TEXTS['d-apfel'])
+    // rendered once, when the dialog counted the images
+    expect(options.pages.map((p) => p.html)).toEqual(
+      options.pages.map((p) => renderForPrint(p.text)),
+    )
     // images arrive by their path from the top of the wiki
     expect(options.resolve('/Rezepte/Kuchen/apfel.png')).toMatchObject({ id: 'r-apfel' })
     await vi.waitFor(() => expect(actions.printingFolder).toBeNull())
