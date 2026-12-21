@@ -1,0 +1,5 @@
+# The linters of the workflow files, for the workflow-lint job in ci.yml.
+actionlint-py==1.7.12.25
+# actionlint checks the run: scripts with it; pinned here because the runner images change theirs
+shellcheck-py==0.12.0.1
+zizmor==1.33.1
