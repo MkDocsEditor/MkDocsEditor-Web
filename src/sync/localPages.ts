@@ -29,7 +29,7 @@ import { isPlaceholderEpoch, landedElsewhere, pageQueue, placeholderEpoch } from
 import type { PageChange, StagedPage } from './pageQueue'
 import { toBase64 } from './protocol'
 import { refusedForGood } from './refusals'
-import { linksOf, rememberRenamed } from './renamedItems'
+import { MAX_DOCUMENTS, rememberRenamed, unsentLinks } from './renamedItems'
 import {
   TAB_ID,
   askForPersistence,
@@ -61,8 +61,6 @@ const RENEW_REASONS = ['foreign-reservation', 'id-exists', 'changed']
 const LATER_REASONS = ['internal', 'quota']
 /** How often a discard asks the server, or follows an item to its new id, before it gives up. */
 const MAX_DISCARD_ROUNDS = 5
-/** The pages an item may name (`documents`). */
-const MAX_DOCUMENTS = 100
 /** A page registered this soon after it was created has no links from other pages to look for. */
 const JUST_CREATED_MS = 5_000
 /**
@@ -295,7 +293,7 @@ interface Prepared {
 }
 
 /**
- * The pages of this browser that link to the new `pages`, with the actor of their copy, by
+ * The pages of this browser that link to the new `pages`, with the actors of their edits, by
  * reservation id: when a name is taken, the server rewrites exactly their links
  * (`docs/offline-resources.md` section 8).
  */
@@ -318,12 +316,12 @@ async function linkingPages(
       if (!copy || copy.savedAt < since) continue
       // the page may have moved since its links were written
       const paths = [copy.path, context.pathOf(id) ?? own.get(id)]
-      for (const [to, link] of linksOf(A.load<DocContent>(copy.bytes).content, paths)) {
-        const target = byPath.get(to)
-        if (!target || target.reservationId === id) continue
+      for (const [to, links] of unsentLinks(A, id, copy, paths, byPath)) {
+        const target = byPath.get(to)!
+        if (target.reservationId === id) continue
         const documents = found.get(target.reservationId) ?? []
         found.set(target.reservationId, documents)
-        if (documents.length < MAX_DOCUMENTS) documents.push({ id, actorId: copy.actorId, ...link })
+        documents.push(...links.slice(0, MAX_DOCUMENTS - documents.length))
       }
     } catch (error) {
       console.warn(`mkdocseditor: could not look for links in the copy of ${id}`, error)

@@ -307,7 +307,7 @@ describe('pages created in this browser', () => {
         documentId: id,
         epoch: 'e1',
         actorId: 'a1b2',
-        bytes: A.save(A.from({ content: text })),
+        bytes: A.save(A.from({ content: text }, { actor: 'a1b2' })),
         serverHeads: [],
         savedAt: Date.now(),
       })
@@ -324,6 +324,36 @@ describe('pages created in this browser', () => {
     ])
   })
 
+  it('names a linking page with each actor whose links the server does not have', async () => {
+    const calls = serve()
+    setPageContext({ pathOf: () => 'Garten/Plan.md', connectionLost: () => false })
+    const page = await createLocalPage('Garten/Beete.md', store)
+    await pageQueue().patch(page.reservationId, { createdAt: Date.now() - 60_000 })
+    const actor = (n: number) => `0${n}`.repeat(16)
+    let doc = A.from({ content: '' }, { actor: actor(1) })
+    const serverHeads = A.getHeads(doc)
+    for (const [n, text] of [
+      [2, '[Beete](Beete.md)'],
+      [3, '[Beete](Beete.md)'],
+      [4, 'Mehr '],
+    ] as const)
+      doc = A.change(A.clone(doc, { actor: actor(n) }), (d) => A.splice(d, ['content'], 0, 0, text))
+    await store.put({
+      documentId: 'd-plan',
+      epoch: 'e1',
+      actorId: actor(4),
+      bytes: A.save(doc),
+      serverHeads,
+      savedAt: Date.now(),
+    })
+    await registerPages('Firefox', store)
+    const link = { id: 'd-plan', path: 'Garten/Plan.md', destination: 'Beete.md' }
+    expect(calls[0]![0]!.documents).toEqual([
+      { ...link, actorId: actor(3) },
+      { ...link, actorId: actor(2) },
+    ])
+  })
+
   it('finds a link that was written before the linking page moved', async () => {
     const calls = serve()
     setPageContext({ pathOf: () => 'Archiv/2026/Plan.md', connectionLost: () => false })
@@ -333,7 +363,7 @@ describe('pages created in this browser', () => {
       documentId: 'd-plan',
       epoch: 'e1',
       actorId: 'a1b2',
-      bytes: A.save(A.from({ content: '[Beete](Beete.md)' })),
+      bytes: A.save(A.from({ content: '[Beete](Beete.md)' }, { actor: 'a1b2' })),
       serverHeads: [],
       path: 'Garten/Plan.md',
       savedAt: Date.now(),

@@ -8,9 +8,20 @@ import type { ReservationDocument, ReservationItem, ReservationResult, ResourceM
 import { getConfig } from '@/config'
 
 import { accountKey } from './account'
+import { loadAutomerge } from './automerge'
 import { queueDelete } from './deletes'
-import { dueItems, linksOf, noteRebased, rememberRenamed, sendDue } from './renamedItems'
+import {
+  MAX_DOCUMENTS,
+  dueItems,
+  linksOf,
+  noteRebased,
+  rebasedSince,
+  rememberRenamed,
+  sendDue,
+  unsentLinks,
+} from './renamedItems'
 import type { RebasedPage } from './renamedItems'
+import { localCopies } from './localCopies'
 import { isAsSent, ownPages, registerPages, stagedPages, waitsForPage } from './localPages'
 import {
   RetiredGoneError,
@@ -432,7 +443,7 @@ export function registerStaged(): Promise<void> {
       // the server refuses the whole call for an empty file (records of older versions)
       if (record.size <= 0)
         await update(record.reservationId, { state: 'rejected', reason: 'empty' })
-      else staged.push(record)
+      else staged.push(await withNewActors(record))
     }
     for (let i = 0; i < staged.length; i += REGISTER_BATCH) {
       const batch = staged.slice(i, i + REGISTER_BATCH)
@@ -587,7 +598,10 @@ export async function pageActorChanged(page: RebasedPage): Promise<void> {
       return {
         // a refused one waits for the user
         ...(r.state === 'rejected' ? {} : { state: 'staged' as const }),
-        documents: r.documents.map((d) => (d.id === id ? { ...d, actorId } : d)),
+        // the actors it had before have no unsynced text any more
+        documents: r.documents
+          .filter((d, i) => d.id !== id || r.documents.findIndex((o) => o.id === id) === i)
+          .map((d) => (d.id === id ? { ...d, actorId } : d)),
       }
     })
     again ||= changed?.state === 'staged'
@@ -602,6 +616,48 @@ export async function pageActorChanged(page: RebasedPage): Promise<void> {
     console.warn('mkdocseditor: registering the new files failed', error)
   })
   await registerUntilAnswered()
+}
+
+/**
+ * A page's session has another actor for its next edits (its copy was opened again), which may link
+ * to the files of the page too, for example when a link is cut and pasted. Those that are not done
+ * are registered again before the page syncs the next time (`withNewActors`).
+ *
+ * Known limit: online, the page syncs without waiting. A link that is pasted then to a file that is
+ * not done keeps the old name when the file gets another one.
+ */
+export async function pageActorAdded(id: string): Promise<void> {
+  for (const record of await ownUploads())
+    await update(record.reservationId, (r) =>
+      r.state === 'registered' && r.documents.some((d) => d.id === id) ? { state: 'staged' } : null,
+    )
+}
+
+/** `record`, also with the actors that linked to it in stored edits after it was added. */
+async function withNewActors(record: StagedUpload): Promise<StagedUpload> {
+  if (record.mode !== 'create') return record
+  const { store } = localCopies()
+  const found: ReservationDocument[] = []
+  for (const id of new Set(record.documents.map((d) => d.id))) {
+    try {
+      const copy = await store.get(id)
+      if (!copy || rebasedSince(id, copy.savedAt)) continue
+      const paths = [copy.path, ...record.documents.filter((d) => d.id === id).map((d) => d.path)]
+      const links = unsentLinks(await loadAutomerge(), id, copy, paths, new Set([record.path]))
+      found.push(...(links.get(record.path) ?? []))
+    } catch (error) {
+      console.warn(`mkdocseditor: could not look for links in the copy of ${id}`, error)
+    }
+  }
+  const missing = (r: StagedUpload) =>
+    found.filter((f) => !r.documents.some((d) => d.id === f.id && d.actorId === f.actorId))
+  if (missing(record).length === 0) return record
+  const changed = await update(record.reservationId, (r) =>
+    r.state === 'staged'
+      ? { documents: [...r.documents, ...missing(r)].slice(0, MAX_DOCUMENTS) }
+      : null,
+  )
+  return changed ?? record
 }
 
 /** Why the runner stopped before everything was sent. */

@@ -146,6 +146,23 @@ describe('a page of this browser the server does not have yet', () => {
     expect((await pageQueue().get(id))!.applied).toBe(true)
   })
 
+  it('keeps its actor over several sessions: the server takes only so many in a new page', async () => {
+    const { reservationId: id } = await createLocalPage('Seite.md', store)
+    const { actorId } = (await store.get(id))!
+    const { session } = open(new FakeSyncServer(A, '', id), store, id)
+    await session.ready
+    session.applyLocalChanges([{ from: 0, to: 0, insert: 'Text ' }])
+    session.close()
+    await session.released
+    const copy = (await store.get(id))!
+    expect(copy.actorId).toBe(actorId)
+    const doc = A.load<DocContent>(copy.bytes)
+    expect(doc.content).toMatch(/^Text /)
+    expect(new Set(A.getAllChanges(doc).map((c) => A.decodeChange(c).actor))).toEqual(
+      new Set([actorId]),
+    )
+  })
+
   it('says that the text cannot be read now, not that the page is gone', async () => {
     const page = await createLocalPage('Seite.md', store)
     const failing: OfflineStore = {

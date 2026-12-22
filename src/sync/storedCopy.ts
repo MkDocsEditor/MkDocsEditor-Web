@@ -36,6 +36,8 @@ export interface StoredCopyOptions {
   onLateClaim: (existing: StoredCopy | undefined) => boolean | Promise<boolean>
   /** The session has the claim that came late, after `onLateClaim`. */
   onClaimed?: () => void
+  /** The user is back at this tab. */
+  onVisible?: () => void
   /** Whether the session has no document yet: then it asks for the claim more often. */
   waiting?: () => boolean
   /** The copy was written; `durable` when it outlives this tab (see `OfflineStore.put`). */
@@ -333,8 +335,9 @@ export function createStoredCopy(options: StoredCopyOptions) {
     tellStorage()
   }
 
-  const onHidden = () => {
-    if (globalThis.document?.visibilityState !== 'visible') persistPending()
+  const onVisibility = () => {
+    if (globalThis.document?.visibilityState === 'visible') options.onVisible?.()
+    else persistPending()
   }
 
   return {
@@ -485,7 +488,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
     watchPage(): void {
       globalThis.addEventListener?.('pagehide', onPageHide)
       globalThis.addEventListener?.('beforeunload', persistPending)
-      globalThis.document?.addEventListener('visibilitychange', onHidden)
+      globalThis.document?.addEventListener('visibilitychange', onVisibility)
     },
     /** Gives up the claim without writing the copy again: it was discarded. */
     drop(): void {
@@ -504,7 +507,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
       closed = true
       globalThis.removeEventListener?.('pagehide', onPageHide)
       globalThis.removeEventListener?.('beforeunload', persistPending)
-      globalThis.document?.removeEventListener('visibilitychange', onHidden)
+      globalThis.document?.removeEventListener('visibilitychange', onVisibility)
       if (timer) clearTimeout(timer)
       timer = null
       if (retryTimer) clearTimeout(retryTimer)
