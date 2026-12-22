@@ -142,49 +142,6 @@ describe('offline deletes', () => {
     expect((await ownDeletes())[0]!.state).toBe('queued')
   })
 
-  describe('of a file that was moved meanwhile', () => {
-    const movedTo = { type: 'resource', id: 'f-2', path: 'Garden/x.jpg', name: 'x.jpg' }
-    const moved = () => json({ code: 'not-found', details: { movedTo } }, 404)
-
-    it('follows it, with the version the user saw', async () => {
-      const mock = serve({
-        'GET /resource/f-1/backlinks/': moved,
-        'GET /resource/f-2/backlinks/': () => json({ backlinks: [backlink('p-1', 'Soup.md')] }),
-        'DELETE /resource/f-2/': () => new Response(null, { status: 204 }),
-      })
-      await queueDelete(file)
-      expect(await runDeletes()).toEqual({ deleted: 1, outcome: 'finished' })
-      expect(mock.requests.at(-1)!.headers.get('If-Match')).toContain(HASH)
-      expect(await ownDeletes()).toEqual([])
-    })
-
-    it('checks its links there', async () => {
-      serve({
-        'GET /resource/f-1/backlinks/': moved,
-        'GET /resource/f-2/backlinks/': () => json({ backlinks: [backlink('p-9', 'New.md')] }),
-      })
-      await queueDelete(file)
-      await runDeletes()
-      expect((await ownDeletes())[0]).toMatchObject({
-        resourceId: 'f-2',
-        path: 'Garden/x.jpg',
-        state: 'conflict',
-        conflict: 'linked',
-      })
-    })
-
-    it('tries again later when it leads around in a circle', async () => {
-      serve({
-        'GET /resource/f-1/backlinks/': moved,
-        'GET /resource/f-2/backlinks/': () =>
-          json({ code: 'not-found', details: { movedTo: { ...movedTo, id: 'f-1' } } }, 404),
-      })
-      await queueDelete(file)
-      expect((await runDeletes()).outcome).toBe('failed')
-      expect((await ownDeletes())[0]!.state).toBe('queued')
-    })
-  })
-
   it('keeps a file deleted offline that a page links to by now, and names the page', async () => {
     let pages: ReturnType<typeof backlink>[] = []
     const mock = serve({

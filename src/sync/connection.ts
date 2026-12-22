@@ -298,12 +298,6 @@ export function createConnection(options: ConnectionOptions) {
       synced = true
       attempt = 0
     },
-    /** Starts over right away, with a fresh backoff. */
-    reconnectNow(): void {
-      attempt = 0
-      notBefore = 0
-      void connect()
-    },
     /** The document came late, from the stored copy: starts over with it. */
     restart(): void {
       if (stopped || !started) return

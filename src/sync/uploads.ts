@@ -216,7 +216,17 @@ function itemOf(r: StagedUpload): ReservationItem {
     mimeType: r.mimeType,
     mode: r.mode,
     ...(r.mode === 'replace' && r.base ? { base: r.base } : {}),
-    ...(r.mode === 'create' && r.documents.length > 0 ? { documents: r.documents } : {}),
+    ...(r.mode === 'create' && r.documents.length > 0
+      ? {
+          // records of older versions have more than the server reads
+          documents: r.documents.map(({ id, actorId, path, destination }) => ({
+            id,
+            actorId,
+            path,
+            destination,
+          })),
+        }
+      : {}),
   }
 }
 
@@ -518,11 +528,7 @@ export async function uploadGate(timeoutMs = GATE_TIMEOUT_MS): Promise<void> {
  * A page's session has a new actor (after an epoch rebase): the files linked from it are
  * registered again with that actor, so the server can still tell the links it inserted.
  */
-export async function pageActorChanged(
-  documentId: string,
-  actorId: string,
-  epoch: string,
-): Promise<void> {
+export async function pageActorChanged(documentId: string, actorId: string): Promise<void> {
   for (const record of await ownUploads()) {
     if (!record.documents.some((d) => d.id === documentId)) continue
     await update(record.reservationId, (r) =>
@@ -530,7 +536,7 @@ export async function pageActorChanged(
         ? null
         : {
             state: 'staged',
-            documents: r.documents.map((d) => (d.id === documentId ? { ...d, actorId, epoch } : d)),
+            documents: r.documents.map((d) => (d.id === documentId ? { ...d, actorId } : d)),
           },
     )
   }

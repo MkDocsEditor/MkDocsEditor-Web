@@ -23,22 +23,19 @@ function result(request: MoveRequest, newPath: string): MoveResult {
   return {
     dryRun: request.dryRun ?? false,
     type: request.type,
-    oldId: request.id,
-    newId: `${request.id}-neu`,
+    id: request.id,
     oldPath: 'Rezepte/Kuchen',
     newPath,
     moved: [
       {
         type: 'section',
-        oldId: 's-kuchen',
-        newId: 's-kuchen-neu',
+        id: 's-kuchen',
         oldPath: 'Rezepte/Kuchen',
         newPath,
       },
       {
         type: 'document',
-        oldId: 'd-apfel',
-        newId: 'd-apfel-neu',
+        id: 'd-apfel',
         oldPath: 'Rezepte/Kuchen/Apfelkuchen.md',
         newPath: `${newPath}/Apfelkuchen.md`,
       },
@@ -46,7 +43,6 @@ function result(request: MoveRequest, newPath: string): MoveResult {
     documents: [
       {
         documentId: 'd-index',
-        newDocumentId: 'd-index',
         path: 'index.md',
         newPath: 'index.md',
         edits: [
@@ -170,11 +166,11 @@ describe('MoveDialog', () => {
       dryRun: false,
     })
     expect(useNotifyStore().queue.at(-1)?.text).toBe('Renamed to Torten; links updated in 1 page')
-    expect(router.currentRoute.value.params.id).toBe('s-kuchen-neu')
+    expect(router.currentRoute.value.params.id).toBe('s-kuchen')
     wrapper.unmount()
   })
 
-  it('previews the move of a folder, then moves it and follows the open view', async () => {
+  it('previews the move of a folder, then moves it and stays in the open view', async () => {
     vi.useFakeTimers()
     const { move, requests, router, wrapper } = await setup()
     move.open(useTreeStore().get('s-kuchen')!)
@@ -210,7 +206,7 @@ describe('MoveDialog', () => {
       dryRun: false,
     })
     expect(move.item).toBeNull()
-    expect(router.currentRoute.value.fullPath).toBe('/section/s-kuchen-neu')
+    expect(router.currentRoute.value.fullPath).toBe('/section/s-kuchen')
     wrapper.unmount()
   })
 

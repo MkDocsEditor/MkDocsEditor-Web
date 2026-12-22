@@ -45,7 +45,6 @@ import {
   stagedBlob,
   useMineInPages,
 } from '@/sync/uploads'
-import { isPlaceholderEpoch } from '@/sync/pageQueue'
 
 /** After a failed run, the next one starts this much later (and on `online`). */
 const RETRY_MS = 60_000
@@ -58,7 +57,6 @@ const LIMIT_KEY = 'mkdocseditor-max-upload-bytes'
 export interface LinkSource {
   documentId: string
   actorId: string
-  epoch: string
   /** The path of the page. */
   path: string
 }
@@ -469,8 +467,6 @@ export const useUploadsStore = defineStore('uploads', () => {
         ? [
             {
               id: link.documentId,
-              // a page of this browser the server does not have yet is named by its id alone
-              ...(isPlaceholderEpoch(link.epoch) ? {} : { epoch: link.epoch }),
               actorId: link.actorId,
               path: link.path,
               ...(sameFolder ? { destination: encodeSegment(name) } : {}),

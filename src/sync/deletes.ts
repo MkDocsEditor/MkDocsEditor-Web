@@ -159,9 +159,6 @@ export async function queueDelete(
   return record
 }
 
-/** How often one run follows a file that moved. */
-const MAX_MOVES = 3
-
 /** What became of one delete. */
 export type Outcome = 'deleted' | 'gone' | 'conflict' | 'offline' | 'error' | 'failed'
 
@@ -190,10 +187,10 @@ async function currentHashOf(resourceId: string): Promise<string | undefined> {
 
 /**
  * Sends one delete: first the links (more pages than the user confirmed keep the file), then the
- * delete with the version the user saw (`If-Match`). A file that was moved meanwhile is still the
- * one the user deleted: the delete follows it to its new id, with the same checks.
+ * delete with the version the user saw (`If-Match`). A file keeps its id when it moves, so one
+ * that was moved meanwhile goes too: it is still the one the user deleted.
  */
-async function sendOne(queued: QueuedDelete, moves = 0): Promise<Outcome> {
+async function sendOne(queued: QueuedDelete): Promise<Outcome> {
   let record = queued
   const id = record.resourceId
   try {
@@ -236,12 +233,6 @@ async function sendOne(queued: QueuedDelete, moves = 0): Promise<Outcome> {
         updatedAt: Date.now(),
       })
       return 'conflict'
-    }
-    const moved = error.movedTo
-    if (moved && moves < MAX_MOVES) {
-      const followed = { ...record, resourceId: moved.id, path: moved.path, updatedAt: Date.now() }
-      await deleteQueue().put(followed)
-      return sendOne(followed, moves + 1)
     }
     if (error.isGone) {
       // gone already: nothing left to delete

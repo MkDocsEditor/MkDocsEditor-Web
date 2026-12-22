@@ -120,6 +120,18 @@ describe('useChangesSinceVisit', () => {
     expect(seen()).toEqual(['/document/d1/seen/ r1', '/document/d2/seen/ r1'])
   })
 
+  it('remembers what was seen of a new page under the id it got meanwhile', async () => {
+    const { seen, id, wrapper } = setup(() => json({ code: 'not-found' }, 404))
+    await flushPromises()
+    // the server did not take the page under its first id: the session goes on under another
+    id.value = 'd2'
+    await flushPromises()
+    expect(seen()).toEqual([])
+    wrapper.unmount()
+    await flushPromises()
+    expect(seen()).toEqual(['/document/d2/seen/ r1'])
+  })
+
   it('leaves out the own edits, not the ones of the own agents', async () => {
     const mine = { ...CHANGES.authors[0]!, username: 'me' }
     const { result, wrapper } = setup(() => json({ ...CHANGES, authors: [mine] }))

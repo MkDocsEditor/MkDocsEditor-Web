@@ -65,7 +65,7 @@ export function useChangesSinceVisit(
     },
     { immediate: true },
   )
-  // a rename on the server keeps the session; the page is the same
+  // a new page that gets another id keeps its session: it is the same page
   watch(id, (current) => {
     if (visit && visit.session === session.value) visit.id = current
   })

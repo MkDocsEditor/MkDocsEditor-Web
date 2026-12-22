@@ -20,7 +20,6 @@ import {
   CLOSE_PROTOCOL_ERROR,
   CLOSE_RATE_LIMITED,
   CLOSE_REFUSED,
-  CLOSE_RENAMED,
   CLOSE_TOO_LARGE,
 } from './socket'
 import type { SocketLike } from './socket'
@@ -60,7 +59,7 @@ export interface AutomergeSessionOptions {
   /** Whose copies `store` has; null or undefined without accounts. */
   account?: string | null
   createSocket?: (url: string) => SocketLike
-  /** Called when the server reports a rename; the session follows the new id itself. */
+  /** A page of this browser got a new id (`renewLocal`); the session follows it itself. */
   onRenamed?: (newDocumentId: string) => void
   timing?: Partial<typeof DEFAULT_TIMING>
   clientName?: string
@@ -68,10 +67,10 @@ export interface AutomergeSessionOptions {
   features?: Promise<readonly string[]>
   /** Waited for before the stored copy is opened: a session in the background gives it up. */
   startAfter?: Promise<void>
-  /** Waited for before every connect, after a rename: the uploads' gate. */
+  /** Waited for before every connect: the uploads' gate. */
   beforeConnect?: () => Promise<void>
   /** The session's actor in the page changed (a new epoch): files linked from it register again. */
-  onActorChanged?: (documentId: string, actorId: string, epoch: string) => void
+  onActorChanged?: (documentId: string, actorId: string) => void
   /** The pages of this browser the server does not have yet (`localPages.ts`). */
   localPages?: LocalPageHooks
 }
@@ -222,8 +221,6 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let keptMessage: string | undefined
   /** How many copies this session set aside, for `SessionStatus.keptVersion`. */
   let keptVersion = 0
-  /** The re-keying of the stored copy after `document-renamed`; the reconnect waits for it. */
-  let renaming: Promise<void> = Promise.resolve()
   let flushTimer: ReturnType<typeof setTimeout> | null = null
   let resolveReady!: () => void
   let rejectReady!: (error: unknown) => void
@@ -284,7 +281,6 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     documentId: () => documentId,
     hasDocument: () => doc !== null,
     beforeConnect: async () => {
-      await renaming
       await options.beforeConnect?.()
     },
     hello: (ticket) => {
@@ -480,10 +476,6 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         // no reconnect: it would send the same changes again; they stay in the stored copy
         fail(TOO_LARGE_MESSAGE, 'too-large')
         return
-      case CLOSE_RENAMED:
-        // reconnect with the new id
-        connection.reconnectNow()
-        return
       default:
         connection.scheduleReconnect()
     }
@@ -514,18 +506,6 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         if (message.change && message.base !== undefined)
           agentChanges.set(message.change, { base: headsOf(message.base), at: Date.now() })
         break
-      case 'document-renamed': {
-        const next = message.newDocumentId ?? ''
-        if (next) {
-          const old = documentId
-          documentId = next
-          renaming = followRename(old, next).catch((error: unknown) =>
-            console.error('mkdocseditor: could not move the local copy', error),
-          )
-          options.onRenamed?.(next)
-        }
-        break
-      }
       case 'document-deleted':
         // the close frame (4004) follows
         break
@@ -547,36 +527,6 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       default:
       // heartbeat and unknown types
     }
-  }
-
-  /**
-   * Moves the persisted copy to the new id (`docs/references.md` section 7). If another tab holds the new id, or a copy of another lineage is stored there, this
-   * copy stays under the old id; it syncs with the new id all the same.
-   */
-  async function followRename(oldId: string, newId: string): Promise<void> {
-    if (!copy.isStoredAs(oldId)) return
-    const next = await options.store.claim(newId)
-    if (!next) return
-    if (closed || !copy.claimed) {
-      next()
-      return
-    }
-    let existing: StoredCopy | undefined
-    try {
-      existing = await options.store.get(newId, true)
-    } catch (error) {
-      next()
-      throw error
-    }
-    if (existing && !doc) {
-      // No copy under the old id (it was re-keyed already, for example by the tree's rescue of
-      // moved copies): continue with the stored copy of the new id, like on start.
-      adoptStoredCopy(existing)
-    } else if (existing && !(await mergeStoredCopy(existing))) {
-      next()
-      return
-    }
-    await copy.moveTo(newId, next)
   }
 
   /**
@@ -658,7 +608,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       scheduleFlush()
     }
     // the files linked in these edits belong to this session's actor now
-    if (epoch !== null) options.onActorChanged?.(documentId, actorId, epoch)
+    if (epoch !== null) options.onActorChanged?.(documentId, actorId)
     return true
   }
 
@@ -873,7 +823,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       doc = next
       epoch = serverEpoch
       if (previousActor !== null && previousActor !== actorId && !otherTabsCopy)
-        options.onActorChanged?.(documentId, actorId, serverEpoch)
+        options.onActorChanged?.(documentId, actorId)
       authors.reset()
       // a new lineage: announced changes and their hashes mean nothing here
       agentChanges.clear()
@@ -1193,7 +1143,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     released: copy.released,
     getText: text,
     sharedRevision: () => (serverHeads.length > 0 ? [...serverHeads].sort().join('.') : null),
-    linkSource: () => (epoch ? { documentId, actorId, epoch } : null),
+    linkSource: () => (epoch ? { documentId, actorId } : null),
     applyLocalChanges(changes) {
       if (!doc || changes.length === 0) return
       if (readOnly || status.value.connection === 'closed') return

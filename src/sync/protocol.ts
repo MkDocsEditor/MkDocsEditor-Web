@@ -140,7 +140,6 @@ export type ServerMessage =
       /** The hash of the change. */
       change?: string
     }
-  | { type: 'document-renamed'; newDocumentId?: string }
   | { type: 'document-deleted' }
   | { type: 'error'; code?: string; message?: string }
   | { type: 'heartbeat' }

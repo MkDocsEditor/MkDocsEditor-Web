@@ -29,7 +29,6 @@ import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useLiveStore } from '@/stores/live'
 import { useLocalPagesStore } from '@/stores/localPages'
-import { useMovedRedirect } from '@/composables/useMovedRedirect'
 import { useNotifyStore } from '@/stores/notify'
 import { usePageMetaStore } from '@/stores/pageMeta'
 import { useTreeStore } from '@/stores/tree'
@@ -49,11 +48,6 @@ audiences.ensureLoaded()
 
 const section = computed(() =>
   props.id === undefined ? tree.root : (tree.section(props.id) ?? null),
-)
-const lookingUp = useMovedRedirect(
-  () => props.id ?? '',
-  'section',
-  () => props.id !== undefined && !!tree.root && !tree.loading && section.value === null,
 )
 // a folder of this browser that joined a folder the server had at its path (that one is it now),
 // or got a new id before the server had it
@@ -313,7 +307,7 @@ function onDrop(event: DragEvent): void {
     </template>
 
     <v-empty-state
-      v-else-if="!tree.loading && tree.root && !lookingUp"
+      v-else-if="!tree.loading && tree.root"
       title="Not found"
       text="This folder does not exist (any more)."
     >

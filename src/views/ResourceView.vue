@@ -26,7 +26,6 @@ import { openFile } from '@/composables/useOpenFile'
 import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
 import { resourceBlob, resourceObjectUrl, resourceVersion } from '@/services/resourceUrls'
-import { useMovedRedirect } from '@/composables/useMovedRedirect'
 import { ModelError, isModel, isScad, loadModel, modelRevision } from '@/services/models'
 import { MAX_STL_BYTES, boundsOf, formatDimensions, sizeOf } from '@/services/stl'
 import type { Mesh } from '@/services/stl'
@@ -63,12 +62,6 @@ const resource = computed(() => {
 /** A file the server does not have yet: shown from this browser, without server calls. */
 const pending = computed(() => resource.value?.pending)
 const STAGED = 'staged:'
-const lookingUp = useMovedRedirect(
-  () => props.id,
-  'resource',
-  () =>
-    !!tree.root && !tree.loading && resource.value === undefined && !props.id.startsWith(STAGED),
-)
 // a staged file got its id from the server: the view follows
 watch(
   () => [props.id, uploads.records] as const,
@@ -469,7 +462,7 @@ async function copyPath(): Promise<void> {
     </template>
 
     <v-empty-state
-      v-else-if="!tree.loading && tree.root && !lookingUp"
+      v-else-if="!tree.loading && tree.root"
       title="Not found"
       text="This file does not exist (any more)."
     >
