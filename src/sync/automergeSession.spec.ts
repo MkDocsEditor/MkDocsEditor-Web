@@ -1350,6 +1350,25 @@ describe('Automerge session: other changes under the numbers of a stored copy', 
     await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
   })
 
+  it('takes in all texts beside the copy when the disk does not answer', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const stored = await killed(server, store)
+    const texts = Array.from({ length: 8 }, (_, i) => `Nummer${i} `)
+    for (const [i, text] of texts.entries()) {
+      // each one has another change under the same number
+      const doc = A.load<{ content: string }>(stored.bytes, { actor: stored.actorId })
+      const bytes = A.save(A.change(doc, (d) => A.splice(d, ['content'], 0, 0, text)))
+      await store.put({ ...stored, bytes, documentId: typedCopyId('doc-1', `a${i}`) })
+    }
+    const put = () => new Promise<never>(() => undefined)
+    const second = client(server, 'anna', { ...store, put }, { timing: { storeFirstMs: 50 } })
+    await online(second)
+    await vi.waitFor(() => {
+      for (const text of texts) expect(server.text.split(text)).toHaveLength(2)
+    })
+  })
+
   it('goes on under a new actor, which it tells, from the first edit', async () => {
     const server = new FakeSyncServer(A, 'Text\n')
     const store = memoryStore()

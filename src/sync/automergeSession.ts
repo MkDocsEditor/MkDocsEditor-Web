@@ -456,14 +456,21 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     flush()
   }
 
-  /** Stores the held edits, and sends them, also when this browser cannot store them. */
+  /**
+   * Stores the held edits, and sends them, also when this browser cannot store them. Waits for the
+   * browser no longer than they are held.
+   */
   async function storeHeld(store: () => Promise<unknown> = copy.persist): Promise<void> {
     const held = holdTimer
-    try {
-      await store()
-    } catch (error) {
+    let limit: ReturnType<typeof setTimeout> | undefined
+    const waited = new Promise<void>(
+      (resolve) => (limit = setTimeout(resolve, timing.storeFirstMs)),
+    )
+    const stored = store().catch((error: unknown) => {
       console.error('mkdocseditor: could not write the local copy', error)
-    }
+    })
+    await Promise.race([stored, waited])
+    clearTimeout(limit)
     // others may have come in meanwhile
     if (holdTimer === held) sendHeld()
   }

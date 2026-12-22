@@ -129,14 +129,20 @@ export function createStoredCopy(options: StoredCopyOptions) {
     tellStorage()
     options.onPersisted?.(durable)
     if (movedSafely(options.store, durable)) await dropLeftovers(inCopy)
-    else if (inCopy.size > 0 && !closed) {
-      // their edits are in this copy: after a new epoch they would look like edits it lacks
-      fullDiskTimer ??= setTimeout(() => {
-        fullDiskTimer = null
-        persistSoon()
-      }, FULL_DISK_RETRY_MS)
-    }
+    else if (inCopy.size > 0) writeAgainLater()
     return durable
+  }
+
+  /**
+   * The copy did not fit on the disk, so records whose edits are in it stay. After a new epoch they
+   * would look like edits it lacks.
+   */
+  function writeAgainLater(): void {
+    if (closed) return
+    fullDiskTimer ??= setTimeout(() => {
+      fullDiskTimer = null
+      persistSoon()
+    }, FULL_DISK_RETRY_MS)
   }
 
   /**
@@ -431,7 +437,10 @@ export function createStoredCopy(options: StoredCopyOptions) {
         await moveKeptCopies(options.store, oldId, newId)
         if (durable !== null && movedSafely(options.store, durable))
           await options.store.delete(oldId)
-        else if (durable === false) leftIds.set(oldId, null)
+        else if (durable === false) {
+          leftIds.set(oldId, null)
+          writeAgainLater()
+        }
       } catch (error) {
         // the copy is under the new id already: the claims follow it all the same
         console.warn(`mkdocseditor: could not clean up the local copies of ${oldId}`, error)

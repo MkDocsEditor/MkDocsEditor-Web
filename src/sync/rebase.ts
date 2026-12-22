@@ -333,9 +333,8 @@ function withoutKnown(
  * `target`, a text that others changed from the same `synced`. The changes from there to `target`
  * tell where each one goes. The Android app has the same rules (`TextRebase.kt`):
  *
- * - A change that `target` has as well counts once. So does new text of which `target`
- *   has a part in the same place, or the other way round, unless the shorter one is only white
- *   space. It could also be by two people: when both added an "I" to the tally "III", one counts.
+ * - A change that `target` has as well counts once. So does new text of which `target` has a part in
+ *   the same place, or the other way round, unless the shorter one is only white space.
  * - New text goes before what others inserted at the same place, and before what they put in the
  *   place of the text around it. What replaces text stays behind what they inserted before that.
  * - When both replaced the same word, both versions of the word stay, apart by a space, or by a line
@@ -343,6 +342,11 @@ function withoutKnown(
  * - Only text of `synced` is removed. What others inserted into it stays, after the new text. But a
  *   word or less goes with the text on both sides of it that is only removed: a deleted line leaves
  *   no corrected typo behind.
+ *
+ * Known limits, as nothing tells who typed what `target` has: the same edit of two people in the
+ * same place counts once. That is right for a line in a list, but when both add an "I" to the tally
+ * "III", it becomes "IIII". And a short insert that is a part of the other one's by chance is not
+ * there on its own: "e" here and "hello" there become "hello".
  */
 export function rebaseChanges(
   synced: string,
