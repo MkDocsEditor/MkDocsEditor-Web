@@ -79,11 +79,11 @@ export function useBreakWarning(
 }
 
 /**
- * The pages that link to files, loaded once per file id on first ask, for notices that compare
+ * The pages that link to files (or pages, `type`), loaded once per id on first ask, for notices that compare
  * versions: `pagesOf` gives their paths, `pageIdsOf` their ids. Both are undefined while loading
  * and null when the server cannot tell.
  */
-export function useLinkingPages(): {
+export function useLinkingPages(type: ItemType = 'resource'): {
   pagesOf(id: string): string[] | null | undefined
   pageIdsOf(id: string): string[] | null | undefined
 } {
@@ -92,9 +92,9 @@ export function useLinkingPages(): {
   function load(id: string): { id: string; path: string }[] | null | undefined {
     if (!asked.has(id)) {
       asked.add(id)
-      externalBacklinks('resource', id)
+      externalBacklinks(type, id)
         .catch((error: unknown) => {
-          console.warn('mkdocseditor: could not load the pages linking to a file', error)
+          console.warn('mkdocseditor: could not load the pages linking to an item', error)
           return null
         })
         .then((links) => {

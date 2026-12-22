@@ -56,6 +56,11 @@ together, in real time, from a phone or a desktop browser. It talks to the
   from the browser's copy ("Not on the server yet", "Uploading 40 %") and uploads in the
   background, also after a reload. A file that failed offers "Try again" and "Cancel upload".
   Signing out keeps the files, and the dialog says what will sync at the next sign-in.
+- New pages and folders are created in the browser first, so they also work offline (the app
+  itself has to be open: it does not start without a connection). They are marked "Not on the
+  server yet", can be edited, linked and filled with files at once, and are created on the server
+  as soon as it can be reached. If someone took the name in the meantime, both pages are kept and
+  a notice offers to compare them.
 - Edit together in real time: the Markdown editor (CodeMirror 6) syncs with
   [Automerge](https://automerge.org). Everyone sees the others' cursors and selections with
   names and colours, plus a list of who is online. A profile picture (Account → Profile) shows in

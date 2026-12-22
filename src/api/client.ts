@@ -231,12 +231,6 @@ export class ApiClient {
     return normalizeSection(await this.json<SectionModel>('GET', '/section'))
   }
 
-  async createSection(parentId: string, name: string): Promise<SectionModel> {
-    return normalizeSection(
-      await this.json<SectionModel>('POST', '/section', { json: { parent: parentId, name } }),
-    )
-  }
-
   async renameSection(id: string, name: string): Promise<SectionModel> {
     return normalizeSection(
       await this.json<SectionModel>('PUT', urlPath`/section/${id}`, {
@@ -256,10 +250,6 @@ export class ApiClient {
   async getDocumentContent(id: string, signal?: AbortSignal): Promise<string> {
     const response = await this.request('GET', urlPath`/document/${id}/content`, { signal })
     return response.text()
-  }
-
-  async createDocument(parentId: string, name: string): Promise<DocumentModel> {
-    return this.json<DocumentModel>('POST', '/document', { json: { parent: parentId, name } })
   }
 
   async renameDocument(id: string, name: string): Promise<DocumentModel> {

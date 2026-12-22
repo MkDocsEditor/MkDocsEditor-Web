@@ -6,7 +6,8 @@ import {
   mdiPlus,
   mdiUpload,
 } from '@mdi/js'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 
 import type { TreeItem } from '@/api'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -17,14 +18,17 @@ import FeedAudienceIndicator from '@/components/tree/FeedAudienceIndicator.vue'
 import ItemBreadcrumbs from '@/components/tree/ItemBreadcrumbs.vue'
 import SyncStatus from '@/components/tree/SyncStatus.vue'
 import PendingIcon from '@/components/resources/PendingIcon.vue'
+import LocalItemIcon from '@/components/tree/LocalItemIcon.vue'
 import ResourceThumb from '@/components/resources/ResourceThumb.vue'
 import { colorFor, formatSize } from '@/services/icons'
 import { statusIcon, statusLabel } from '@/services/materialIcons'
-import { plural } from '@/services/names'
+import { listNames, plural } from '@/services/names'
+import { localLabel } from '@/services/localItems'
 import { openFile } from '@/composables/useOpenFile'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useLiveStore } from '@/stores/live'
+import { useLocalPagesStore } from '@/stores/localPages'
 import { useMovedRedirect } from '@/composables/useMovedRedirect'
 import { useNotifyStore } from '@/stores/notify'
 import { usePageMetaStore } from '@/stores/pageMeta'
@@ -51,6 +55,18 @@ const lookingUp = useMovedRedirect(
   'section',
   () => props.id !== undefined && !!tree.root && !tree.loading && section.value === null,
 )
+// a folder of this browser that joined a folder the server had at its path (that one is it now),
+// or got a new id before the server had it
+const localPages = useLocalPagesStore()
+const router = useRouter()
+watch(
+  () => (props.id ? localPages.currentId(props.id) : undefined),
+  (id) => {
+    if (id !== undefined && id !== props.id)
+      void router.replace({ name: 'section', params: { id } })
+  },
+  { immediate: true },
+)
 const isRoot = computed(() => section.value !== null && section.value.id === tree.root?.id)
 const ancestors = computed(() => (section.value ? tree.ancestors(section.value.id) : []))
 const title = computed(() => (isRoot.value ? 'Wiki' : (section.value?.name ?? '')))
@@ -67,12 +83,21 @@ const entries = computed<TreeItem[]>(() =>
 
 /** "2 files are not on the server yet", or ''. */
 const pendingText = computed(() => {
-  const count = section.value?.resources.filter((r) => r.pending).length ?? 0
-  if (count === 0) return ''
-  return `${plural(count, 'file')} ${count === 1 ? 'is' : 'are'} not on the server yet.`
+  const files = section.value?.resources.filter((r) => r.pending).length ?? 0
+  const pages = section.value?.documents.filter((d) => d.local).length ?? 0
+  const folders = section.value?.subsections.filter((s) => s.local).length ?? 0
+  const parts = [
+    files > 0 ? plural(files, 'file') : '',
+    pages > 0 ? plural(pages, 'page') : '',
+    folders > 0 ? plural(folders, 'folder') : '',
+  ].filter(Boolean)
+  if (parts.length === 0) return ''
+  const one = files + pages + folders === 1
+  return `${listNames(parts, (part) => part)} ${one ? 'is' : 'are'} not on the server yet.`
 })
 
 function subtitle(item: TreeItem): string {
+  if (item.type !== 'resource' && item.local) return localLabel(item.local)
   if (item.type === 'section') {
     const count = item.subsections.length + item.documents.length + item.resources.length
     return plural(count, 'item')
@@ -221,6 +246,7 @@ function onDrop(event: DragEvent): void {
               {{ statusLabel(pageMeta.meta(item.id).status!) }}
             </v-chip>
             <PendingIcon v-if="item.type === 'resource'" :resource="item" class="mr-2" />
+            <LocalItemIcon v-else :item="item" class="mr-2" />
             <OnlineAvatars
               v-if="item.type === 'document'"
               :users="live.usersOf(item.id)"

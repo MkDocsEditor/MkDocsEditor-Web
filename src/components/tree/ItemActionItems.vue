@@ -24,6 +24,7 @@ import { downloadResource } from '@/composables/downloadResource'
 import { useAuthStore } from '@/stores/auth'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useItemActionsStore } from '@/stores/itemActions'
+import { useLocalPagesStore } from '@/stores/localPages'
 import { useMoveStore } from '@/stores/move'
 import { usePinsStore } from '@/stores/pins'
 import { useUploadsStore } from '@/stores/uploads'
@@ -31,9 +32,10 @@ import { useUploadsStore } from '@/stores/uploads'
 /**
  * New page, folder and upload (folders only), print (folders only), pin (pages only), download
  * (files only), rename, move and delete of an item, as entries of a menu. A file the server does
- * not have yet offers saving it, trying again after a failure and cancelling its upload instead.
+ * not have yet offers saving it, trying again after a failure and cancelling its upload instead;
+ * a page or folder the server does not have yet offers trying again and discarding it.
  */
-defineProps<{ item: TreeItem }>()
+const props = defineProps<{ item: TreeItem }>()
 
 const move = useMoveStore()
 const actions = useItemActionsStore()
@@ -47,6 +49,9 @@ const uploads = useUploadsStore()
 /** Moves, renames and deletes of pages and folders need the server (`docs/offline-resources.md` section 15). */
 const offline = computed(() => uploads.serverUnreachable())
 const NEEDS_SERVER = 'Needs a connection to the server'
+const localPages = useLocalPagesStore()
+/** A page or folder of this browser the server does not have yet. */
+const local = computed(() => (props.item.type === 'resource' ? undefined : props.item.local))
 </script>
 
 <template>
@@ -71,7 +76,7 @@ const NEEDS_SERVER = 'Needs a connection to the server'
     />
     <v-divider />
   </template>
-  <template v-if="item.type === 'section'">
+  <template v-if="item.type === 'section' && !local">
     <v-list-item
       :prepend-icon="mdiPrinterOutline"
       title="Print folder / save as PDF…"
@@ -80,7 +85,7 @@ const NEEDS_SERVER = 'Needs a connection to the server'
     />
     <v-divider />
   </template>
-  <template v-if="item.type === 'document' && pins.available">
+  <template v-if="item.type === 'document' && pins.available && !local">
     <v-list-item
       :prepend-icon="pins.isPinned('personal', item.id) ? mdiPinOff : mdiPin"
       :title="pins.isPinned('personal', item.id) ? 'Unpin for me' : 'Pin for me'"
@@ -135,7 +140,11 @@ const NEEDS_SERVER = 'Needs a connection to the server'
     <v-divider />
   </template>
   <template
-    v-if="(item.type === 'section' || item.type === 'document') && audiences.canChangeItem(item)"
+    v-if="
+      (item.type === 'section' || item.type === 'document') &&
+      !local &&
+      audiences.canChangeItem(item)
+    "
   >
     <v-list-item
       :prepend-icon="mdiAccountMultipleCheckOutline"
@@ -145,7 +154,30 @@ const NEEDS_SERVER = 'Needs a connection to the server'
     />
     <v-divider />
   </template>
-  <template v-if="item.type !== 'resource' || !item.pending">
+  <template v-if="local">
+    <v-list-item
+      v-if="local.state === 'rejected'"
+      :prepend-icon="mdiRefresh"
+      :title="local.reason === 'page-deleted' ? 'Create again' : 'Try again'"
+      data-testid="item-local-retry"
+      @click="localPages.retry(local.reservationId)"
+    />
+    <v-list-item
+      :prepend-icon="mdiPencil"
+      title="Rename…"
+      disabled
+      subtitle="Not on the server yet"
+      data-testid="item-rename"
+    />
+    <v-list-item
+      :prepend-icon="mdiCloseCircleOutline"
+      title="Discard…"
+      base-color="error"
+      data-testid="item-discard"
+      @click="actions.remove(item)"
+    />
+  </template>
+  <template v-else-if="item.type !== 'resource' || !item.pending">
     <v-list-item
       :prepend-icon="mdiPencil"
       title="Rename…"

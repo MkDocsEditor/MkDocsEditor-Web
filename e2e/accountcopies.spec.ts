@@ -105,11 +105,12 @@ test.describe('two accounts in one browser', () => {
     })
     expect(moved.ok).toBe(true)
     const newId = ((await moved.json()) as { id: string }).id
-    expect(newId).not.toBe(id)
+    // a page keeps its id
+    expect(newId).toBe(id)
 
     await bobSeesOnlyTheServerText(page, newId)
 
-    // after the login the file browser re-keys Alice's copy to the new id
+    // Alice's copy is still there under that id, next to Bob's
     await login(page, USERS.alice)
     await expect
       .poll(async () => (await storedCopyKeys(page)).filter((key) => key.endsWith(newId)))

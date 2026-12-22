@@ -33,6 +33,7 @@ export default defineConfig({
         '**/accountcopies.spec.ts',
         '**/collab.spec.ts',
         '**/epoch.spec.ts',
+        '**/offlinePages.spec.ts',
         '**/reconnect.spec.ts',
         '**/redirects.spec.ts',
       ],

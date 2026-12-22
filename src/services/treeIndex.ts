@@ -1,4 +1,4 @@
-import type { DocumentModel, ResourceModel, SectionModel, TreeItem } from '@/api'
+import type { DocumentModel, LocalItem, ResourceModel, SectionModel, TreeItem } from '@/api'
 import { isExternalUrl } from '@/services/linkPath'
 import type { LinkTarget } from '@/services/linkPath'
 
@@ -236,7 +236,8 @@ export function withPendingResources(
   const visit = (section: SectionModel, path: string): SectionModel => {
     if (!above.has(path)) return section
     const subsections = section.subsections.map((sub) =>
-      visit(sub, path ? `${path}/${sub.name}` : sub.name),
+      // a folder of this browser may show elsewhere than its path says (`withLocalItems`)
+      visit(sub, sub.local && sub.path ? sub.path : path ? `${path}/${sub.name}` : sub.name),
     )
     const pending = byFolder.get(path) ?? []
     const versions = new Map(
@@ -262,6 +263,91 @@ export function withPendingResources(
       ...section,
       subsections,
       resources: added.length > 0 || changed ? [...kept, ...added] : section.resources,
+    }
+  }
+  return visit(root, '')
+}
+
+/** A page or folder of this browser the server does not have yet, for `withLocalItems`. */
+export interface LocalTreeItem {
+  type: 'document' | 'section'
+  id: string
+  /** Relative to the docs folder: `Garten/Beete.md`, `Garten/Neu`. */
+  path: string
+  local: LocalItem
+}
+
+/** A page or folder of this browser as an item of the tree, empty as a folder. */
+export function localTreeItem(item: LocalTreeItem): DocumentModel | SectionModel {
+  const name = item.path.split('/').pop() ?? item.path
+  const base = { id: item.id, path: item.path, local: item.local }
+  return item.type === 'section'
+    ? { ...base, type: 'section', name, index: '', subsections: [], documents: [], resources: [] }
+    : {
+        ...base,
+        type: 'document',
+        name: name.replace(/\.md$/i, ''),
+        filesize: 0,
+        modtime: '',
+      }
+}
+
+/**
+ * The tree with the pages and folders of this browser that the server does not have yet, in their
+ * folders by their `path`; a folder of them may hold more of them. No page is ever left out, or
+ * its text could not be reached: only an item whose id the tree has is, and a folder at a path
+ * the tree has (which takes the local items below it). When the folder of an item was renamed,
+ * moved or deleted, the item shows in the nearest folder above it that is there. Sections without
+ * such items stay the same objects.
+ */
+export function withLocalItems(
+  root: SectionModel | null,
+  items: readonly LocalTreeItem[],
+): SectionModel | null {
+  if (!root || items.length === 0) return root
+  const folderOf = (path: string) => path.split('/').slice(0, -1).join('/')
+  /** The folder shown for a path: itself, or where the folder of this browser with it went. */
+  const shownAt = new Map<string, string>()
+  const pathOfId = new Map<string, string>()
+  const collect = (section: SectionModel, path: string) => {
+    shownAt.set(path, path)
+    pathOfId.set(section.id, path)
+    for (const document of section.documents) pathOfId.set(document.id, path)
+    for (const sub of section.subsections) collect(sub, path ? `${path}/${sub.name}` : sub.name)
+  }
+  collect(root, '')
+  const shown: LocalTreeItem[] = []
+  for (const item of items) {
+    const known = pathOfId.get(item.id)
+    if (item.type === 'document') {
+      if (known === undefined) shown.push(item)
+    } else if (!shownAt.has(item.path)) {
+      shownAt.set(item.path, known ?? item.path)
+      if (known === undefined) shown.push(item)
+    }
+  }
+  const byFolder = new Map<string, LocalTreeItem[]>()
+  const above = new Set<string>([''])
+  for (const item of shown) {
+    let folder = folderOf(item.path)
+    while (!shownAt.has(folder)) folder = folderOf(folder)
+    const target = shownAt.get(folder)!
+    byFolder.set(target, [...(byFolder.get(target) ?? []), item])
+    for (let path = target; path; path = folderOf(path)) above.add(path)
+  }
+  const visit = (section: SectionModel, path: string): SectionModel => {
+    if (!above.has(path)) return section
+    const local = (byFolder.get(path) ?? []).map(localTreeItem)
+    const folders = local.filter((i) => i.type === 'section')
+    const pages = local.filter((i) => i.type === 'document')
+    return {
+      ...section,
+      subsections: [
+        ...section.subsections.map((sub) => visit(sub, path ? `${path}/${sub.name}` : sub.name)),
+        // their path, not where they show: what is in them goes by it
+        ...folders.map((folder) => visit(folder, folder.path!)),
+      ],
+      documents: pages.length > 0 ? [...section.documents, ...pages] : section.documents,
     }
   }
   return visit(root, '')

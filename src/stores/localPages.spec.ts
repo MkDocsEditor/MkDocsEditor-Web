@@ -1,0 +1,166 @@
+import { flushPromises } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { ApiClient, setApiClient } from '@/api'
+import type { ReservationResult, SectionModel } from '@/api'
+import { memoryPageQueue, pageQueue, setPageQueue } from '@/sync/pageQueue'
+import { createFetchMock, json } from '@/test/fetchMock'
+import { sampleTree } from '@/test/fixtures'
+
+import { useLocalPagesStore } from './localPages'
+import { usePagesStore } from './pages'
+import { useTreeStore } from './tree'
+
+type Answer = Partial<ReservationResult>
+
+/** A server that answers registered folders with `answer`, and sends `tree`. */
+function backend(tree: () => SectionModel, answer: (path: string) => Answer = () => ({})) {
+  let calls = 0
+  const mock = createFetchMock({
+    'GET /section/': () => json(tree()),
+    'GET /reservations/': () => json([]),
+    'POST /reservations/': (request) => {
+      calls++
+      const { items } = JSON.parse(String(request.body)) as {
+        items: { reservationId: string; path: string }[]
+      }
+      return json({
+        results: items.map((item) => ({
+          reservationId: item.reservationId,
+          state: 'done',
+          path: item.path,
+          id: item.reservationId,
+          ...answer(item.path),
+        })),
+      })
+    },
+  })
+  setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+  return { calls: () => calls }
+}
+
+const names = (section: SectionModel | null) => section?.subsections.map((s) => s.name)
+
+describe('pages and folders of this browser', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    setPageQueue(memoryPageQueue())
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    setPageQueue(null)
+  })
+
+  it('shows a created folder until a tree loaded since tells whether it is still there', async () => {
+    let created = ''
+    let gone = false
+    backend(() => {
+      const tree = sampleTree()
+      if (created && !gone)
+        tree.subsections.push({
+          ...tree.subsections[0]!,
+          id: created,
+          name: 'Neu',
+          subsections: [],
+          documents: [],
+          resources: [],
+        })
+      return tree
+    })
+    const tree = useTreeStore()
+    await tree.load()
+    const store = useLocalPagesStore()
+    store.start()
+    created = await store.createFolder('', 'Neu')
+    expect(names(tree.root)).toContain('Neu')
+    await vi.waitFor(() => expect(tree.section(created)?.local).toBeUndefined())
+    expect(names(tree.root)?.filter((n) => n === 'Neu')).toHaveLength(1)
+
+    // someone deletes it: its record here does not bring it back
+    gone = true
+    await tree.load()
+    await flushPromises()
+    expect(store.record(created)?.state).toBe('done')
+    expect(names(tree.root)).not.toContain('Neu')
+  })
+
+  it('tries an item again later that the server could not take now', async () => {
+    let busy = true
+    const server = backend(sampleTree, () =>
+      busy ? { state: 'rejected', reason: 'internal', path: undefined, id: undefined } : {},
+    )
+    await useTreeStore().load()
+    const store = useLocalPagesStore()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const id = await store.createFolder('', 'Neu')
+    await store.run()
+    expect(store.record(id)?.state).toBe('staged')
+    expect(store.notices).toEqual([])
+    const before = server.calls()
+    busy = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    vi.useRealTimers()
+    await vi.waitFor(() => expect(store.record(id)?.state).toBe('done'))
+    expect(server.calls()).toBeGreaterThan(before)
+  })
+
+  it('registers a folder again at once whose id the server knows, and routes follow', async () => {
+    let first = true
+    backend(sampleTree, () => {
+      if (!first) return {}
+      first = false
+      return { state: 'rejected', reason: 'id-exists', path: undefined, id: undefined }
+    })
+    await useTreeStore().load()
+    const store = useLocalPagesStore()
+    store.start()
+    const id = await store.createFolder('', 'Neu')
+    await vi.waitFor(() => expect(store.records.map((r) => r.state)).toEqual(['done']))
+    const [record] = store.records
+    expect(record!.reservationId).not.toBe(id)
+    expect(store.currentId(id)).toBe(record!.reservationId)
+  })
+
+  it('tells of a page that got another name, but not of one in a moved folder', async () => {
+    const store = useLocalPagesStore()
+    const base = {
+      type: 'document' as const,
+      owner: (await import('@/sync/uploads')).currentOwner(),
+      state: 'done' as const,
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    await pageQueue().put({
+      ...base,
+      reservationId: 'a',
+      path: 'Garten/Beete.md',
+      finalPath: 'Garten/Beete-2.md',
+      renamed: true,
+    })
+    await pageQueue().put({
+      ...base,
+      reservationId: 'b',
+      path: 'Garten/Beete.md',
+      finalPath: 'Haus/Beete.md',
+      renamed: true,
+    })
+    await store.refresh()
+    expect(store.keptBoth.map((r) => r.reservationId)).toEqual(['a'])
+    await store.dismiss('a')
+    expect(store.keptBoth).toEqual([])
+  })
+
+  it('finds the text of a new page for the search again after a reload', async () => {
+    backend(sampleTree, () => ({ state: 'rejected', reason: 'internal' }))
+    await useTreeStore().load()
+    const id = await useLocalPagesStore().createPage('', 'Neu')
+    // a reload: new stores, the queue and the stored copy stay
+    setActivePinia(createPinia())
+    await useTreeStore().load()
+    await useLocalPagesStore().refresh()
+    await flushPromises()
+    void usePagesStore().sync()
+    await vi.waitFor(() => expect(usePagesStore().pages.get(id)?.text).toContain('title: Neu'))
+  })
+})

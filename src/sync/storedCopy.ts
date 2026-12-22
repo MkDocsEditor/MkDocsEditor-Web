@@ -13,13 +13,15 @@ export interface StoredCopyOptions {
   /** The current copy, or null while there is nothing to persist. */
   snapshot: () => Pick<
     StoredCopy,
-    'epoch' | 'actorId' | 'bytes' | 'serverHeads' | 'readOnly'
+    'epoch' | 'actorId' | 'bytes' | 'serverHeads' | 'readOnly' | 'serverHeadsUnusable'
   > | null
   /**
    * A claim that another tab held came through. The session takes in what the record holds; if
    * it returns false, the record stays as it is and this tab keeps working without it.
    */
   onLateClaim: (existing: StoredCopy | undefined) => boolean
+  /** The copy was written. */
+  onPersisted?: () => void
 }
 
 /**
@@ -43,6 +45,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
     const copy = options.snapshot()
     if (!copy) return
     await options.store.put({ ...copy, documentId: storedId, savedAt: Date.now() })
+    options.onPersisted?.()
   }
 
   function persistPending(): void {
@@ -156,9 +159,10 @@ export function createStoredCopy(options: StoredCopyOptions) {
       storedId = newId
       await persist()
       try {
-        await options.store.delete(oldId)
-        // its copies set aside move along, or "Kept copies" would not find them any more
+        // its copies set aside move along, or "Kept copies" would not find them any more. Before
+        // the old record goes, so that a crash in between leaves a sign of what is not done yet
         await moveKeptCopies(options.store, oldId, newId)
+        await options.store.delete(oldId)
       } catch (error) {
         // the copy is under the new id already: the claims follow it all the same
         console.warn(`mkdocseditor: could not clean up the local copies of ${oldId}`, error)
@@ -214,6 +218,16 @@ export function createStoredCopy(options: StoredCopyOptions) {
       globalThis.addEventListener?.('pagehide', persistPending)
       globalThis.addEventListener?.('beforeunload', persistPending)
       globalThis.document?.addEventListener('visibilitychange', onHidden)
+    },
+    /** Gives up the claim without writing the copy again: it was discarded. */
+    drop(): void {
+      closed = true
+      if (timer) clearTimeout(timer)
+      timer = null
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = null
+      release?.()
+      release = null
     },
     /** Writes the copy one last time and gives up the claim. */
     close(): void {

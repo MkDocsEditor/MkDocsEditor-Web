@@ -4,6 +4,8 @@ import { serverFeatures } from '@/services/serverFeatures'
 import { loadAutomerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import { localCopies } from './localCopies'
+import { completeRenew, headsUsable } from './localPages'
+import { pageQueue } from './pageQueue'
 import { pageActorChanged, uploadGate } from './uploads'
 import type { DocumentSession } from './session'
 
@@ -46,6 +48,19 @@ export function createDocumentSession(
     clientName: `MkDocsEditor-Web/${import.meta.env.VITE_APP_VERSION ?? 'dev'}`,
     features: serverFeatures(),
     beforeConnect: () => uploadGate(),
+    localPages: {
+      record: (id) => pageQueue().get(id),
+      onChange: (listener) => pageQueue().onChange(listener),
+      completeRenew,
+      saved: () => pageQueue().copySaved(),
+      applied: async (id) => {
+        await pageQueue().patch(id, { applied: true, unsent: true })
+      },
+      synced: async (id) => {
+        await pageQueue().patch(id, (r) => (r.unsent ? { unsent: undefined } : null))
+      },
+      headsUsable,
+    },
     onActorChanged: (id, actorId, epoch) => {
       pageActorChanged(id, actorId, epoch).catch((error: unknown) => {
         console.warn('mkdocseditor: could not register the files of a page again', error)

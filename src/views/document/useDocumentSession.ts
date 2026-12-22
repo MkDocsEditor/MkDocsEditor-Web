@@ -34,14 +34,17 @@ export function useDocumentSession(id: () => string, onRenamed: (newId: string) 
   watch(
     id,
     (current) => {
-      if (current === renamedTo) {
-        renamedTo = null
-        return
-      }
+      // only for the change of the route right after the rename: when the user went to another page
+      // instead, the new id later opens like any other
+      const followed = renamedTo
+      renamedTo = null
+      if (current === followed) return
       session.value?.close()
       const next = createDocumentSession(current, {
         onRenamed: (newId) => {
-          renamedTo = newId
+          // a session that is closed already must not take the route, or the next page, along
+          if (session.value !== next) return
+          if (newId !== id()) renamedTo = newId
           onRenamed(newId)
         },
       })

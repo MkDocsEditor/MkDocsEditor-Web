@@ -11,6 +11,7 @@ import { cachedResourceObjectUrl } from '@/services/resourceUrls'
 import { useDeletesStore } from '@/stores/deletes'
 import { ITEM_LABELS } from '@/services/names'
 import { useItemActionsStore } from '@/stores/itemActions'
+import { useLocalPagesStore } from '@/stores/localPages'
 import { useNotifyStore } from '@/stores/notify'
 import { usePagesStore } from '@/stores/pages'
 import { useQrStore } from '@/stores/qr'
@@ -148,8 +149,54 @@ async function leave(item: TreeItem): Promise<void> {
   )
 }
 
+/** Whether `item` is a page or folder of this browser that the server does not have yet. */
+function isLocal(item: TreeItem | null): boolean {
+  return (item?.type === 'document' || item?.type === 'section') && item.local !== undefined
+}
+
+/**
+ * Discards a page or folder of this browser that the server does not have yet
+ * (`docs/offline-resources.md` section 7). A folder with such pages in it keeps them, so it stays.
+ */
+async function discard(item: TreeItem): Promise<void> {
+  if (item.type === 'resource' || !item.local) return
+  if (item.type === 'section' && hasLocalItems(item)) {
+    notify.error(
+      new Error('Discard the new pages, folders and files in it first.'),
+      'Discard failed',
+    )
+    return
+  }
+  if (shows(item)) await leave(item)
+  try {
+    const outcome = await useLocalPagesStore().discard(item.local.reservationId)
+    if (outcome.kind === 'discarded') notify.success(`Discarded “${item.name}”`)
+  } catch (error) {
+    console.warn('mkdocseditor: could not discard a new page', error)
+    notify.error(
+      new Error(
+        'The server may have it already, and cannot be asked now. Try again once it can be reached.',
+      ),
+      'Discard failed',
+    )
+  }
+}
+
+function hasLocalItems(section: TreeItem): boolean {
+  if (section.type !== 'section') return false
+  return (
+    section.documents.some((d) => d.local) ||
+    section.resources.some((r) => r.pending) ||
+    section.subsections.some((s) => s.local || hasLocalItems(s))
+  )
+}
+
 async function remove(item: TreeItem | null, force = false): Promise<void> {
   if (!item) return
+  if (isLocal(item)) {
+    await discard(item)
+    return
+  }
   if (!force && useUploadsStore().serverUnreachable()) {
     // the links the dialog showed, else those of the pages in this browser: on reconnect, every
     // other page that links to it raises a notice before it goes
@@ -182,7 +229,8 @@ async function remove(item: TreeItem | null, force = false): Promise<void> {
 }
 
 const target = shown
-const backlinks = useExternalBacklinks(() => actions.deleting)
+// pages and folders of this browser: the server knows nothing of them, nor of links to them
+const backlinks = useExternalBacklinks(() => (isLocal(actions.deleting) ? null : actions.deleting))
 const deleteWarning = useBreakWarning(() => actions.deleting, backlinks)
 const qr = useQrStore()
 
@@ -209,10 +257,18 @@ function offlineLinks(item: TreeItem): string {
       : ''
   return `${here}Links could not be checked with the server: they are checked once it can be reached, and you are asked again if ${here ? 'other pages' : 'pages'} link to it.`
 }
-const title = computed(() => (target.value ? `Delete ${ITEM_LABELS[target.value.type]}?` : ''))
+const title = computed(() => {
+  if (!target.value) return ''
+  const label = ITEM_LABELS[target.value.type]
+  return isLocal(target.value) ? `Discard ${label}?` : `Delete ${label}?`
+})
 const text = computed(() => {
   const item = target.value
   if (!item) return ''
+  if (isLocal(item))
+    return item.type === 'section'
+      ? `The folder “${item.name}” is not on the server yet. It is discarded.`
+      : `“${item.name}” is not on the server yet. It is discarded with its text in this browser.`
   const base =
     item.type === 'section'
       ? `The folder “${item.name}” is deleted with everything in it, for everyone.`
@@ -230,7 +286,7 @@ function confirm(): void {
     v-model="deleteOpen"
     :title="title"
     :text="text"
-    confirm-text="Delete"
+    :confirm-text="isLocal(target) ? 'Discard' : 'Delete'"
     danger
     @confirm="confirm"
   />

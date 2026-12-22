@@ -17,6 +17,14 @@ export function loadAutomerge(): Promise<typeof Automerge> {
   return ready
 }
 
+/**
+ * Fetches the chunk of the module without starting it: `loadAutomerge` then works without a
+ * connection.
+ */
+export async function preloadAutomerge(): Promise<void> {
+  await import('@automerge/automerge/automerge.wasm.base64')
+}
+
 export type { Automerge }
 
 export type AutomergeApi = typeof Automerge
