@@ -251,7 +251,7 @@ describe('pages created in this browser', () => {
     setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
   }
 
-  it.each([500, 503, 429, 401])('keeps pages waiting after a %i', async (status) => {
+  it.each([500, 503, 429, 408, 404, 401])('keeps pages waiting after a %i', async (status) => {
     refuse(status)
     const page = await createLocalPage('Seite.md', store)
     await expect(registerPages('Firefox', store)).rejects.toMatchObject({ status })

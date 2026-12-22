@@ -885,6 +885,29 @@ describe('uploads', () => {
     expect(await uploadQueue().get('r-1')).toBeUndefined()
   })
 
+  it.each([
+    ['a session that ended', 401, {}, true],
+    ['a timeout', 408, {}, true],
+    ['a 404 of a proxy', 404, { message: '404 page not found' }, true],
+    ['a file the server does not know', 404, { code: 'not-found' }, false],
+    ['a request it does not understand', 400, {}, false],
+  ])('a cancel answered with %s (%i)', async (_, status, body, kept) => {
+    const { mock } = fakeServer()
+    await stage()
+    setApiClient(
+      new ApiClient({
+        baseUrl: 'http://b',
+        fetchFn: (input, init) =>
+          init?.method === 'DELETE'
+            ? Promise.resolve(json(body, status))
+            : mock.fetchFn(input, init),
+      }),
+    )
+    await cancelUpload('r-1')
+    for (let i = 0; i < 25; i++) await runUploads()
+    expect((await uploadQueue().get('r-1'))?.state).toBe(kept ? 'cancelled' : undefined)
+  })
+
   it('drops a cancel the server refuses twenty times', async () => {
     const { mock } = fakeServer()
     await stage()

@@ -712,8 +712,14 @@ export async function sendCancels(): Promise<'sent' | 'offline'> {
         await queue.remove(record.reservationId)
         continue
       }
-      // the server keeps it (a busy server; a reader may not cancel another account's file)
-      if (error.status >= 500 || error.status === 429 || error.status === 403) {
+      // the server keeps it (a busy server, a session that ended; a reader may not cancel another
+      // account's file). A 404 that is not about the reservation comes from a proxy while the
+      // server restarts
+      if (
+        error.status >= 500 ||
+        [401, 403, 408, 429].includes(error.status) ||
+        (error.status === 404 && !error.isGone)
+      ) {
         // an outage must not use up the refusals: only a 403 counts
         const failures = (record.cancelFailures ?? 0) + (error.status === 403 ? 1 : 0)
         if (failures >= MAX_CANCEL_REFUSALS) {
