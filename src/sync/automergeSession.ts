@@ -134,9 +134,6 @@ const DEFAULT_TIMING = {
 
 const SYNC_FAILURES_FORGOTTEN_MS = 60_000
 
-/** Shorter insertions of a typed copy may be in the page by chance; see `isPasted`. */
-const PASTED_MIN_LENGTH = 10
-
 const DELETED_MESSAGE =
   'This page was deleted. Your text is still here – copy it if you want to keep it.'
 
@@ -608,25 +605,6 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   }
 
   /**
-   * Whether the page has the insertions of a typed copy although their changes are not in it: the
-   * user copied them from "Kept copies" by hand, while the page was read-only for example. Merging
-   * them would double the text, so the copy stays there for the user to discard. A few letters can
-   * be in the page by chance and do not count.
-   */
-  function isPasted(typed: StoredCopy): boolean {
-    const old = A.load<DocContent>(typed.bytes)
-    if (A.hasHeads(doc!, A.getHeads(old))) return false
-    const base = typed.serverHeadsUnusable ? null : textAt(old, typed.serverHeads)
-    if (base === null) return false
-    const inserted = diffText(base, old.content)
-      .map((change) => change.insert.trim())
-      .filter((insert) => insert !== '')
-    if (inserted.join('').length < PASTED_MIN_LENGTH) return false
-    const count = (content: string, piece: string) => content.split(piece).length - 1
-    return inserted.every((piece) => count(text(), piece) > count(base, piece))
-  }
-
-  /**
    * What earlier sessions typed while the stored copy could not be read comes into the page, now
    * that this session has the copy. Text of another epoch, or that this session cannot send, stays
    * under "Kept copies".
@@ -649,7 +627,6 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       for (const typed of await copy.typedCopies()) {
         if (!mine() || typed.epoch !== epoch) continue
         try {
-          if (isPasted(typed)) continue
           await mergeStoredCopy(typed)
           copy.include(typed)
           copy.schedule()
