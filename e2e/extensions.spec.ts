@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from './fixtures'
 import { backendRequest, createDocument, login, testName } from './helpers'
 
 /** Writes the text of a page over REST. */

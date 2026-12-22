@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from './fixtures'
 import { createDocument, documentContent, editorText, login, openEditor, testName } from './helpers'
 
 test('formats text with the toolbar and keyboard shortcuts', async ({ page }, testInfo) => {

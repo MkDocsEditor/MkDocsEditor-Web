@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from './fixtures'
 import { createDocument, login, openEditor, openFiles, testName, typeAt } from './helpers'
 
 test('front matter names the page and is never shown as text', async ({ page }, testInfo) => {
