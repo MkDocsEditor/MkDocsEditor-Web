@@ -209,6 +209,66 @@ describe('MarkdownPreview', () => {
     wrapper.unmount()
   })
 
+  it('offers to copy an SVG image to the keyboard, between the image and what follows', async () => {
+    const tree = () => {
+      const root = sampleTree()
+      const image = { type: 'resource' as const, filesize: 41, modtime: '' }
+      root.resources.push({ ...image, id: 'r-diagram', name: 'diagram.svg' })
+      return root
+    }
+    Element.prototype.scrollIntoView = vi.fn()
+    const { wrapper } = await setup(
+      '![Plan](../../diagram.svg) ![Logo](../../logo.png) [![Link](../../diagram.svg)](https://x.example)',
+      tree,
+    )
+    document.body.append(wrapper.element)
+    await flushPromises()
+    const [plan, logo, linked] = wrapper.findAll('img')
+    const button = () => wrapper.find<HTMLElement>('[data-testid="copy-svg"]')
+    const press = async (element: Element, shiftKey = false) => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      })
+      element.dispatchEvent(event)
+      await nextTick()
+      return event.defaultPrevented
+    }
+    expect(plan!.attributes('tabindex')).toBe('0')
+    expect(logo!.attributes('tabindex')).toBeUndefined()
+    // the link takes the focus already
+    expect(linked!.attributes('tabindex')).toBeUndefined()
+
+    // jsdom takes the focus for the keyboard's only after a key, not after a click
+    await press(document.body)
+    plan!.element.focus()
+    await nextTick()
+    expect(button().exists()).toBe(true)
+    // the pointer elsewhere does not take it away
+    await wrapper.find('.markdown-preview-frame').trigger('mouseleave')
+    expect(button().exists()).toBe(true)
+
+    expect(await press(plan!.element)).toBe(true)
+    expect(document.activeElement).toBe(button().element)
+    expect(await press(button().element, true)).toBe(true)
+    expect(document.activeElement).toBe(plan!.element)
+    // on: the browser goes on from the image
+    await press(plan!.element)
+    expect(await press(button().element)).toBe(false)
+    expect(document.activeElement).toBe(plan!.element)
+
+    const link = wrapper.find<HTMLElement>('a').element
+    link.focus()
+    await nextTick()
+    expect(button().exists()).toBe(true)
+    link.blur()
+    await nextTick()
+    expect(button().exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('navigates to linked pages inside the app', async () => {
     const { wrapper, router } = await setup('[Suppe](../Kürbissuppe.md)')
     await wrapper.find('a').trigger('click')
