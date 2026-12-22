@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
 import type { ResourceModel } from '@/api'
+import { clearResourceUrls, isResourceLoaded, seedResourceUrl } from '@/services/resourceUrls'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
@@ -10,6 +11,7 @@ import { usePagesStore } from '@/stores/pages'
 import { useTreeStore } from '@/stores/tree'
 import { useUploadsStore } from '@/stores/uploads'
 import { memoryDeleteQueue, ownDeletes, setDeleteQueue } from '@/sync/deletes'
+import { sha256Hex } from '@/sync/uploads'
 import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 import { mountWithPlugins } from '@/test/mount'
@@ -77,7 +79,7 @@ describe('DeleteDialogs', () => {
       const uploads = useUploadsStore()
       expect(
         await uploads.replace(tree.get('r-apfel') as ResourceModel, new File(['neu'], 'apfel.png')),
-      ).toBe(true)
+      ).toBe('staged')
       expect(uploads.stagedReplace('r-apfel')).toBeDefined()
       actions.remove(tree.get('r-apfel')!)
       await confirmLast()
@@ -98,7 +100,7 @@ describe('DeleteDialogs', () => {
     // a new version the server does not have yet
     expect(
       await uploads.replace(tree.get('r-apfel') as ResourceModel, new File(['neu'], 'apfel.png')),
-    ).toBe(true)
+    ).toBe('staged')
     const staged = uploads.stagedReplace('r-apfel')!
     usePagesStore().pages = new Map([
       ['d-apfel', { text: 'Siehe ![Apfel](apfel.png)', modtime: '' }],
@@ -117,6 +119,33 @@ describe('DeleteDialogs', () => {
       backlinks: ['d-apfel'],
     })
     expect(uploads.stagedReplace('r-apfel')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('deletes offline the version the question was about, also when newer ones loaded since', async () => {
+    setDeleteQueue(memoryDeleteQueue())
+    const { actions, wrapper } = await setup('/section/s-urlaub')
+    const blobs: Blob[] = []
+    URL.createObjectURL = vi.fn((blob: Blob) => `blob:${blobs.push(blob) - 1}`)
+    URL.revokeObjectURL = vi.fn()
+    vi.stubGlobal('fetch', (url: string) =>
+      Promise.resolve({ blob: () => Promise.resolve(blobs[Number(url.slice('blob:'.length))]) }),
+    )
+    const seen = useTreeStore().get('r-apfel') as ResourceModel
+    const version = (text: string) => ({ ...seen, filesize: text.length })
+    seedResourceUrl(seen, new Blob(['gesehen']))
+    actions.remove(seen)
+    await flushPromises()
+    for (const text of ['neuer', 'am neuesten']) seedResourceUrl(version(text), new Blob([text]))
+    useLiveStore().connectionLost = true
+    await confirmLast()
+    await vi.waitFor(async () => expect(await ownDeletes()).toHaveLength(1))
+    expect((await ownDeletes())[0]!.sha256).toBe(await sha256Hex(new Blob(['gesehen'])))
+    // the question is over: only the newest ones stay
+    expect(isResourceLoaded(seen)).toBe(false)
+    expect(isResourceLoaded(version('am neuesten'))).toBe(true)
+    clearResourceUrls()
+    vi.unstubAllGlobals()
     wrapper.unmount()
   })
 

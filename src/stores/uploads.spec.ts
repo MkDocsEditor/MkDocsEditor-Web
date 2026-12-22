@@ -15,6 +15,7 @@ import { createFetchMock, json, reservationsRoute } from '@/test/fetchMock'
 import type { RecordedRequest } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 
+import { clearResourceUrls, isResourceLoaded } from '@/services/resourceUrls'
 import { useDeletesStore } from './deletes'
 import { useUploadsStore } from './uploads'
 
@@ -75,6 +76,31 @@ describe('uploads store', () => {
     expect(await uploadQueue().all()).toEqual([])
     // the tree is loaded again to get the server's file
     expect(mock.requests.filter((r) => r.url.endsWith('/section/'))).toHaveLength(2)
+  })
+
+  it.each([
+    ['neu.png', 3, true],
+    ['Halter.stl', 3, true],
+    ['Halter.stl', 60 * 1024 * 1024, false],
+    ['Liste.txt', 6 * 1024 * 1024, false],
+    ['Fotos.zip', 3, false],
+  ])('keeps the bytes of %s (%i bytes) after its upload: %s', async (name, filesize, kept) => {
+    const resource = { ...done, name, path: `Rezepte/Kuchen/${name}`, filesize }
+    backend({
+      'PUT /reservations/r-1-0000-0000-0000-000000000000/content/': () => json(resource, 201),
+    })
+    URL.createObjectURL = vi.fn(() => 'blob:1')
+    URL.revokeObjectURL = vi.fn()
+    clearResourceUrls()
+    await useTreeStore().load()
+    const uploads = useUploadsStore()
+    uploads.start()
+    await uploads.stage('s-kuchen', [new File(['abc'], name)])
+    await uploads.run()
+    await flushPromises()
+    expect(uploads.records).toEqual([])
+    expect(isResourceLoaded(resource as ResourceModel)).toBe(kept)
+    clearResourceUrls()
   })
 
   it('sends the files once the live connection is back, not only on `online`', async () => {
@@ -430,12 +456,12 @@ describe('uploads store', () => {
     useLiveStore().connectionLost = true
     const uploads = useUploadsStore()
     const apfel = () => tree.get('r-apfel') as ResourceModel
-    expect(await uploads.replace(apfel(), png('apfel.png', 5))).toBe(true)
+    expect(await uploads.replace(apfel(), png('apfel.png', 5))).toBe('staged')
     const first = uploads.stagedReplace('r-apfel')!
     expect(first.base!.sha256).toHaveLength(64)
 
     vi.mocked(crypto.randomUUID).mockReturnValue('r-2-0000-0000-0000-000000000000')
-    expect(await uploads.replace(apfel(), png('apfel.png', 7))).toBe(true)
+    expect(await uploads.replace(apfel(), png('apfel.png', 7))).toBe('staged')
     const second = uploads.stagedReplace('r-apfel')!
     expect(second.reservationId).toBe('r-2-0000-0000-0000-000000000000')
     // the server never had the first new version: the second names the version before it
@@ -457,7 +483,7 @@ describe('uploads store', () => {
     useLiveStore().connectionLost = true
     const uploads = useUploadsStore()
     expect(await uploads.replace(tree.get('r-apfel') as ResourceModel, png('apfel.png', 5))).toBe(
-      true,
+      'staged',
     )
     const first = uploads.stagedReplace('r-apfel')!
     await uploadQueue().patch(first.reservationId, { state: 'rejected', reason: 'too-large' })
@@ -466,9 +492,31 @@ describe('uploads store', () => {
 
     vi.mocked(crypto.randomUUID).mockReturnValue('r-2-0000-0000-0000-000000000000')
     expect(await uploads.replace(tree.get('r-apfel') as ResourceModel, png('apfel.png', 7))).toBe(
-      true,
+      'staged',
     )
     expect(uploads.stagedReplace('r-apfel')!.base).toEqual(first.base)
+  })
+
+  it('stages nothing when the download for a replace got a version the tree did not know', async () => {
+    let tree = sampleTree()
+    backend({
+      'GET /section/': () => json(tree),
+      'GET /resource/r-apfel/content/': () => {
+        // the server has a newer version by now, which nobody saw here
+        tree = structuredClone(tree)
+        const kuchen = tree.subsections[0]!.subsections[0]!
+        kuchen.resources.find((r) => r.id === 'r-apfel')!.filesize = 4711
+        return new Response('neu')
+      },
+    })
+    const store = useTreeStore()
+    await store.load()
+    const uploads = useUploadsStore()
+    const seen = store.get('r-apfel') as ResourceModel
+    expect(await uploads.replace(seen, png('apfel.png', 5))).toBe('changed')
+    expect(uploads.stagedReplace('r-apfel')).toBeUndefined()
+    // the tree shows it now, so the question is about that version
+    expect((store.get('r-apfel') as ResourceModel).filesize).toBe(4711)
   })
 
   it('says why a file cannot be replaced offline when its version is not here', async () => {
@@ -479,7 +527,7 @@ describe('uploads store', () => {
     useLiveStore().connectionLost = true
     const uploads = useUploadsStore()
     const apfel = tree.get('r-apfel') as ResourceModel
-    expect(await uploads.replace(apfel, png('apfel.png', 5))).toBe(false)
+    expect(await uploads.replace(apfel, png('apfel.png', 5))).toBe('failed')
     expect(useNotifyStore().queue.at(-1)?.text).toContain('Open the file once while online')
   })
 

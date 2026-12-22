@@ -149,7 +149,8 @@ function onReplacementChosen(event: Event): void {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file && replacementTarget) replaceUnlessChanged(replacementTarget, file, replacementVersion)
+  if (file && replacementTarget)
+    void replaceUnlessChanged(replacementTarget, file, replacementVersion)
 }
 
 /** The file as the tree knows it now. */
@@ -166,13 +167,16 @@ const changedOpen = ref(false)
  * Replaces `resource` with `file` if it is still at `version`, the one the user knew. A newer one
  * would be replaced without anyone having seen it, so that asks first.
  */
-function replaceUnlessChanged(resource: ResourceModel, file: File, version: string): void {
+async function replaceUnlessChanged(
+  resource: ResourceModel,
+  file: File,
+  version: string,
+): Promise<void> {
   const now = currentFile(resource)
-  if (resourceVersion(now) === version) {
-    void actions.replace(now, file)
-    return
-  }
-  changedFile.value = { resource: now, file, version: resourceVersion(now) }
+  // the tree may not know the newer version yet: the replace finds it then
+  if (resourceVersion(now) === version && (await actions.replace(now, file)) !== 'changed') return
+  const latest = currentFile(resource)
+  changedFile.value = { resource: latest, file, version: resourceVersion(latest) }
   changedOpen.value = true
 }
 

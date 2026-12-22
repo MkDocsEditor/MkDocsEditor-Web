@@ -2,10 +2,8 @@ import type { ResourceModel } from '@/api'
 
 import { resourceKind } from './icons'
 import { isModel, isScad } from './models'
+import { shownFromUrl } from './resourceUrls'
 import { MAX_STL_BYTES, isStl } from './stl'
-
-/** The kinds of files that a file's page shows from an object URL. */
-const URL_KINDS = ['image', 'pdf', 'video', 'audio']
 
 /**
  * Text files up to this size stay in memory once they were open, like pictures. The page shows
@@ -16,9 +14,8 @@ export const MAX_KEPT_TEXT = 5 * 1024 * 1024
 /** What the page of a file loads to show it, beside a rendered OpenSCAD model. */
 export function previewOf(resource: ResourceModel): 'model' | 'text' | 'url' | 'none' {
   if (isModel(resource) && !isScad(resource)) return 'model'
-  const kind = resourceKind(resource)
-  if (kind === 'text') return 'text'
-  return URL_KINDS.includes(kind) ? 'url' : 'none'
+  if (resourceKind(resource) === 'text') return 'text'
+  return shownFromUrl(resource) ? 'url' : 'none'
 }
 
 /**

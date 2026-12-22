@@ -15,6 +15,8 @@ import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 import { mountWithPlugins, stubRoutes } from '@/test/mount'
 
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+
 import CreateDialogs from './CreateDialogs.vue'
 
 const inDialog = (selector: string) => document.body.querySelector<HTMLInputElement>(selector)
@@ -124,7 +126,7 @@ describe('CreateDialogs', () => {
       const { wrapper } = await mountWithPlugins(CreateDialogs)
       await useTreeStore().load()
       const actions = useItemActionsStore()
-      const replace = vi.spyOn(useUploadsStore(), 'replace').mockResolvedValue(true)
+      const replace = vi.spyOn(useUploadsStore(), 'replace').mockResolvedValue('staged')
       const apfel = () => useTreeStore().get('r-apfel') as ResourceModel
       actions.chooseReplacement(apfel())
       const file = new File(['neu'], 'apfel.png')
@@ -165,11 +167,31 @@ describe('CreateDialogs', () => {
       inDialog('[data-testid="confirm-button"]')!.click()
       await flushPromises()
       expect(replace).not.toHaveBeenCalled()
-      await vi.waitFor(() => expect(inDialog('[data-testid="confirm-button"]')).toBeTruthy())
+      // the second question is open, not only the first one still on its way out
+      const question = () =>
+        wrapper.findAllComponents(ConfirmDialog).find((d) => d.props('title').includes('changed'))!
+      expect(question().props('modelValue')).toBe(true)
       inDialog('[data-testid="confirm-button"]')!.click()
       await flushPromises()
       expect(apfel().filesize).toBe(4712)
       expect(replace).toHaveBeenCalledExactlyOnceWith(apfel(), file)
+      wrapper.unmount()
+    })
+
+    it('asks again when only the replace finds the newer version', async () => {
+      const { wrapper, replace, file, apfel, choose, change } = await picker()
+      replace.mockImplementationOnce(async () => {
+        await change(4711)
+        return 'changed'
+      })
+      await choose()
+      await vi.waitFor(() => expect(document.body.textContent).toContain('“apfel.png” has changed'))
+      expect(replace).toHaveBeenCalledTimes(1)
+      inDialog('[data-testid="confirm-button"]')!.click()
+      await flushPromises()
+      expect(replace).toHaveBeenCalledTimes(2)
+      expect(replace).toHaveBeenLastCalledWith(apfel(), file)
+      expect(apfel().filesize).toBe(4711)
       wrapper.unmount()
     })
   })

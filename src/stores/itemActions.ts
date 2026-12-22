@@ -4,6 +4,7 @@ import { ref } from 'vue'
 import type { ResourceModel, SectionModel, TreeItem } from '@/api'
 import { useNotifyStore } from '@/stores/notify'
 import { useUploadsStore } from '@/stores/uploads'
+import type { ReplaceOutcome } from '@/stores/uploads'
 import type { StagedPage } from '@/sync/pageQueue'
 
 /** A page or folder being named for a folder. */
@@ -49,13 +50,19 @@ export const useItemActionsStore = defineStore('itemActions', () => {
     }
   }
 
-  /** Replaces `resource` with `file`: the new version shows at once and uploads in the background. */
-  async function replace(resource: ResourceModel, file: File): Promise<void> {
+  /**
+   * Replaces `resource` with `file`: the new version shows at once and uploads in the background.
+   * With `changed`, the server has a newer version than `resource`, and nothing happened.
+   */
+  async function replace(resource: ResourceModel, file: File): Promise<ReplaceOutcome> {
     try {
-      if (await useUploadsStore().replace(resource, file))
+      const outcome = await useUploadsStore().replace(resource, file)
+      if (outcome === 'staged')
         useNotifyStore().success(`Replacing “${resource.name}” with the new version`)
+      return outcome
     } catch (error) {
       useNotifyStore().error(error, 'Replacing the file failed')
+      return 'failed'
     }
   }
 
