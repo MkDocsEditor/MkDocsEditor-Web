@@ -5,7 +5,7 @@ import type { DecorationSet } from '@codemirror/view'
 
 import type { AuthorRun } from '@/sync/session'
 
-import { withAlpha } from './remoteCursors'
+import { withAlpha } from './remotePeers'
 
 /** How strong the marker on the text is; the Android app uses the same. */
 const MARKER_ALPHA = 0.14

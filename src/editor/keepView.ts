@@ -2,7 +2,7 @@ import { EditorView, ViewPlugin } from '@codemirror/view'
 import type { PluginValue, ViewUpdate } from '@codemirror/view'
 
 import { isRevealStep, remoteChange } from './appearance'
-import { setPeers } from './remoteCursors'
+import { setPeers } from './remotePeers'
 
 /**
  * The view stays where the person here looks while others change the text above it (KodeEditor's

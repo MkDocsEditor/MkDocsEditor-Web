@@ -14,8 +14,6 @@ export const IMAGE_SIZES = [
   { label: 'Original', width: 0 },
 ] as const
 
-export const DEFAULT_IMAGE_WIDTH = 640
-
 /** How long to wait for an image to tell its width. */
 const LOAD_TIMEOUT_MS = 5_000
 
