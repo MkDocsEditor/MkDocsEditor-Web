@@ -27,7 +27,7 @@ import type { DiscardOutcome } from '@/sync/localPages'
 import { landedElsewhere, pageQueue } from '@/sync/pageQueue'
 import type { StagedPage } from '@/sync/pageQueue'
 import { sendUnsent } from '@/sync/unsentPages'
-import { registerStaged, reopenGate } from '@/sync/uploads'
+import { registerStaged, registerUntilAnswered, reopenGate } from '@/sync/uploads'
 
 /** After a registration that could not reach the server, the next one starts this much later. */
 const RETRY_MS = 60_000
@@ -305,7 +305,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
    * and the server cannot be asked whether it has it.
    */
   async function discard(id: string): Promise<DiscardOutcome> {
-    const outcome = await discardPage(id, () => registerStaged())
+    const outcome = await discardPage(id, registerUntilAnswered)
     await refresh()
     if (outcome.kind === 'exists') {
       const where = outcome.record.finalPath ?? outcome.record.path

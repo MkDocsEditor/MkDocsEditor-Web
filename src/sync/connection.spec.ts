@@ -155,6 +155,47 @@ describe('the connection of a page', () => {
     expect(wsTicket).toHaveBeenCalledTimes(2)
   })
 
+  it('reconnects at once when the network is back, also after the clock was set back', async () => {
+    const { wsTicket } = setup(vi.fn(down))
+    await pass(1_000)
+    vi.setSystemTime(Date.now() - 3_600_000)
+    fire('online')
+    await pass(0)
+    expect(wsTicket).toHaveBeenCalledTimes(2)
+  })
+
+  it('forgets how long the server asked to wait when the clock was set back', async () => {
+    const wsTicket = vi
+      .fn(async () => ({ ticket: 't', expiresAt: '' }))
+      .mockRejectedValueOnce(new ApiError('slow down', 429, 'rate-limited', {}, 20))
+    setup(wsTicket)
+    await pass(1_000)
+    vi.setSystemTime(Date.now() - 3_600_000)
+    fire('online')
+    await pass(0)
+    expect(wsTicket).toHaveBeenCalledTimes(2)
+  })
+
+  it('notices a silent server also after the clock was set back', async () => {
+    const { sockets, wsTicket } = setup()
+    await pass(0)
+    sockets[0]!.open()
+    vi.setSystemTime(Date.now() - 3_600_000)
+    await pass(90_000)
+    expect(wsTicket.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('a wrong Retry-After neither ends the connection nor floods the server', async () => {
+    const wsTicket = vi.fn(() =>
+      Promise.reject(new ApiError('slow down', 429, 'rate-limited', {}, 3_000_000)),
+    )
+    setup(wsTicket)
+    await pass(299_000)
+    expect(wsTicket).toHaveBeenCalledTimes(1)
+    await pass(1_000)
+    expect(wsTicket).toHaveBeenCalledTimes(2)
+  })
+
   it('typing does not stop attempts on a slow connection', async () => {
     const slow = () =>
       new Promise<{ ticket: string; expiresAt: string }>((resolve) =>

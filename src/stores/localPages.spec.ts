@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient, setApiClient } from '@/api'
 import type { ReservationResult, SectionModel } from '@/api'
 import { memoryPageQueue, pageQueue, setPageQueue } from '@/sync/pageQueue'
+import { currentOwner } from '@/sync/uploads'
 import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 
@@ -50,6 +51,53 @@ describe('pages and folders of this browser', () => {
   afterEach(() => {
     vi.useRealTimers()
     setPageQueue(null)
+  })
+
+  it('discarding waits for the answer of the server also when the network changes', async () => {
+    let requests = 0
+    let lost = false
+    const mock = createFetchMock({
+      'GET /section/': () => json(sampleTree()),
+      'GET /reservations/': () => json([]),
+      'POST /reservations/': async (request) => {
+        requests++
+        if (lost)
+          await new Promise((_, reject) =>
+            request.signal!.addEventListener('abort', () => reject(new Error('aborted'))),
+          )
+        const { items } = JSON.parse(String(request.body)) as {
+          items: { reservationId: string; path: string }[]
+        }
+        return json({
+          results: items.map((item) => ({ ...item, state: 'rejected', reason: 'blocked' })),
+        })
+      },
+    })
+    setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+    const store = useLocalPagesStore()
+    const now = Date.now()
+    // sent before, and the answer was lost
+    await pageQueue().put({
+      reservationId: 'f-1',
+      type: 'section',
+      path: 'Neu',
+      owner: currentOwner(),
+      state: 'staged',
+      sent: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+    lost = true
+    vi.useFakeTimers()
+    const discarded = store.discard('f-1')
+    discarded.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(requests).toBe(1)
+    lost = false
+    globalThis.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await discarded).toEqual({ kind: 'discarded' })
+    expect(requests).toBe(2)
   })
 
   it('shows a created folder until a tree loaded since tells whether it is still there', async () => {

@@ -386,6 +386,42 @@ describe('connectEvents', () => {
       fixture.connection.close()
     })
 
+    it.each([
+      ['a failed attempt', new Error('down')],
+      ['a server that asked to wait', new ApiError('slow down', 429, 'rate-limited', {}, 20)],
+    ])('reconnects at once after %s when the clock was set back', async (_after, error) => {
+      const wsTicket = vi.fn(async () => ({ ticket: 't' })).mockRejectedValue(error)
+      const fixture = setup(wsTicket)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(wsTicket).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(Date.now() - 3_600_000)
+      globalThis.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wsTicket).toHaveBeenCalledTimes(2)
+      fixture.connection.close()
+    })
+
+    it('notices a silent server also after the clock was set back', async () => {
+      const fixture = setup()
+      await open(fixture)
+      vi.setSystemTime(Date.now() - 3_600_000)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fixture.wsTicket.mock.calls.length).toBeGreaterThan(1)
+      fixture.connection.close()
+    })
+
+    it('a wrong Retry-After neither ends the connection nor floods the server', async () => {
+      const wsTicket = vi
+        .fn(async () => ({ ticket: 't' }))
+        .mockRejectedValue(new ApiError('slow down', 429, 'rate-limited', {}, 3_000_000))
+      const fixture = setup(wsTicket)
+      await vi.advanceTimersByTimeAsync(299_000)
+      expect(wsTicket).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(wsTicket).toHaveBeenCalledTimes(2)
+      fixture.connection.close()
+    })
+
     it('a page coming back right after an attempt waits 2 s, not the long backoff', async () => {
       const fixture = setup(vi.fn(async () => Promise.reject(new Error('down'))))
       await vi.advanceTimersByTimeAsync(18_100)

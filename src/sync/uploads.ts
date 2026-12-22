@@ -340,6 +340,22 @@ interface Registration {
   startedAt: number
 }
 
+/** Aborts with `signal`, or after `timeoutMs`. (`AbortSignal.any` is missing in older browsers.) */
+function signalOf(signal: AbortSignal, timeoutMs: number): AbortSignal {
+  const both = new AbortController()
+  const timer = setTimeout(
+    () => both.abort(new DOMException('The server did not answer in time', 'TimeoutError')),
+    timeoutMs,
+  )
+  const end = () => {
+    clearTimeout(timer)
+    both.abort(signal.reason)
+  }
+  if (signal.aborted) end()
+  else signal.addEventListener('abort', end, { once: true })
+  return both.signal
+}
+
 /** Registrations running now, per owner: whoever comes first runs it, the others wait for it. */
 const registering = new Map<string, Registration>()
 
@@ -354,8 +370,7 @@ export function registerStaged(): Promise<void> {
   const current = registering.get(key)
   if (current && !current.abort.signal.aborted) return current.result
   const abort = new AbortController()
-  const requestSignal = () =>
-    AbortSignal.any([abort.signal, AbortSignal.timeout(REGISTER_TIMEOUT_MS)])
+  const requestSignal = () => signalOf(abort.signal, REGISTER_TIMEOUT_MS)
   const result = (async () => {
     // one that was ended first stores the answers it has; its callers log why it failed
     await current?.result.catch(() => undefined)
@@ -386,6 +401,7 @@ export function registerStaged(): Promise<void> {
     }
     gateBypass.delete(key)
   })().finally(() => {
+    if (!abort.signal.aborted) endedInRow.delete(key)
     if (registering.get(key)?.abort === abort) registering.delete(key)
   })
   registering.set(key, { result, abort, startedAt: Date.now() })
@@ -418,15 +434,31 @@ class NetworkChanged extends ApiError {
 const ONLINE_ABORT_MS = 500
 
 /**
+ * After this many registrations in a row that a changed network ended, the next one runs until its
+ * answer or its timeout: with a slow server and a network that comes and goes none would finish.
+ */
+const MAX_ENDED_IN_ROW = 3
+
+/** Registrations that a changed network ended, per owner, since the last one that ran to its end. */
+const endedInRow = new Map<string, number>()
+
+/**
  * The network came back: requests from before may hang on the old one, and every connect waits for
  * the registration. The server may have got them all the same: the same items go again, and it
  * answers a repeated registration as it did the first one (`docs/offline-resources.md` section 5).
  */
 function onOnline(): void {
   reopenGate()
-  for (const { abort, startedAt } of registering.values()) {
-    const end = () => abort.abort(new NetworkChanged())
-    const left = startedAt + ONLINE_ABORT_MS - Date.now()
+  for (const [key, { abort, startedAt }] of registering) {
+    const ended = endedInRow.get(key) ?? 0
+    if (ended >= MAX_ENDED_IN_ROW) continue
+    const end = () => {
+      if (abort.signal.aborted || registering.get(key)?.abort !== abort) return
+      endedInRow.set(key, ended + 1)
+      abort.abort(new NetworkChanged())
+    }
+    // at most the whole time, also when the clock was set back
+    const left = Math.min(startedAt + ONLINE_ABORT_MS - Date.now(), ONLINE_ABORT_MS)
     if (left > 0) setTimeout(end, left)
     else end()
   }
@@ -434,13 +466,13 @@ function onOnline(): void {
 
 if (typeof window !== 'undefined') window.addEventListener('online', onOnline)
 
-/** Registers what is staged, again when the network changed meanwhile. */
-async function registerForGate(): Promise<void> {
+/** `registerStaged`, again when the network changed meanwhile: for callers that need the answer. */
+export async function registerUntilAnswered(): Promise<void> {
   try {
     await registerStaged()
   } catch (error) {
     if (!(error instanceof NetworkChanged)) throw error
-    await registerForGate()
+    await registerUntilAnswered()
   }
 }
 
@@ -472,7 +504,7 @@ export async function uploadGate(timeoutMs = GATE_TIMEOUT_MS): Promise<void> {
     (resolve) => (timer = setTimeout(() => resolve('late'), timeoutMs)),
   )
   try {
-    const outcome = await Promise.race([registerForGate().then(() => 'done' as const), late])
+    const outcome = await Promise.race([registerUntilAnswered().then(() => 'done' as const), late])
     if (outcome === 'late') bypass()
   } catch (error) {
     bypass()

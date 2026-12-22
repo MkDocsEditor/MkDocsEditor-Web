@@ -1,5 +1,5 @@
 import type { MovedItem } from '@/api'
-import { retryAfterMs, withJitter } from './backoff'
+import { retryAfterMs, waitMs, withJitter } from './backoff'
 import { CLOSE_HEARTBEAT_TIMEOUT, CLOSE_TICKET_REFUSED, SOCKET_OPEN, browserSocket } from './socket'
 import type { SocketLike } from './socket'
 import { watchPage } from './pageEvents'
@@ -119,7 +119,7 @@ export function connectEvents(options: EventsOptions): EventsConnection {
   function scheduleReconnect(): void {
     if (closed || reconnectTimer) return
     const backoff = withJitter(timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!)
-    reconnectIn(Math.max(backoff, notBefore - Date.now()))
+    reconnectIn(Math.max(backoff, waitMs(0, 0, notBefore)))
   }
 
   function reconnectIn(delay: number): void {
@@ -156,6 +156,10 @@ export function connectEvents(options: EventsOptions): EventsConnection {
 
   function tick(): void {
     const now = Date.now()
+    // the clock was set back: the times start over
+    lastReceived = Math.min(lastReceived, now)
+    lastSent = Math.min(lastSent, now)
+    if (connectingSince !== null) connectingSince = Math.min(connectingSince, now)
     if (connectingSince !== null) {
       if (now - connectingSince > timing.connectTimeoutMs) abandonConnection()
     } else if (socket) {
@@ -179,14 +183,14 @@ export function connectEvents(options: EventsOptions): EventsConnection {
     }
     attempt = 0
     const pause = online ? timing.onlineRetryMs : timing.retryNowMs
-    const allowedAt = Math.max(notBefore, lastAttemptAt + pause)
-    if (now < allowedAt) {
+    const wait = waitMs(lastAttemptAt, pause, notBefore)
+    if (wait > 0) {
       // at the first moment allowed, not after the backoff
-      if (connectingSince === null) reconnectIn(allowedAt - now)
+      if (connectingSince === null) reconnectIn(wait)
       else if (online) {
         // the attempt is from before the network was back: it may hang, or fail in a moment
         clearOnlineTimer()
-        onlineTimer = setTimeout(() => checkConnection(true), allowedAt - now)
+        onlineTimer = setTimeout(() => checkConnection(true), wait)
       }
       return
     }
@@ -265,6 +269,7 @@ export function connectEvents(options: EventsOptions): EventsConnection {
     const abandoned = () => closed || id !== attemptId
     clearOnlineTimer()
     connectingSince = lastAttemptAt = Date.now()
+    notBefore = 0
     let ticket: string
     try {
       ticket = (await options.wsTicket()).ticket

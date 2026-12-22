@@ -2,7 +2,7 @@ import { ApiError } from '@/api'
 import { urlPath } from '@/api/client'
 import type { WsTicket } from '@/api'
 
-import { retryAfterMs, withJitter } from './backoff'
+import { retryAfterMs, waitMs, withJitter } from './backoff'
 import { watchPage } from './pageEvents'
 import { CLOSE_HEARTBEAT_TIMEOUT, SOCKET_OPEN, browserSocket } from './socket'
 import type { SocketLike } from './socket'
@@ -95,6 +95,7 @@ export function createConnection(options: ConnectionOptions) {
     clearReconnectTimer()
     clearOnlineTimer()
     connectingSince = lastAttemptAt = Date.now()
+    notBefore = 0
     options.onState(options.hasDocument() || attempt > 0 ? 'offline' : 'connecting')
     // the stored copy follows a rename first (its epoch goes into hello)
     await options.beforeConnect()
@@ -176,7 +177,7 @@ export function createConnection(options: ConnectionOptions) {
     }
     if (reconnectTimer) return
     const backoff = withJitter(timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!)
-    reconnectIn(Math.max(backoff, notBefore - now))
+    reconnectIn(Math.max(backoff, waitMs(0, 0, notBefore)))
   }
 
   function reconnectIn(delay: number): void {
@@ -231,18 +232,18 @@ export function createConnection(options: ConnectionOptions) {
     }
     if (userWaits) attempt = 0
     const pause = online ? timing.onlineRetryMs : timing.retryNowMs
-    const allowedAt = Math.max(notBefore, lastAttemptAt + pause)
-    if (now < allowedAt) {
+    const wait = waitMs(lastAttemptAt, pause, notBefore)
+    if (wait > 0) {
       if (connectingSince !== null) {
         // the attempt is from before the network was back: it may hang, or fail in a moment
         if (online) {
           clearOnlineTimer()
-          onlineTimer = setTimeout(() => check(true, true), allowedAt - now)
+          onlineTimer = setTimeout(() => check(true, true), wait)
         }
         return
       }
       // at the first moment allowed, not after the backoff
-      if (userWaits) reconnectIn(allowedAt - now)
+      if (userWaits) reconnectIn(wait)
       else scheduleReconnect()
       return
     }
@@ -255,6 +256,10 @@ export function createConnection(options: ConnectionOptions) {
 
   function tick(): void {
     const now = Date.now()
+    // the clock was set back: the times start over
+    lastReceived = Math.min(lastReceived, now)
+    lastSent = Math.min(lastSent, now)
+    if (connectingSince !== null) connectingSince = Math.min(connectingSince, now)
     if (connectingSince !== null) {
       if (now - connectingSince > timing.connectTimeoutMs) abandonConnection()
       return
