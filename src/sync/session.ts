@@ -170,9 +170,9 @@ export interface DocumentSession {
   sharedRevision(): string | null
   /**
    * Who inserts text here, for a file whose link goes into the page (`POST /reservations/`): the
-   * page's id and epoch and this session's actor. Null before the first sync.
+   * page's id and this session's actor. Null before the first sync.
    */
-  linkSource(): { documentId: string; actorId: string; epoch: string } | null
+  linkSource(): { documentId: string; actorId: string } | null
   /** Applies edits made in the local editor. */
   applyLocalChanges(changes: readonly TextChange[]): void
   /**

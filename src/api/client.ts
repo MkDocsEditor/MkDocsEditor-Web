@@ -11,9 +11,7 @@ import type {
   DocumentChanges,
   DocumentModel,
   FeedPage,
-  ItemRef,
   ItemType,
-  MovedTo,
   MoveRequest,
   MoveResult,
   PinScope,
@@ -56,18 +54,12 @@ export class ApiError extends Error {
     this.name = 'ApiError'
   }
 
-  /** A 404 for an id that moved carries the item's new place (`docs/references.md` section 7). */
-  get movedTo(): ItemRef | null {
-    const moved = this.details.movedTo as ItemRef | undefined
-    return this.status === 404 && moved && typeof moved.id === 'string' ? moved : null
-  }
-
   /**
    * The backend says that it does not have the item. A 404 without its code comes from somewhere
    * else, a reverse proxy while the backend restarts for example, and says nothing about the item.
    */
   get isGone(): boolean {
-    return this.status === 404 && this.code === 'not-found' && !this.movedTo
+    return this.status === 404 && this.code === 'not-found'
   }
 
   get isUnauthorized(): boolean {
@@ -388,14 +380,6 @@ export class ApiClient {
   /** Moves or renames an item and updates every reference to it; `dryRun` only previews. */
   async move(request: MoveRequest): Promise<MoveResult> {
     return this.json<MoveResult>('POST', '/move', { json: request })
-  }
-
-  /**
-   * Where an old id points after a move (`GET /moved/{id}/`). Null when the id has not moved,
-   * the item is gone, or the backend has no redirects.
-   */
-  async getMoved(id: string): Promise<MovedTo | null> {
-    return nullWhen([404, 405], this.json<MovedTo>('GET', urlPath`/moved/${id}`))
   }
 
   /** The pinned pages, or null when the server has no pins. */

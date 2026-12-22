@@ -20,7 +20,6 @@ export const CLOSE_TICKET_REFUSED = 4001
 export const CLOSE_REFUSED = 4003
 export const CLOSE_DELETED = 4004
 export const CLOSE_HEARTBEAT_TIMEOUT = 4008
-export const CLOSE_RENAMED = 4009
 export const CLOSE_PROTOCOL_ERROR = 4400
 
 export function browserSocket(url: string): SocketLike {

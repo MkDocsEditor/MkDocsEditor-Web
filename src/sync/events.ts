@@ -1,4 +1,3 @@
-import type { MovedItem } from '@/api'
 import { retryAfterMs, waitMs, withJitter } from './backoff'
 import { CLOSE_HEARTBEAT_TIMEOUT, CLOSE_TICKET_REFUSED, SOCKET_OPEN, browserSocket } from './socket'
 import type { SocketLike } from './socket'
@@ -18,8 +17,6 @@ export interface OnlineUser {
 interface EventsHandlers {
   /** The tree changed, or events may have been missed (after every connect): fetch it again. */
   onTreeChanged(): void
-  /** Items were moved or renamed and have new ids; `tree-changed` follows. */
-  onItemsMoved?(moves: MovedItem[]): void
   /** The complete list of open documents and their users; replaces the previous one. */
   onOnline(documents: Map<string, OnlineUser[]>): void
   /** Pins of this account or of everyone changed: fetch them again. */
@@ -229,12 +226,6 @@ export function connectEvents(options: EventsOptions): EventsConnection {
       options.onReservationsChanged?.()
     } else if (message.type === 'feed-changed') {
       options.onFeedChanged?.()
-    } else if (message.type === 'items-moved') {
-      const moves = (Array.isArray(message.moves) ? message.moves : []).filter(
-        (m: Partial<MovedItem>): m is MovedItem =>
-          typeof m?.oldId === 'string' && typeof m.newId === 'string' && typeof m.type === 'string',
-      )
-      if (moves.length > 0) options.onItemsMoved?.(moves)
     } else if (message.type === 'online') {
       const map = new Map<string, OnlineUser[]>()
       const documents = Array.isArray(message.documents) ? message.documents : []

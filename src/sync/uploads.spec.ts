@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
-import type { ResourceModel } from '@/api'
+import type { ReservationDocument, ReservationItem, ResourceModel } from '@/api'
 import { createFetchMock, json } from '@/test/fetchMock'
 import type { RecordedRequest } from '@/test/fetchMock'
 import { installLocks } from '@/test/locks'
@@ -155,7 +155,6 @@ describe('uploads', () => {
     const documents = [
       {
         id: 'd-1',
-        epoch: 'e-1',
         actorId: 'a-1',
         path: 'Kitchen/index.md',
         destination: 'photo.jpg',
@@ -471,15 +470,25 @@ describe('uploads', () => {
     expect(record!.reason).toBeUndefined()
   })
 
+  it('registers a file queued by an older version without what the server does not read', async () => {
+    const { mock } = fakeServer()
+    const document = { id: 'd-1', actorId: 'a-1', path: 'Kitchen/index.md' }
+    await stage('r-1', bytes(10), [{ ...document, epoch: 'e-1' } as ReservationDocument])
+    await uploadGate()
+    const request = mock.requests.find((r) => r.method === 'POST')!
+    const { items } = JSON.parse(String(request.body)) as { items: ReservationItem[] }
+    expect(items[0]!.documents).toEqual([document])
+  })
+
   it('registers the files of a page again when its session has a new actor', async () => {
     fakeServer()
-    const documents = [{ id: 'd-1', epoch: 'e-1', actorId: 'a-1', path: 'Kitchen/index.md' }]
+    const documents = [{ id: 'd-1', actorId: 'a-1', path: 'Kitchen/index.md' }]
     await stage('r-1', bytes(10), documents)
     await uploadGate()
-    await pageActorChanged('d-1', 'a-2', 'e-2')
+    await pageActorChanged('d-1', 'a-2')
     const [record] = await ownUploads()
     expect(record!.state).toBe('staged')
-    expect(record!.documents).toEqual([{ ...documents[0], actorId: 'a-2', epoch: 'e-2' }])
+    expect(record!.documents).toEqual([{ ...documents[0], actorId: 'a-2' }])
   })
 
   it('tries a rejected file again from the start', async () => {
@@ -993,7 +1002,7 @@ describe('uploads', () => {
           blob,
           path: 'Kitchen/photo.jpg',
           mimeType: blob.type,
-          documents: [{ id: 'd-1', epoch: 'e', actorId: 'a' }],
+          documents: [{ id: 'd-1', actorId: 'a' }],
           // the server answers the replaced file's id at the end (`final-<reservationId>` here)
           replace: { replaces: 'final-r-1', base: 'b'.repeat(64) },
         })

@@ -59,7 +59,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
   let release: (() => void) | null = null
   let resolveReleased!: () => void
   const released = new Promise<void>((resolve) => (resolveReleased = resolve))
-  /** Id under which the copy is persisted; stays the old id while a rename cannot take over. */
+  /** Id under which the copy is persisted: the old one until `moveTo`, when a new page gets a new id. */
   let storedId = ''
   let timer: ReturnType<typeof setTimeout> | null = null
   let closed = false
@@ -167,9 +167,8 @@ export function createStoredCopy(options: StoredCopyOptions) {
   }
 
   /**
-   * Another tab held the record when this session started (or the tree's rescue of moved copies
-   * held it for a moment), and without it edits here do not survive a reload. The holder may be
-   * gone by now, so ask again: once changes are to be kept, until the claim comes through. Its
+   * Another tab held the record when this session started, and without it edits here do not
+   * survive a reload. The holder may be gone by now, so ask again: once changes are to be kept, until the claim comes through. Its
    * record can hold edits that are not here yet, which only the late claim brings in.
    */
   async function retryClaim(): Promise<void> {
@@ -288,9 +287,6 @@ export function createStoredCopy(options: StoredCopyOptions) {
     get claimed(): boolean {
       return release !== null
     },
-    isStoredAs(id: string): boolean {
-      return release !== null && storedId === id
-    },
     /**
      * Claims the record of `id` and returns what it holds (nothing if another tab owns it).
      * Rejects without the claim when the record cannot be read, so that nothing is written over it.
@@ -334,7 +330,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
       leftIds.set(key, savedAt)
     },
     /**
-     * Moves the copy to `newId`, whose claim is `claim`. The copy is written under the new id
+     * Moves the copy of a new page to `newId`, the id it registers again under, whose claim is `claim`. The copy is written under the new id
      * before the old record goes, so a crash leaves two copies, never none. On a full disk the old
      * record stays until the new one is stored. Resolves to whether the copy outlives this tab.
      */

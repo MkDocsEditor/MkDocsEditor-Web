@@ -21,20 +21,21 @@ export interface OnlineInstance {
 
 /**
  * The live session of the page `id` points at: a new one for every page, closed when leaving. A
- * rename on the server is the exception: the session follows by itself and only the route changes.
+ * new page that gets another id before the server has it is the exception: the session follows by
+ * itself and only the route changes.
  */
 export function useDocumentSession(id: () => string, onRenamed: (newId: string) => void) {
   const session = shallowRef<DocumentSession | null>(null)
   const text = ref('')
   const ready = ref(false)
 
-  /** Set while following a server-side rename: the session already moved to the new id. */
+  /** Set while the route follows a new id of the page: the session already moved to it. */
   let renamedTo: string | null = null
 
   watch(
     id,
     (current) => {
-      // only for the change of the route right after the rename: when the user went to another page
+      // only for the change of the route right after it: when the user went to another page
       // instead, the new id later opens like any other
       const followed = renamedTo
       renamedTo = null

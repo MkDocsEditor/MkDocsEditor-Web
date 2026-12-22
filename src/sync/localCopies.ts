@@ -31,8 +31,8 @@ export function localCopies(): LocalCopies {
   return copies
 }
 
-/** All stores whose copies follow a move for the current user. */
-export function movableCopies(): OfflineStore[] {
+/** All stores with copies of the current user, also those whose owner is not known yet. */
+export function storesOfUser(): OfflineStore[] {
   const { store, unowned } = localCopies()
   return unowned ? [store, unowned] : [store]
 }
@@ -47,7 +47,7 @@ export async function countUnsyncedCopies(
 ): Promise<number> {
   const unsynced = new Set([...open].filter(([, edited]) => edited).map(([id]) => id))
   const copies = []
-  for (const store of movableCopies()) {
+  for (const store of storesOfUser()) {
     for (const id of await store.keys()) {
       if (open.has(id)) continue
       try {

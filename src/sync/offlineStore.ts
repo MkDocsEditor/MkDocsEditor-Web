@@ -134,8 +134,8 @@ export function parseRefusedCopyId(id: string): { actorId: string; documentId: s
 }
 
 /**
- * Moves the copies of `oldId` set aside in `store` to `newId` after a rename, so they stay with
- * the page. Each is written under the new id before the old record goes.
+ * Moves the copies of `oldId` set aside in `store` to `newId`, when a new page gets another
+ * id, so they stay with the page. Each is written under the new id before the old record goes.
  */
 export async function moveKeptCopies(
   store: OfflineStore,

@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { loadAutomerge } from './automerge'
 import { accountStore, memoryStore, refusedCopyId, unownedStore } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
-import { rekeyStoredCopy } from './rekey'
 import { createStoredCopy } from './storedCopy'
 
 const contents = { epoch: 'e1', actorId: 'a1', bytes: new Uint8Array([1]), serverHeads: ['h1'] }
@@ -42,7 +40,6 @@ describe('createStoredCopy', () => {
     await copy.open('old')
     await copy.moveTo('new', (await store.claim('new'))!)
     expect(writes).toEqual(['put new', 'delete old'])
-    expect(copy.isStoredAs('new')).toBe(true)
     // the claim of the old id is free again
     expect(await store.claim('old')).not.toBeNull()
   })
@@ -60,7 +57,6 @@ describe('createStoredCopy', () => {
       const copy = setup(store)
       await copy.open('old')
       await copy.moveTo('new', (await store.claim('new'))!)
-      expect(copy.isStoredAs('new')).toBe(true)
       expect(await memory.get('new')).toBeDefined()
       expect(await store.claim('old')).not.toBeNull()
       expect(await store.claim('new')).toBeNull()
@@ -69,21 +65,15 @@ describe('createStoredCopy', () => {
     })
   }
 
-  it('re-keys the copy in use when moving its kept copies fails', async () => {
-    const memory = memoryStore()
-    const store: OfflineStore = {
-      ...memory,
-      keptKeys: async () => {
-        throw new Error('broken')
-      },
-    }
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await memory.put({ ...contents, documentId: 'old', savedAt: 0 })
-    expect(await rekeyStoredCopy(store, loadAutomerge, 'old', 'new')).toBe('moved')
-    expect(await memory.get('new')).toBeDefined()
-    expect(await memory.get('old')).toBeUndefined()
-    expect(warn).toHaveBeenCalled()
-    warn.mockRestore()
+  it('takes the copies set aside along to the new id', async () => {
+    const store = memoryStore()
+    const kept = { ...contents, bytes: new Uint8Array([7]), savedAt: 1 }
+    await store.put({ ...kept, documentId: refusedCopyId('old', 'ab12') })
+    const copy = setup(store)
+    await copy.open('old')
+    await copy.moveTo('new', (await store.claim('new'))!)
+    expect(await store.keptKeys()).toEqual([refusedCopyId('new', 'ab12')])
+    expect((await store.get(refusedCopyId('new', 'ab12')))!.bytes).toEqual(kept.bytes)
   })
 
   describe('on a full disk', () => {
@@ -105,7 +95,6 @@ describe('createStoredCopy', () => {
       const copy = setup(store)
       await copy.open('old')
       expect(await copy.moveTo('new', (await store.claim('new'))!)).toBe(false)
-      expect(copy.isStoredAs('new')).toBe(true)
       expect(await memory.get('old')).toBeDefined()
       // a write that is only in memory does not replace it either
       await copy.persist()
@@ -299,16 +288,6 @@ describe('stored copies per account', () => {
     expect(await accountStore(raw, 'anna').claim('doc')).toBeNull()
     expect(await accountStore(raw, 'ben').claim('doc')).not.toBeNull()
     expect(await raw.claim('doc')).not.toBeNull()
-  })
-
-  it('a re-key stays inside the account', async () => {
-    const raw = memoryStore()
-    const anna = accountStore(raw, 'anna')
-    await anna.put(copy('old'))
-    await accountStore(raw, 'ben').put(copy('old'))
-    expect(await rekeyStoredCopy(anna, loadAutomerge, 'old', 'new')).toBe('moved')
-    expect(await anna.keys()).toEqual(['new'])
-    expect(await accountStore(raw, 'ben').keys()).toEqual(['old'])
   })
 
   it('lists neither account nor refused records as records without an owner', async () => {

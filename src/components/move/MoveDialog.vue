@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 
 import { ApiError, useApi } from '@/api'
 import type { MoveRequest, MoveResult, SectionModel, TreeItem } from '@/api'
 import AppDialog from '@/components/common/AppDialog.vue'
 import TreeBrowser from '@/components/tree/TreeBrowser.vue'
 import { ITEM_LABELS, plural, stripMarkdownExtension, validateName } from '@/services/names'
-import { followMovedRoute } from '@/composables/useMovedRedirect'
 import { useTakesLong } from '@/composables/useTakesLong'
 import { useMoveStore } from '@/stores/move'
 import { useNotifyStore } from '@/stores/notify'
@@ -23,7 +21,6 @@ import { moveErrorText } from './moveErrors'
 const move = useMoveStore()
 const tree = useTreeStore()
 const notify = useNotifyStore()
-const router = useRouter()
 
 const open = computed({
   get: () => move.item !== null,
@@ -144,7 +141,6 @@ async function apply(): Promise<void> {
     const pages = result.documents.length
     const done = move.renameOnly ? `Renamed to ${body.name}` : `Moved to ${result.newPath}`
     notify.success(pages > 0 ? `${done}; links updated in ${plural(pages, 'page')}` : done)
-    followMovedRoute(router, result.moved)
     move.close()
   } catch (error) {
     problem.value = moveErrorText(error)

@@ -43,7 +43,6 @@ import SearchDialog from '@/components/tree/SearchDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { signOut, unsyncedAtSignOut } from '@/stores/signOut'
 import { roleLabel } from '@/services/accountRules'
-import { followMovedRoute } from '@/composables/useMovedRedirect'
 import { preloadAutomerge } from '@/sync/automerge'
 import { useAuthStore } from '@/stores/auth'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
@@ -232,18 +231,6 @@ watch(pendingRequests, (pending, before) => {
     'Show',
     () => void router.push({ name: 'settings', params: { section: 'requests' } }),
   )
-})
-
-const stopFollowing = live.onItemsMoved((moves) => followMovedRoute(router, moves))
-// expanded folders keep their state under their new ids
-const stopRekeying = live.onItemsMoved((moves) => {
-  for (const m of moves) {
-    if (m.type === 'section' && opened.delete(m.oldId)) opened.add(m.newId)
-  }
-})
-onBeforeUnmount(() => {
-  stopFollowing()
-  stopRekeying()
 })
 
 // Dropping a tree item on "Wiki" moves it to the top folder.

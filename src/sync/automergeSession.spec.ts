@@ -1377,22 +1377,6 @@ describe('Automerge session: records without an owner', () => {
       })
     })
   }
-
-  it('follows a rename and still ends up with its owner', async () => {
-    const server = new FakeSyncServer(A, 'Hallo\n')
-    const raw = memoryStore()
-    await olderRecord(server, raw)
-    server.offline = false
-    server.rename('doc-2')
-
-    const anna = open(server, 'anna', raw, 'doc-1')
-    await vi.waitFor(() => expect(server.text).toBe('Hallo\nvon Anna\n'))
-    expect(anna.getText()).toBe('Hallo\nvon Anna\n')
-    await vi.waitFor(async () => expect(await raw.get('doc-1')).toBeUndefined())
-    await vi.waitFor(async () =>
-      expect(content((await accountStore(raw, 'anna').get('doc-2'))!)).toBe('Hallo\nvon Anna\n'),
-    )
-  })
 })
 
 describe('Automerge session: failures of the connection', () => {
@@ -1450,40 +1434,6 @@ describe('Automerge session: failures of the connection', () => {
     await vi.waitFor(() => expect(server.text).toBe('Textabcdef'))
     await new Promise((r) => setTimeout(r, 30))
     expect(server.connections).toHaveLength(1)
-  })
-
-  it('waits for the stored copy to follow a rename, also when the socket just drops', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const realClaim = store.claim
-    let allowClaim!: () => void
-    const blocked = new Promise<void>((resolve) => (allowClaim = resolve))
-    store.claim = async (id) => {
-      if (id === 'doc-2') await blocked
-      return realClaim(id)
-    }
-    const anna = client(server, 'anna', store)
-    await online(anna)
-    const socket = server.connections[0]!.socket
-    socket.deliver({ type: 'document-renamed', newDocumentId: 'doc-2' })
-    await new Promise((r) => setTimeout(r, 5))
-    server.oldIds.add('doc-1')
-    server.documentId = 'doc-2'
-    server.disconnectAll(1006)
-
-    await new Promise((r) => setTimeout(r, 50))
-    const tickets = server.ticketsIssued
-    expect(tickets).toBe(1)
-    allowClaim()
-    await online(anna)
-    await vi.waitFor(() =>
-      expect(server.connections[0]?.socket.sent[0]).toMatchObject({
-        type: 'hello',
-        documentId: 'doc-2',
-        epoch: 'epoch-1',
-      }),
-    )
-    await vi.waitFor(async () => expect(await store.keys()).toEqual(['doc-2']))
   })
 })
 
@@ -2102,33 +2052,6 @@ describe('Automerge session: a stored copy that cannot be used', () => {
     await vi.waitFor(() => expect(second.session.status.value.unreadable).toBe(true))
     expect(second.session.status.value.message).toContain('cannot read')
   })
-
-  it('does not write over a copy under the new id that cannot be read', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const other = await offlineEdit(server, store)
-    await store.delete('doc-1')
-    await store.put({ ...other, documentId: 'doc-2' })
-    const failing: OfflineStore = {
-      ...store,
-      get: async (id, strict) => {
-        if (id !== 'doc-2') return store.get(id, strict)
-        if (strict) throw new Error('read failed')
-        return undefined
-      },
-    }
-    const anna = client(server, 'anna', failing)
-    await online(anna)
-    server.rename('doc-2')
-    await vi.waitFor(() =>
-      expect(server.connections.at(-1)?.socket.sent[0]).toMatchObject({ documentId: 'doc-2' }),
-    )
-    await online(anna)
-    anna.insert(0, 'neu ')
-    await vi.waitFor(() => expect(server.text).toBe('neu Text\n'))
-    await new Promise((r) => setTimeout(r, 20))
-    expect(content((await store.get('doc-2'))!)).toBe('Text\nnicht verloren\n')
-  })
 })
 
 describe('rebaseChanges', () => {
@@ -2201,88 +2124,6 @@ describe('rebaseChanges', () => {
     expect(result).toContain('X')
   })
 
-  it('follows a rename and moves the stored copy to the new id', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const renamed: string[] = []
-    const anna = client(server, 'anna', memoryStore(), { onRenamed: (id) => renamed.push(id) })
-    await online(anna)
-    anna.insert('end', 'mehr\n')
-    await vi.waitFor(() => expect(server.text).toBe('Text\nmehr\n'))
-    server.rename('doc-2')
-    await vi.waitFor(() => expect(renamed).toEqual(['doc-2']))
-    // the session may still count as online here: wait for the hello of the new connection
-    await vi.waitFor(() =>
-      expect(server.connections.at(-1)?.socket.sent[0]).toMatchObject({
-        type: 'hello',
-        documentId: 'doc-2',
-        epoch: 'epoch-1',
-      }),
-    )
-    await online(anna)
-    anna.insert('end', 'danach\n')
-    await vi.waitFor(() => expect(server.text).toBe('Text\nmehr\ndanach\n'))
-    await vi.waitFor(async () => expect(await anna.store.keys()).toEqual(['doc-2']))
-    expect((await anna.store.get('doc-2'))!.epoch).toBe('epoch-1')
-  })
-
-  it('moves the copies set aside along with a rename', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const kept = A.save(A.from({ content: 'Alt\n' }))
-    await store.put({
-      documentId: refusedCopyId('doc-1', 'ab'.repeat(16)),
-      epoch: 'epoch-0',
-      actorId: 'ab'.repeat(16),
-      bytes: kept,
-      serverHeads: [],
-      savedAt: 1,
-    })
-    const anna = client(server, 'anna', store)
-    await online(anna)
-    anna.insert('end', 'mehr\n')
-    await vi.waitFor(async () => expect(await store.get('doc-1')).toBeDefined())
-    server.rename('doc-2')
-    await vi.waitFor(async () => expect(await store.keys()).toContain('doc-2'))
-    await vi.waitFor(async () =>
-      expect(await store.keptKeys()).toEqual([refusedCopyId('doc-2', 'ab'.repeat(16))]),
-    )
-    expect(content((await store.get(refusedCopyId('doc-2', 'ab'.repeat(16))))!)).toBe('Alt\n')
-  })
-
-  it('brings offline edits of a document that moved meanwhile to its new id', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const first = client(server, 'anna', store)
-    await online(first)
-    server.offline = true
-    server.disconnectAll()
-    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
-    first.insert('end', 'offline\n')
-    first.session.close()
-    await vi.waitFor(async () =>
-      expect(A.load<{ content: string }>((await store.get('doc-1'))!.bytes).content).toBe(
-        'Text\noffline\n',
-      ),
-    )
-
-    // the page moves while the client is offline
-    server.offline = false
-    server.rename('doc-2')
-    server.externalEdit((t) => t.replace('Text', 'Link geändert'))
-
-    const renamed: string[] = []
-    const again = client(server, 'anna', store, {
-      documentId: 'doc-1',
-      onRenamed: (id) => renamed.push(id),
-    })
-    await again.session.ready
-    expect(again.session.getText()).toBe('Text\noffline\n')
-    await vi.waitFor(() => expect(server.text).toBe('Link geändert\noffline\n'))
-    expect(again.session.getText()).toBe('Link geändert\noffline\n')
-    expect(renamed).toEqual(['doc-2'])
-    await vi.waitFor(async () => expect(await store.keys()).toEqual(['doc-2']))
-  })
-
   it('writes a pending change at once when the page is hidden', async () => {
     const server = new FakeSyncServer(A, 'Text')
     const store = memoryStore()
@@ -2301,49 +2142,5 @@ describe('rebaseChanges', () => {
     await vi.waitFor(async () =>
       expect(A.load<{ content: string }>((await store.get('doc-1'))!.bytes).content).toBe('Text!'),
     )
-  })
-
-  it('opened by its old id, picks up a copy that was re-keyed already', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const first = client(server, 'anna', store)
-    await online(first)
-    server.offline = true
-    server.disconnectAll()
-    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
-    first.insert('end', 'offline\n')
-    first.session.close()
-    await vi.waitFor(async () => expect(await store.keys()).toEqual(['doc-1']))
-    server.offline = false
-    server.rename('doc-2')
-    // the tree's rescue moved the copy before the page opened
-    const copy = (await store.get('doc-1'))!
-    await store.put({ ...copy, documentId: 'doc-2' })
-    await store.delete('doc-1')
-
-    const again = client(server, 'anna', store, { documentId: 'doc-1' })
-    await vi.waitFor(() => expect(server.text).toBe('Text\noffline\n'))
-    expect(again.session.getText()).toBe('Text\noffline\n')
-    expect(again.mirror).toBe('Text\noffline\n')
-    await vi.waitFor(async () => expect(await store.keys()).toEqual(['doc-2']))
-  })
-
-  it('keeps the copy under the old id while another tab holds the new one', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const anna = client(server, 'anna', store)
-    await online(anna)
-    const blocker = await store.claim('doc-2')
-    server.rename('doc-2')
-    await online(anna)
-    anna.insert('end', 'x')
-    await vi.waitFor(() => expect(server.text).toBe('Text\nx'))
-    await vi.waitFor(async () =>
-      expect(A.load<{ content: string }>((await store.get('doc-1'))!.bytes).content).toBe(
-        'Text\nx',
-      ),
-    )
-    expect(await store.get('doc-2')).toBeUndefined()
-    blocker?.()
   })
 })

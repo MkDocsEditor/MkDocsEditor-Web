@@ -149,10 +149,7 @@ export interface ReservationUploader {
 
 /** A page a file's link was inserted into, for `POST /reservations/`. */
 export interface ReservationDocument {
-  /** The uuid of the page's Automerge state; else `id` and `epoch`. */
-  uuid?: string
-  id?: string
-  epoch?: string
+  id: string
   /** The actor of the session that inserted the link. */
   actorId: string
   /** The path of the page as the client knows it. */
@@ -275,11 +272,10 @@ export interface ItemRef {
   name: string
 }
 
-/** An item whose id changed through a move or rename (`docs/references.md` section 5). */
-export interface MovedItem {
+/** An item whose path changes through a move or rename (`docs/references.md` section 5). */
+interface MovedItem {
   type: ItemType
-  oldId: string
-  newId: string
+  id: string
   oldPath: string
   newPath: string
 }
@@ -344,8 +340,7 @@ interface LineEdit {
 export interface MoveResult {
   dryRun: boolean
   type: ItemType
-  oldId: string
-  newId: string
+  id: string
   oldPath: string
   newPath: string
   /** The item after the move (absent in a dry run). */
@@ -353,21 +348,12 @@ export interface MoveResult {
   moved: MovedItem[]
   documents: {
     documentId: string
-    newDocumentId: string
     path: string
     newPath: string
     edits: LineEdit[]
   }[]
   config: (LineEdit & { file: string })[]
   commit?: string
-}
-
-/** `GET /moved/{id}/`: where an old id points now. */
-export interface MovedTo {
-  oldId: string
-  type: ItemType
-  item: ItemRef
-  movedAt: string
 }
 
 /** `GET /auth/whoami/` */

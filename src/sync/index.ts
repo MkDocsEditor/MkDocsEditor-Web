@@ -73,8 +73,8 @@ export function createDocumentSession(
       },
       headsUsable,
     },
-    onActorChanged: (id, actorId, epoch) => {
-      pageActorChanged(id, actorId, epoch).catch((error: unknown) => {
+    onActorChanged: (id, actorId) => {
+      pageActorChanged(id, actorId).catch((error: unknown) => {
         console.warn('mkdocseditor: could not register the files of a page again', error)
       })
     },
