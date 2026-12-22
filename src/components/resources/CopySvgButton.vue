@@ -6,7 +6,7 @@ import type { ResourceModel } from '@/api'
 import { copySvg } from '@/services/clipboard'
 import { useNotifyStore } from '@/stores/notify'
 
-/** Copies an SVG image as SVG; shown over the image while the pointer is on it. */
+/** Copies an SVG image as SVG; shown over the image while the pointer or the keyboard is on it. */
 const props = defineProps<{ resource: Pick<ResourceModel, 'id' | 'name'> }>()
 const notify = useNotifyStore()
 

@@ -194,7 +194,7 @@ export default defineConfigWithVueTs(
   },
   {
     // The rendered page listens for its links and pictures: Enter on a link is a click too, and
-    // the button to copy an SVG shows while the pointer is over the picture.
+    // the button to copy an SVG shows with the focus as well as with the pointer.
     name: 'app/accessibility-preview',
     files: ['src/markdown/MarkdownPreview.vue'],
     rules: {
