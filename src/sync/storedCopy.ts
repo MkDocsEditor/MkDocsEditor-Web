@@ -1,10 +1,10 @@
 import {
-  isTypedCopyOf,
   movedSafely,
   moveKeptCopies,
   parseRefusedCopyId,
   refusedCopyId,
   typedCopyId,
+  typedCopyOf,
 } from './offlineStore'
 import type { OfflineStore, StoredCopy } from './offlineStore'
 
@@ -44,8 +44,11 @@ export interface StoredCopyOptions {
   unsynced?: () => boolean
   /** What the user has to know about the copy changed. */
   onStorage?: (storage: CopyStorage) => void
-  /** Copies of the page that were kept beside the record are gone: their edits are in it. */
-  onLeftoversGone?: () => void
+  /**
+   * The copies beside the record changed: the session or its tab ends and leaves its edits there,
+   * or some are gone because their edits are in the record, or on the server.
+   */
+  onTexts?: () => void
 }
 
 export interface CopyStorage {
@@ -82,10 +85,13 @@ export function createStoredCopy(options: StoredCopyOptions) {
   /** Where edits go meanwhile (`typedCopyId`), so that closing the tab does not lose them. */
   let asideId: string | null = null
   let asideDurable = false
+  /** The claims on it, and on the one before, tell other tabs that this one still has the edits. */
+  const asideClaims = new Map<string, Promise<(() => void) | null>>()
   /**
-   * Records whose edits are in this copy: the one it was moved from while the disk was full, and
-   * what earlier sessions typed beside it. They go once the copy is stored; of the latter only the
-   * version that was read (its `savedAt`), as the tab that typed it may still be open.
+   * Records whose edits are in this copy: the one it was moved from while the disk was full, the
+   * one of an earlier actor, and what earlier sessions typed beside it. They go once the copy is
+   * stored; of the latter only the version that was read (its `savedAt`), as the tab that typed it
+   * may still be open.
    */
   const leftIds = new Map<string, number | null>()
   /** How often in a row the claim was not free. */
@@ -115,23 +121,48 @@ export function createStoredCopy(options: StoredCopyOptions) {
     lastDurable = durable
     tellStorage()
     options.onPersisted?.(durable)
-    if (durable) await dropLeftovers(inCopy)
+    if (movedSafely(options.store, durable)) await dropLeftovers(inCopy)
     return durable
   }
 
-  /** Keeps the edits of a session whose record cannot be read, until the server has them. */
+  /**
+   * Keeps the edits of a session without the claim, until the server has them: the record cannot be
+   * read, or another tab has it, which does not know them.
+   */
   async function persistAside(): Promise<void> {
-    if (!unreadable && asideId === null) return
+    const unsynced = options.unsynced?.() === true
+    if (!unsynced && asideId === null) return
     const copy = options.snapshot()
     if (!copy) return
-    if (options.unsynced?.() !== true) return dropLeftovers()
+    if (!unsynced) return dropLeftovers()
     const id = typedCopyId(options.documentId(), copy.actorId)
-    const before = asideId
+    if (asideId !== null && asideId !== id) leftIds.set(asideId, null)
     asideId = id
+    claimAside(id)
     asideDurable = await options.store.put({ ...copy, documentId: id, savedAt: Date.now() })
     tellStorage()
-    if (before !== null && before !== id && movedSafely(options.store, asideDurable))
-      await remove(before)
+    if (!movedSafely(options.store, asideDurable)) return
+    for (const [left, savedAt] of [...leftIds]) {
+      leftIds.delete(left)
+      if (left !== asideId) await remove(left, savedAt)
+    }
+  }
+
+  /** Asks for the claim on `id`; writing does not wait for it, as the tab may be about to end. */
+  function claimAside(id: string): void {
+    if (asideClaims.has(id)) return
+    const claim = options.store.claim(id).catch((error: unknown) => {
+      // another tab can take the edits in while this one still has them
+      console.warn(`mkdocseditor: could not claim the local copy ${id}`, error)
+      return null
+    })
+    asideClaims.set(id, claim)
+  }
+
+  /** Other tabs can take in what this one typed there: it does not have it any more. */
+  function leaveAside(id: string): void {
+    void asideClaims.get(id)?.then((release) => release?.())
+    asideClaims.delete(id)
   }
 
   /** The edits are in the record of the page, or on the server: other records of them go. */
@@ -144,7 +175,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
     tellStorage()
     ids.delete(storedId)
     for (const [id, savedAt] of ids) await remove(id, savedAt)
-    if (ids.size > 0) options.onLeftoversGone?.()
+    if (ids.size > 0) options.onTexts?.()
   }
 
   async function remove(id: string, savedAt: number | null = null): Promise<void> {
@@ -154,6 +185,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
     } catch (error) {
       console.warn(`mkdocseditor: could not clean up the local copy ${id}`, error)
     }
+    if (id !== asideId) leaveAside(id)
   }
 
   /** `persist` for timers and listeners: a failure is logged, the next change writes again. */
@@ -169,6 +201,14 @@ export function createStoredCopy(options: StoredCopyOptions) {
     timer = null
     persistSoon()
   }
+
+  /** The tab ends, maybe before the copy is written. A page that can come back keeps its edits. */
+  function onPageHide(event: Event): void {
+    persistPending()
+    if ((event as PageTransitionEvent).persisted) return
+    if (asideId !== null || (!release && options.unsynced?.() === true)) options.onTexts?.()
+  }
+
   const claimEvery = () =>
     options.waiting?.() ? Math.min(WAITING_CLAIM_MS, options.retryClaimMs) : options.retryClaimMs
 
@@ -254,10 +294,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
   }
 
   function schedule(): void {
-    if (!release) {
-      void retryClaim()
-      if (!unreadable && asideId === null) return
-    }
+    if (!release) void retryClaim()
     if (timer) return
     timer = setTimeout(() => {
       timer = null
@@ -340,18 +377,25 @@ export function createStoredCopy(options: StoredCopyOptions) {
     },
     giveUp,
     /**
-     * What earlier sessions of this account typed while the record could not be read. After its
-     * edits came into the session, `include` lets such a copy go with the next write.
+     * What other sessions of this account typed without the record: they could not read it, or
+     * another tab had it. After its edits came into the session, `include` lets such a copy go with
+     * the next write. A tab that is still open sends its edits itself, and would do so again after a
+     * new epoch: `open` tells of those.
      */
-    async typedCopies(): Promise<StoredCopy[]> {
+    async typedCopies(): Promise<{ copies: StoredCopy[]; open: boolean }> {
       const id = options.documentId()
       const copies: StoredCopy[] = []
+      let open = false
       for (const key of await options.store.keptKeys()) {
-        if (key === asideId || leftIds.has(key) || !isTypedCopyOf(key, id)) continue
+        if (key === asideId || typedCopyOf(key) !== id) continue
+        if (await options.store.isClaimed(key)) {
+          open = true
+          continue
+        }
         const copy = await options.store.get(key, true)
-        if (copy) copies.push({ ...copy, documentId: key })
+        if (copy && leftIds.get(key) !== copy.savedAt) copies.push({ ...copy, documentId: key })
       }
-      return copies
+      return { copies, open }
     },
     include({ documentId: key, savedAt }: StoredCopy): void {
       leftIds.set(key, savedAt)
@@ -439,7 +483,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
       return durable
     },
     watchPage(): void {
-      globalThis.addEventListener?.('pagehide', persistPending)
+      globalThis.addEventListener?.('pagehide', onPageHide)
       globalThis.addEventListener?.('beforeunload', persistPending)
       globalThis.document?.addEventListener('visibilitychange', onHidden)
     },
@@ -452,12 +496,13 @@ export function createStoredCopy(options: StoredCopyOptions) {
       retryTimer = null
       release?.()
       release = null
+      for (const id of asideClaims.keys()) leaveAside(id)
       resolveReleased()
     },
     /** Writes the copy one last time and gives up the claim. */
     close(): void {
       closed = true
-      globalThis.removeEventListener?.('pagehide', persistPending)
+      globalThis.removeEventListener?.('pagehide', onPageHide)
       globalThis.removeEventListener?.('beforeunload', persistPending)
       globalThis.document?.removeEventListener('visibilitychange', onHidden)
       if (timer) clearTimeout(timer)
@@ -469,6 +514,8 @@ export function createStoredCopy(options: StoredCopyOptions) {
           console.error('mkdocseditor: could not write the local copy', error)
         })
         .finally(() => {
+          for (const id of asideClaims.keys()) leaveAside(id)
+          if (asideId !== null) options.onTexts?.()
           release?.()
           release = null
           unowned?.release()

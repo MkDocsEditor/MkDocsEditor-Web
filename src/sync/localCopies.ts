@@ -1,8 +1,15 @@
 import { currentAccount } from './account'
 import { loadAutomerge, sameHeads } from './automerge'
 import type { DocContent } from './automerge'
-import { accountStore, getOfflineStore, keptCopies, unownedStore } from './offlineStore'
-import type { OfflineStore } from './offlineStore'
+import {
+  accountStore,
+  getOfflineStore,
+  keptCopies,
+  typedCopyOf,
+  unownedStore,
+} from './offlineStore'
+import type { KeptCopy, OfflineStore } from './offlineStore'
+import { announceTexts } from './leftText'
 
 export interface LocalCopies {
   /** Where the copies of the current user live. */
@@ -59,6 +66,15 @@ export async function countUnsyncedCopies(
       }
     }
   }
+  for (const store of storesOfUser()) {
+    for (const key of await store.keptKeys()) {
+      const documentId = typedCopyOf(key)
+      if (documentId === null || unsynced.has(documentId)) continue
+      // what another tab left beside the copy of the page
+      const copy = await store.get(key)
+      if (copy) copies.push({ ...copy, documentId })
+    }
+  }
   if (copies.length > 0) {
     const A = await loadAutomerge()
     for (const copy of copies) {
@@ -86,9 +102,21 @@ export interface KeptCopyText {
 /**
  * The copies of `documentId` that were set aside for the current user: edits a new version of the
  * page could not take in, or that the server refused from this account. The newest first.
+ *
+ * What a tab typed beside the copy of the page is not one of them while that tab is open, or while
+ * the page still takes it in: `takesIn` is the epoch of such text (`SessionStatus.takesIn`).
  */
-export async function keptCopiesOf(documentId: string): Promise<KeptCopyText[]> {
-  const copies = await keptCopies(getOfflineStore(), currentAccount(), documentId)
+export async function keptCopiesOf(
+  documentId: string,
+  takesIn?: string | null,
+): Promise<KeptCopyText[]> {
+  const store = getOfflineStore()
+  const copies: KeptCopy[] = []
+  for (const copy of await keptCopies(store, currentAccount(), documentId)) {
+    if (copy.typed && (takesIn === undefined || copy.epoch === takesIn)) continue
+    if (copy.typed && (await store.isClaimed(copy.key))) continue
+    copies.push(copy)
+  }
   if (copies.length === 0) return []
   const A = await loadAutomerge()
   const texts: KeptCopyText[] = []
@@ -105,6 +133,7 @@ export async function keptCopiesOf(documentId: string): Promise<KeptCopyText[]> 
 }
 
 /** Deletes a copy from `keptCopiesOf`. */
-export function discardKeptCopy(key: string): Promise<void> {
-  return getOfflineStore().delete(key)
+export async function discardKeptCopy(documentId: string, key: string): Promise<void> {
+  await getOfflineStore().delete(key)
+  announceTexts(documentId)
 }

@@ -12,8 +12,10 @@ const kept = vi.hoisted(() => ({
 }))
 
 vi.mock('@/sync/localCopies', () => ({
-  keptCopiesOf: vi.fn(async (id: string) => (id === 'doc' ? [...kept.copies] : [])),
-  discardKeptCopy: vi.fn(async (key: string) => {
+  keptCopiesOf: vi.fn(async (id: string, takesIn?: string) =>
+    id === 'doc' && takesIn !== 'e-2' ? [...kept.copies] : [],
+  ),
+  discardKeptCopy: vi.fn(async (_id: string, key: string) => {
     kept.discarded.push(key)
     kept.copies = kept.copies.filter((c) => c.key !== key)
   }),
@@ -59,9 +61,14 @@ describe('KeptCopiesBanner', () => {
   })
 
   // reactive: the wrapper's render reads it, so changes reach the banner
-  const props = reactive({ documentId: 'doc', name: 'Rezepte/Kuchen.md', refresh: 0 })
+  const props = reactive({
+    documentId: 'doc',
+    name: 'Rezepte/Kuchen.md',
+    refresh: 0,
+    takesIn: 'e-1' as string | null,
+  })
   const mount = (documentId = 'doc') => {
-    Object.assign(props, { documentId, refresh: 0 })
+    Object.assign(props, { documentId, refresh: 0, takesIn: 'e-1' })
     return mountWithPlugins(KeptCopiesBanner, { props })
   }
 
@@ -134,6 +141,18 @@ describe('KeptCopiesBanner', () => {
     props.refresh++
     await flushPromises()
     expect(all('[data-testid="kept-copy"]')).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  it('leaves the choice of texts that the page takes in to `keptCopiesOf`', async () => {
+    const { wrapper } = await mount()
+    await flushPromises()
+    props.takesIn = 'e-2'
+    await flushPromises()
+    expect(all('[data-testid="kept-copy"]')).toHaveLength(0)
+    props.takesIn = null
+    await flushPromises()
+    expect(all('[data-testid="kept-copy"]')).toHaveLength(2)
     wrapper.unmount()
   })
 

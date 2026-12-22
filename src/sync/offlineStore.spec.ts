@@ -197,6 +197,22 @@ describe('offline store in IndexedDB', () => {
     await expect(store.delete('a')).rejects.toThrow()
   })
 
+  it('tells whether another tab holds a claim, and does not take it', async () => {
+    const { locks, uninstall } = installLocks()
+    try {
+      const store = accountStore(indexedDbStore(), 'anna')
+      expect(await store.isClaimed('d')).toBe(false)
+      const release = locks.hold('mkdocseditor-doc-account:anna:d')
+      expect(await store.isClaimed('d')).toBe(true)
+      expect(await store.isClaimed('other')).toBe(false)
+      release()
+      expect(await store.claim('d')).not.toBeNull()
+      expect(await store.isClaimed('d')).toBe(true)
+    } finally {
+      uninstall()
+    }
+  })
+
   it('does not wait forever for a claim the browser refuses', async () => {
     const { locks, uninstall } = installLocks()
     try {

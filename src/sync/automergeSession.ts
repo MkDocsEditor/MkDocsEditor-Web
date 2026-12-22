@@ -74,6 +74,11 @@ export interface AutomergeSessionOptions {
   onActorChanged?: (page: RebasedPage) => void
   /** The path of a page now. */
   pathOf?: (documentId: string) => string | undefined
+  /** Tells the sessions of all tabs that the texts beside the stored copy changed (`leftText.ts`). */
+  leftText?: {
+    announce(documentId: string): void
+    onAnnounced(listener: (documentId: string) => void): () => void
+  }
   /** The pages of this browser the server does not have yet (`localPages.ts`). */
   localPages?: LocalPageHooks
 }
@@ -123,6 +128,8 @@ const DEFAULT_TIMING = {
   slowAttemptMs: 5_000,
   /** How often a tab without the stored copy tries again to claim it, while there are changes. */
   retryClaimMs: 5_000,
+  /** How long another tab that closes may take to store the text it leaves, and to be gone. */
+  leftTextMs: 1_000,
   flushMs: 50,
   presenceMs: 100,
   persistMs: 300,
@@ -222,6 +229,11 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let discardLocalEdits = false
   /** Says that edits were set aside instead of merged or sent; shown until the session ends. */
   let keptMessage: string | undefined
+  /** A text beside the copy did not come in, and may never do. */
+  let mergeFailed = false
+  /** Copies of other sessions that cannot come into the page, already told. */
+  const toldTyped = new Set<string>()
+  let leftTimer: ReturnType<typeof setTimeout> | null = null
   /** How many copies this session set aside, for `SessionStatus.keptVersion`. */
   let keptVersion = 0
   /** The path the page had when the oldest edits the server does not have were made. */
@@ -267,17 +279,20 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       if (taken) checkLocal?.()
       return taken
     },
-    onClaimed: () => takeTyped(),
+    onClaimed: () => void takeTyped(),
     waiting: () => doc === null,
-    onLeftoversGone: () => {
-      if (!closed) setStatus({ leftoversGone: (status.value.leftoversGone ?? 0) + 1 })
-    },
     unsynced: () => status.value.unsynced,
     onStorage: ({ unreadable, durable }) => {
       if (closed) return
       const before = status.value.unreadable === true
       setStatus({ unreadable: unreadable || undefined, onlyInTab: !durable || undefined })
-      if (before !== unreadable) setStatus({ message: statusMessage() })
+      if (before === unreadable) return
+      setStatus({ message: statusMessage() })
+      tellTakesIn()
+    },
+    onTexts: () => {
+      textsChanged()
+      options.leftText?.announce(documentId)
     },
     onPersisted: (durable) => {
       if (isPlaceholderEpoch(epoch) || adopting) options.localPages?.saved(documentId, durable)
@@ -443,7 +458,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   }
 
   function fail(message: string, failure?: SessionStatus['failure']): void {
-    setStatus({ connection: 'closed', readOnly: true, message, failure })
+    setStatus({ connection: 'closed', readOnly: true, message, failure, takesIn: null })
     shutdown(false)
     if (!isReady) rejectReady(new Error(message))
   }
@@ -526,6 +541,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           // It only says so when it gets changes, which stay in this copy (a role that changed
           // while offline, for example).
           readOnly = true
+          tellTakesIn()
           setStatus({
             readOnly: true,
             message: [keptMessage, `${READ_ONLY_MESSAGE} Your changes here were not saved.`]
@@ -557,8 +573,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     // What the server had when that copy was written is not unsynced here either: a rebase onto a
     // new epoch would insert it a second time.
     if (!existing.serverHeadsUnusable && !headsUnusable && A.hasHeads(doc, existing.serverHeads)) {
-      const known = [...new Set([...serverHeads, ...existing.serverHeads])]
-      serverHeads = A.getHeads(A.view(doc, known))
+      serverHeads = newestHeads(doc, [...serverHeads, ...existing.serverHeads])
     }
     emit(diffText(before, text()))
     updateUnsynced()
@@ -567,11 +582,12 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   }
 
   /**
-   * What earlier sessions typed while the stored copy could not be read comes into the page, now
-   * that this session has the copy. Text of another epoch, or that this session cannot send, stays
-   * under "Kept copies".
+   * What other sessions typed without the stored copy (another tab had it, or it could not be
+   * read) comes into the page, now that this session has the copy. Text of another epoch, or that
+   * this session cannot send, stays under "Kept copies". Resolves to whether there is more, of tabs
+   * that are still open.
    */
-  function takeTyped(): void {
+  async function takeTyped(): Promise<boolean> {
     const mine = () =>
       doc !== null &&
       !closed &&
@@ -584,21 +600,87 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         !options.account ||
         options.account === me.value.accountId ||
         options.account === me.value.username)
-    if (!mine()) return
-    void (async () => {
-      for (const typed of await copy.typedCopies()) {
-        if (!mine() || typed.epoch !== epoch) continue
-        try {
-          await mergeStoredCopy(typed)
-          copy.include(typed)
-          copy.schedule()
-        } catch (error) {
-          console.warn('mkdocseditor: could not take in the text typed beside a copy', error)
-        }
-      }
-    })().catch((error: unknown) => {
+    if (!mine()) return false
+    try {
+      const { copies, open } = await copy.typedCopies()
+      for (const typed of copies) if (mine()) await takeOne(typed)
+      return open
+    } catch (error) {
       console.warn('mkdocseditor: could not read the text typed beside a copy', error)
+      return false
+    }
+  }
+
+  async function takeOne(typed: StoredCopy): Promise<void> {
+    if (typed.epoch !== epoch) {
+      tellTyped(typed.documentId)
+      return
+    }
+    try {
+      await loadTwice(() => void A.load<DocContent>(typed.bytes))
+    } catch (error) {
+      console.error('mkdocseditor: could not load the text typed beside a copy', error)
+      if (closed || !(await keepDamaged(typed))) return
+      copy.include(typed)
+      copy.schedule()
+      return
+    }
+    // the server may have started a new epoch meanwhile
+    if (closed || typed.epoch !== epoch) return
+    try {
+      await mergeStoredCopy(typed)
+      copy.include(typed)
+      copy.schedule()
+    } catch (error) {
+      console.warn('mkdocseditor: could not take in the text typed beside a copy', error)
+      mergeFailed = true
+      tellTakesIn()
+    }
+  }
+
+  /** `heads` without those that others of them come after: they would never be those of a document. */
+  function newestHeads(of: AmDoc, heads: readonly string[]): string[] {
+    const all = [...new Set(heads)]
+    return all.filter((head) => {
+      const others = all.filter((other) => other !== head)
+      return (
+        others.length === 0 || A.getChangesMetaSince(of, others).some(({ hash }) => hash === head)
+      )
     })
+  }
+
+  /** "Kept copies" looks again: there is one which came after it was read the last time. */
+  function tellTyped(key: string): void {
+    if (toldTyped.has(key)) return
+    toldTyped.add(key)
+    keptVersion += 1
+    setStatus({ keptVersion })
+  }
+
+  /** "Kept copies" looks again. */
+  function textsChanged(): void {
+    if (!closed) setStatus({ leftTexts: (status.value.leftTexts ?? 0) + 1 })
+  }
+
+  /**
+   * The texts beside the copy changed (`leftText`), maybe because another tab ends: a moment later
+   * its copy is written, and it is gone. On a slow machine that takes longer.
+   */
+  function takeLeft(id: string, tries = 3): void {
+    if (closed || id !== documentId || leftTimer) return
+    leftTimer = setTimeout(() => {
+      leftTimer = null
+      textsChanged()
+      void takeTyped().then((open) => {
+        if (open && tries > 1) takeLeft(id, tries - 1)
+      })
+    }, timing.leftTextMs)
+  }
+
+  /** What becomes of texts beside the copy, for "Kept copies". */
+  function tellTakesIn(): void {
+    const takesNone = readOnly || status.value.unreadable || mergeFailed
+    setStatus({ takesIn: copy.isUnowned ? undefined : takesNone ? null : (epoch ?? undefined) })
   }
 
   /** The unsynced edits of a stored copy of an older epoch come into the current document. */
@@ -746,6 +828,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         message: 'This local copy comes from an older version. It can be edited once it is online.',
       })
     }
+    tellTakesIn()
     emit(diffText('', text()))
     updateUnsynced()
     markReady()
@@ -882,17 +965,20 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       if (keptUnowned) {
         // the record without an owner only goes once its text is kept aside for good
         const record = keptUnowned
-        void record.then(
-          (durable) => (durable === true ? copy.keepUnowned().then(takeTyped) : leaveRecord()),
-          leaveRecord,
-        )
+        void record
+          .then((durable) => (durable === true ? copy.keepUnowned() : leaveRecord()), leaveRecord)
+          .then(() => {
+            tellTakesIn()
+            void takeTyped()
+          })
       } else {
-        void copy.keepUnowned().then(takeTyped)
+        void copy.keepUnowned().then(() => takeTyped())
       }
     } else {
       copy.schedule()
-      takeTyped()
+      void takeTyped()
     }
+    tellTakesIn()
     presence.resolve()
     authors.publish()
     authors.refresh()
@@ -1089,6 +1175,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   function shutdown(normal: boolean): void {
     closed = true
     if (flushTimer) clearTimeout(flushTimer)
+    if (leftTimer) clearTimeout(leftTimer)
+    stopListening?.()
     presence.stop()
     authors.stop()
     copy.close()
@@ -1114,7 +1202,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         // the write tells whether the browser stores the page, which only it has
         if (!closed && isPlaceholderEpoch(epoch)) copy.schedule()
         else if (!closed) noteUnsent()
-        takeTyped()
+        void takeTyped()
       } else if (!stored && copy.claimed && !closed) {
         const record = await options.localPages?.record(documentId)
         const former = record && (await options.localPages?.formerCopy(record))
@@ -1161,6 +1249,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     await connection.start({ onHidden: flush })
   }
 
+  const stopListening = options.leftText?.onAnnounced((id) => takeLeft(id))
   void start()
 
   return {
