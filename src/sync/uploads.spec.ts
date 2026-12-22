@@ -990,6 +990,26 @@ describe('uploads', () => {
       expect(dueItems()).toMatchObject([{ reservationId: 'r-1', due: [...documents, ...linked] }])
     })
 
+    it('has its links noted before anything else happens after it was done', async () => {
+      fakeServer({
+        register: () =>
+          json({
+            results: [{ reservationId: 'r-1', state: 'done', path: 'Kitchen/x.jpg', id: 'r-1' }],
+          }),
+      })
+      await stage('r-1', bytes(10), documents)
+      const linked = [{ id: 'd-2', actorId: 'b-2', path: 'Garden/index.md' }]
+      await uploadQueue().patch('r-1', { linked })
+      let noted: ReturnType<typeof dueItems> | undefined
+      const blob = vi.spyOn(uploadQueue(), 'blob').mockImplementation(() => {
+        noted = dueItems()
+        return Promise.resolve(undefined)
+      })
+      await registerStaged()
+      blob.mockRestore()
+      expect(noted).toMatchObject([{ reservationId: 'r-1', due: linked }])
+    })
+
     it('is found by the rebase of another tab right after it was done', async () => {
       const { server } = fakeServer({
         register: (request) => {

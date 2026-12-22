@@ -2596,6 +2596,62 @@ describe('Automerge session: stored copy and other tabs', () => {
     expect(changed[0]).toMatchObject({ text: 'xNeu\n', typedAt: undefined })
   })
 
+  it('tells of the later edits its actor has synced when it takes over older ones', async () => {
+    const server = new FakeSyncServer(A, 'Zeile 1\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: 1_000 })
+    server.restartWithNewEpoch('von Git\nZeile 1\n')
+    server.offline = false
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Git'))
+    await online(second)
+    const before = Date.now()
+    second.insert(0, 'x')
+    await vi.waitFor(() => expect(server.text).toBe('xvon Git\nZeile 1\n'))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    free()
+    // the session asks for the copy when it stores something
+    second.session.setLocalSelections([])
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Tab 1'))
+    expect(changed.at(-1)!.typedAt).toBeGreaterThanOrEqual(before)
+    // of the unsynced edits, only the older one is left
+    await vi.waitFor(() => expect(server.text).toBe('xvon Git\nZeile 1\nvon Tab 1\n'))
+  })
+
+  it('tells only of the edits since the new epoch when it takes over older ones', async () => {
+    const server = new FakeSyncServer(A, 'Zeile 1\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: 1_000 })
+    server.offline = false
+    await online(second)
+    second.insert(0, 'x')
+    await vi.waitFor(() => expect(server.text).toBe('xZeile 1\n'))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    // what it typed belongs to the actor of the epoch before
+    server.restartWithNewEpoch('von Git\nxZeile 1\n')
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Git'))
+    await online(second)
+    free()
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Tab 1'))
+    expect(changed.at(-1)!.typedAt).toBe(1_000)
+  })
+
+  it('does not know the time of the edits when the other tab did not know that of its own', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n')
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: undefined })
+    second.insert(0, 'x')
+    free()
+    await vi.waitFor(() => expect(second.session.getText()).toBe('xText\nvon Tab 1\n'))
+    // later than any other time
+    await vi.waitFor(async () => expect((await store.get('doc-1'))!.typedAt).toBe(Infinity))
+  })
+
   for (const durable of [true, false]) {
     it(`sets such a copy without server heads aside (${durable ? 'stored' : 'only in memory, so it also stays'})`, async () => {
       const server = new FakeSyncServer(A, 'Text\n')
@@ -2909,6 +2965,16 @@ describe('Automerge session: a stored copy that cannot be used', () => {
     expect(third.session.status.value.keptVersion).toBeUndefined()
     server.offline = false
     await vi.waitFor(() => expect(server.text).toBe('offline Text\nnicht verloren\n'))
+  })
+
+  it('does not know the time of its edits either when only that of the text beside them is known', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await typedBeside(server, store)
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: undefined })
+    const third = client(server, 'anna', store)
+    await vi.waitFor(() => expect(third.mirror).toBe('offline Text\nnicht verloren\n'))
+    await vi.waitFor(async () => expect((await store.get('doc-1'))!.typedAt).toBe(Infinity))
   })
 
   for (const when of ['before', 'after']) {

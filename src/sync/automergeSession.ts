@@ -255,6 +255,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let editedAt: string | undefined
   /** When the user typed the newest of them; undefined when there are none, or it is not known. */
   let typedAt: number | undefined
+  /** When the user last typed anything with `actorId`, also when the server has it already. */
+  let actorTypedAt = 0
   let flushTimer: ReturnType<typeof setTimeout> | null = null
   let holdTimer: ReturnType<typeof setTimeout> | null = null
   let resolveReady!: () => void
@@ -802,8 +804,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       holdEdits()
       scheduleFlush()
     }
-    // the files linked in these edits belong to this session's actor now
-    if (epoch !== null) actorChanged(existing.path, rebased.length > 0)
+    // The files linked in these edits belong to this session's actor now. It may have typed others
+    // that the server has already, and later than these.
+    if (epoch !== null)
+      actorChanged(existing.path, rebased.length > 0 ? typedAt && actorTypedAt : undefined)
     return true
   }
 
@@ -811,19 +815,21 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   function joinTypedAt(other: StoredCopy): void {
     const own = typedAt ?? (status.value.unsynced ? Infinity : 0)
     typedAt = Math.max(own, other.typedAt ?? Infinity)
+    actorTypedAt = Math.max(actorTypedAt, typedAt)
   }
 
   /**
-   * The unsynced edits belong to a new actor now; `path`: where the page was when they were made.
-   * Without any (`carried`), nothing of the new actor is from before.
+   * The unsynced edits belong to another actor now. `path`: where the page was when they were made;
+   * `newest`: when the newest edit of that actor was made, undefined when nothing of it is from
+   * before.
    */
-  function actorChanged(path: string | undefined, carried: boolean): void {
+  function actorChanged(path: string | undefined, newest: number | undefined): void {
     options.onActorChanged?.({
       id: documentId,
       actorId,
       text: text(),
       paths: [path, options.pathOf?.(documentId)],
-      typedAt: carried ? typedAt : undefined,
+      typedAt: newest,
     })
   }
 
@@ -922,6 +928,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     serverHeads = stored.serverHeads
     editedAt = stored.path
     typedAt = stored.typedAt
+    actorTypedAt = typedAt ?? 0
     headsUnusable = stored.serverHeadsUnusable === true
     readOnly = stored.readOnly ?? false
     setStatus({ readOnly })
@@ -1061,8 +1068,9 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       doc = next
       if (next !== loaded) holdEdits()
       epoch = serverEpoch
+      actorTypedAt = typedAt ?? 0
       if (previousActor !== null && previousActor !== actorId && !otherTabsCopy)
-        actorChanged(editedAt, next !== loaded)
+        actorChanged(editedAt, next === loaded ? undefined : typedAt)
       authors.reset()
       // a new lineage: announced changes and their hashes mean nothing here
       agentChanges.clear()
@@ -1410,7 +1418,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       if (!doc || changes.length === 0) return
       if (readOnly || status.value.connection === 'closed') return
       if (editedAt === undefined || !status.value.unsynced) editedAt = options.pathOf?.(documentId)
-      typedAt = Date.now()
+      typedAt = actorTypedAt = Date.now()
       takeNextActor()
       doc = A.change(doc, (d) => {
         for (const c of changes) A.splice(d, ['content'], c.from, c.to - c.from, c.insert)
