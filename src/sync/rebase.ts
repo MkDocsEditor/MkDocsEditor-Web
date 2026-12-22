@@ -47,39 +47,40 @@ function inBase(changes: readonly TextChange[]): TextChange[] {
 }
 
 /**
- * What each of `changes` does to `base`, in a form that is the same for all changes with the same
- * effect: a diff may put an inserted or a removed line one line break earlier or later, so it is
- * moved to the start of the text as far as that makes no difference.
+ * What `change` does to `base`, in a form that is the same for all changes with the same effect: a
+ * diff may put an inserted or a removed line one line break earlier or later, so it is moved to
+ * the start of the text as far as that makes no difference.
  */
-function effects(base: string, changes: readonly TextChange[]): string[] {
-  return changes.map((change) => {
-    let start = change.from
-    let end = change.to
-    let added = change.insert
-    while (end > start && added && base[end - 1] === added.at(-1)) {
-      end--
-      added = added.slice(0, -1)
+function normalized(base: string, change: TextChange): TextChange {
+  let { from, to, insert } = change
+  while (to > from && insert && base[to - 1] === insert.at(-1)) {
+    to--
+    insert = insert.slice(0, -1)
+  }
+  while (to > from && insert && base[from] === insert[0]) {
+    from++
+    insert = insert.slice(1)
+  }
+  if (from === to) {
+    let moved = 0
+    while (insert && from > 0 && base[from - 1] === insert.at(-1 - (moved % insert.length))) {
+      from--
+      moved++
     }
-    while (end > start && added && base[start] === added[0]) {
-      start++
-      added = added.slice(1)
-    }
-    if (start === end) {
-      let moved = 0
-      const at = (i: number) => added[added.length - 1 - (i % added.length)]
-      while (added && start > 0 && base[start - 1] === at(moved)) {
-        start--
-        moved++
-      }
-      const cut = added.length - (added ? moved % added.length : 0)
-      return JSON.stringify([start, start, added.slice(cut) + added.slice(0, cut)])
-    }
-    while (!added && start > 0 && base[start - 1] === base[end - 1]) {
-      start--
-      end--
-    }
-    return JSON.stringify([start, end, added])
-  })
+    return { from, to: from, insert: rotated(insert, -moved) }
+  }
+  while (!insert && from > 0 && base[from - 1] === base[to - 1]) {
+    from--
+    to--
+  }
+  return { from, to, insert }
+}
+
+/** `text` with its first `by` characters at its end, or its last ones at its start. */
+function rotated(text: string, by: number): string {
+  if (!text) return text
+  const cut = ((by % text.length) + text.length) % text.length
+  return text.slice(cut) + text.slice(0, cut)
 }
 
 /**
@@ -190,48 +191,171 @@ function withWhole(
 }
 
 /**
- * Leaves out the changes of `mine` that are in `others` too: the server can have a change whose
- * acknowledgement got lost. Anything less certain than the same effect counts as missing, so a
- * change is rather there twice than lost. All positions are those in `base`.
+ * The changes of `mine` that are in `others` too, as pairs of their indexes: the server can have a
+ * change whose acknowledgement got lost. Anything less certain than the same effect is not one, so
+ * a change is rather there twice than lost. All positions are those in `base`.
+ */
+function sameChanges(
+  base: string,
+  mine: readonly TextChange[],
+  others: readonly TextChange[],
+): Map<number, number> {
+  const effect = (change: TextChange) => {
+    const { from, to, insert } = normalized(base, change)
+    return JSON.stringify([from, to, insert])
+  }
+  const there = others.map(effect)
+  const pairs = new Map<number, number>()
+  mine.forEach((change, i) => {
+    const index = there.indexOf(effect(change))
+    if (index < 0) return
+    pairs.set(i, index)
+    // each one stands for one change only
+    there[index] = ''
+  })
+  return pairs
+}
+
+/** An insert at `from`, which could as well be, moved along equal text, anywhere up to `to`. */
+interface Insert extends Range {
+  insert: string
+}
+
+/**
+ * Each of `changes` that only inserts something. It can be moved up to the next change on both
+ * sides, not past it.
+ */
+function insertsOf(base: string, changes: readonly TextChange[]): (Insert | null)[] {
+  return changes.map((change, i) => {
+    const { from: first, to: end, insert } = normalized(base, change)
+    if (first !== end || !insert) return null
+    let last = first
+    while (last < base.length && base[last] === insert[(last - first) % insert.length]) last++
+    const from = Math.max(first, changes[i - 1]?.to ?? 0)
+    const to = Math.min(last, changes[i + 1]?.from ?? base.length)
+    return { from, to, insert: rotated(insert, from - first) }
+  })
+}
+
+/** What an insert of mine and one of others in the same place have in common, if anything. */
+interface Common {
+  at: number
+  part: string
+  /** What is only in mine, around the part. */
+  before: string
+  after: string
+  /** Mine is a part of the other one, or the same. */
+  all: boolean
+}
+
+/**
+ * Compares the inserts in all places where both can be, and takes the first where it fits. Not
+ * inside an emoji: there, both have halves of others at their ends, which can be equal by chance.
+ */
+function commonInsert(base: string, mine: Insert, theirs: Insert): Common | null {
+  const shorter = mine.insert.length < theirs.insert.length ? mine : theirs
+  // white space alone does not tell that it is the same text
+  if (!shorter.insert.trim()) return null
+  for (let at = Math.max(mine.from, theirs.from); at <= Math.min(mine.to, theirs.to); at++) {
+    if (/^[\ud800-\udbff][\udc00-\udfff]$/.test(base.slice(Math.max(at - 1, 0), at + 1))) continue
+    const own = rotated(mine.insert, at - mine.from)
+    const part = rotated(theirs.insert, at - theirs.from)
+    if (part.includes(own)) return { at, part, before: '', after: '', all: true }
+    const start = own.indexOf(part)
+    if (start < 0) continue
+    const after = own.slice(start + part.length)
+    return { at, part, before: own.slice(0, start), after, all: false }
+  }
+  return null
+}
+
+/**
+ * Counts what `mine` and `others` have in common as a part of the base: a change that is in both,
+ * and an insert that is a part of the other one's insert in the same place. The server got one
+ * part of the text before the connection broke, so only what is around it is new. Everything the
+ * server has stays, and what someone deleted from its part meanwhile comes back.
  */
 function withoutKnown(
   base: string,
   mine: readonly TextChange[],
   others: readonly TextChange[],
-): TextChange[] {
-  const there = effects(base, others)
-  const effect = effects(base, mine)
-  return mine.filter((_, i) => {
-    const index = there.indexOf(effect[i]!)
-    // each one stands for one change only
-    if (index >= 0) there.splice(index, 1)
-    return index < 0
+): { base: string; mine: TextChange[]; others: TextChange[] } {
+  const same = sameChanges(base, mine, others)
+  const known = new Set(same.values())
+  const missing = mine.filter((_, i) => !same.has(i))
+  const theirs = insertsOf(base, others)
+
+  const result = { base: '', mine: [] as TextChange[], others: [] as TextChange[] }
+  let position = 0
+  let shift = 0
+  let next = 0
+  let first = 0
+  const shifted = ({ from, to, insert }: TextChange) => ({
+    from: from + shift,
+    to: to + shift,
+    insert,
   })
+  insertsOf(base, missing).forEach((insert, i) => {
+    while (insert && first < others.length && others[first]!.to < insert.from) {
+      if ((theirs[first]?.to ?? 0) >= insert.from) break
+      first++
+    }
+    for (let j = Math.max(first, next); insert && j < others.length; j++) {
+      if ((theirs[j] ?? others[j]!).from > insert.to) break
+      const other = theirs[j]
+      const common = other && !known.has(j) ? commonInsert(base, insert, other) : null
+      if (!common) continue
+      if (common.all) {
+        first = j + 1
+        return
+      }
+      const { at, before, part, after } = common
+      result.others.push(...others.slice(next, j).map(shifted))
+      next = j + 1
+      result.base += base.slice(position, at) + part
+      position = at
+      const start = at + shift
+      const end = start + part.length
+      if (before) result.mine.push({ from: start, to: start, insert: before })
+      if (after) result.mine.push({ from: end, to: end, insert: after })
+      shift += part.length
+      return
+    }
+    result.mine.push(shifted(missing[i]!))
+  })
+  result.others.push(...others.slice(next).map(shifted))
+  result.base += base.slice(position)
+  return result
 }
 
 /**
- * Re-applies `unsynced` (sequential, ascending changes made on top of `base`, of `diffForMerge`) to
- * `target`, a text that others changed from the same `base`. The changes from `base` to `target`
+ * Re-applies `unsynced` (sequential, ascending changes made on top of `synced`, of `diffForMerge`) to
+ * `target`, a text that others changed from the same `synced`. The changes from there to `target`
  * tell where each one goes. The Android app has the same rules (`TextRebase.kt`):
  *
- * - A change that `target` has as well counts once.
+ * - A change that `target` has as well counts once. So does new text of which `target`
+ *   has a part in the same place, or the other way round, unless the shorter one is only white
+ *   space. It could also be by two people: when both added an "I" to the tally "III", one counts.
  * - New text goes before what others inserted at the same place, and before what they put in the
  *   place of the text around it. What replaces text stays behind what they inserted before that.
  * - When both replaced the same word, both versions of the word stay, apart by a space, or by a line
  *   break when one of them has one. So do several versions of others in one replacement.
- * - Only text of `base` is removed. What others inserted into it stays, after the new text. But a
+ * - Only text of `synced` is removed. What others inserted into it stays, after the new text. But a
  *   word or less goes with the text on both sides of it that is only removed: a deleted line leaves
  *   no corrected typo behind.
  */
 export function rebaseChanges(
-  base: string,
+  synced: string,
   unsynced: readonly TextChange[],
   target: string,
 ): TextChange[] {
   if (unsynced.length === 0) return []
-  const changed = inBase(diffForMerge(base, target))
-  const missing = withoutKnown(base, inBase(unsynced), changed)
-  const words = replacedByBoth(base, missing, changed)
+  const {
+    base,
+    mine,
+    others: changed,
+  } = withoutKnown(synced, inBase(unsynced), inBase(diffForMerge(synced, target)))
+  const words = replacedByBoth(base, mine, changed)
   const others = withWhole(base, changed, words)
   /** How far the changes before each one of `others` move the text. */
   const shifts = [0]
@@ -247,7 +371,7 @@ export function rebaseChanges(
   }
 
   let first = 0
-  for (const change of withWhole(base, missing, words)) {
+  for (const change of withWhole(base, mine, words)) {
     // the first one that is not entirely before: only an insert right there is not when this is one
     for (; first < others.length; first++) {
       const { from, to } = others[first]!

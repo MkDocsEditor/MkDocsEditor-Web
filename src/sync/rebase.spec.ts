@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { rebaseChanges } from './rebase'
+import cases from './rebaseCases.json'
 import { applyChanges, diffForMerge } from './session'
 
 /** `local`, with its edits since `base`, comes onto `target`. */
@@ -9,9 +10,10 @@ const rebased = (base: string, local: string, target: string) =>
 
 /** All characters of `part` are in `text`, in the same order. */
 function contains(text: string, part: string): boolean {
+  const wanted = [...part]
   let i = 0
-  for (const character of text) if (character === part[i]) i++
-  return i === part.length
+  for (const character of text) if (character === wanted[i]) i++
+  return i === wanted.length
 }
 
 /** Numbers from 0 up to `limit`, the same ones for the same seed. */
@@ -61,6 +63,34 @@ describe('an edit the server has already', () => {
     }
   })
 
+  it('counts once in all short texts, wherever a diff places it', () => {
+    const texts = (length: number): string[] =>
+      length === 0 ? [''] : texts(length - 1).flatMap((text) => [`${text}a`, `${text}\n`])
+    const short = [0, 1, 2, 3].flatMap(texts)
+    let count = 0
+    for (const base of [...short, ...texts(4), ...texts(5)]) {
+      for (let from = 0; from <= base.length; from++) {
+        // only inserted, or only removed
+        const changes = [
+          ...short.map((insert) => ({ from, to: from, insert })),
+          ...Array.from({ length: base.length - from }, (_, i) => ({
+            from,
+            to: from + i + 1,
+            insert: '',
+          })),
+        ]
+        for (const change of changes) {
+          const target = applyChanges(base, [change])
+          // a removed text with an equal line in it can be two changes for the diff
+          if (diffForMerge(base, target).length !== 1) continue
+          expect(rebaseChanges(base, [change], target), `${base}, ${target}`).toEqual([])
+          count++
+        }
+      }
+    }
+    expect(count).toBeGreaterThan(5000)
+  })
+
   it('counts once among edits of others, and the edits it does not have come in', () => {
     const base = 'eins\nzwei\ndrei\nvier\nfuenf\n'
     const local = 'eins\nVORN\nzwei\ndrei\nHIER\nvier\nfuenf\nENDE\n'
@@ -92,12 +122,6 @@ describe('an edit the server does not have', () => {
     )
   })
 
-  it('stays when it only has a part of the same text', () => {
-    const base = 'eins\nzwei\n'
-    expect(rebased(base, 'eins\nJa. Nein.\nzwei\n', 'eins\nJa.\nzwei\n')).toContain('Ja. Nein.')
-    expect(rebased(base, 'eins\nJa.\nzwei\n', 'eins\nNa ja. Ja.\nzwei\n')).toContain('Na ja. Ja.')
-  })
-
   it('stays when the server has one of two equal ones', () => {
     const changes = [
       { from: 0, to: 0, insert: 'x' },
@@ -119,6 +143,9 @@ describe('an edit the server does not have', () => {
       // some of Anna's edits got to the server
       anna.forEach((word, i) => {
         if (word && random(2) === 0) ben[i] = word
+        // one is a part of the other one, so only the longer one stays
+        if (word === 'Ja. Ja.' && ben[i] === 'Ja.') ben[i] = null
+        if (word === 'Ja.' && ben[i] === 'Ja. Ja.') anna[i] = null
       })
       const page = (...by: (string | null)[][]) =>
         lines
@@ -136,6 +163,36 @@ describe('an edit the server does not have', () => {
         return parts.map(([line, ...rest]) => [line, ...rest.sort()])
       }
       expect(sorted(result), `seed ${seed}`).toEqual(sorted(page(anna, ben)))
+    }
+  })
+
+  it('is never lost with several inserts of each person, also next to halves of emojis', () => {
+    // some share their first half, some the second one
+    const kept = ['a', '😀', '😁', '\n', '🐀', '🠀', 'b']
+    const typed = ['x', 'y', '😂', '😃', '🐂', '🠂']
+    for (let seed = 0; seed < 20_000; seed++) {
+      const random = randomNumbers(seed)
+      const base = kept.slice(random(4), 4 + random(4))
+      const edit = () => {
+        const parts = [...base]
+        for (let i = 1 + random(3); i > 0; i--) {
+          const text = Array.from({ length: 1 + random(3) }, () => typed[random(typed.length)]!)
+          parts.splice(random(parts.length + 1), 0, ...text)
+        }
+        return parts.join('')
+      }
+      const local = edit()
+      const target = edit()
+      const result = rebased(base.join(''), local, target)
+      const seen = JSON.stringify([base.join(''), local, target, result])
+      // a half of an emoji alone is not encoded as it is
+      expect(result, `seed ${seed}: ${seen}`).toBe(Buffer.from(result).toString())
+      const count = (text: string, character: string) => text.split(character).length
+      const lost = [...kept, ...typed].filter(
+        (character) =>
+          count(result, character) < Math.max(count(local, character), count(target, character)),
+      )
+      expect(lost, `seed ${seed}: ${seen}`).toEqual([])
     }
   })
 
@@ -212,68 +269,37 @@ describe('where an edit goes when others changed the text around it', () => {
   })
 })
 
+describe('the rules, with the cases that the Android app has as well', () => {
+  it.each(cases)('$name', ({ base, server, mine, result }) => {
+    expect(rebased(base, mine, server)).toBe(result)
+  })
+})
+
+describe('text of which the server has a part', () => {
+  it('is there once in random texts, and what the server has stays', () => {
+    for (let seed = 0; seed < 5000; seed++) {
+      const random = randomNumbers(seed)
+      const lines = Array.from({ length: 3 + random(6) }, (_, i) => `Zeile ${i} mit Text ${i}.`)
+      const typed = lines.map((_, i) => (random(2) ? `Neu ${i} von Anna, ${random(100)}` : ''))
+      // the server has the first characters of each, and Ben changed other lines
+      const sent = typed.map((text) => text.slice(0, random(text.length + 1)).trimEnd())
+      const page = (texts: string[], word: string) =>
+        lines
+          .map((line, i) => {
+            const mine = texts[i] ? `${texts[i]}\n` : ''
+            return `${typed[i] || typed[i + 1] ? line : line.replace('Text', word)}\n${mine}`
+          })
+          .join('')
+      const none = lines.map(() => '')
+      expect(
+        rebased(page(none, 'Text'), page(typed, 'Text'), page(sent, 'Bild')),
+        `seed ${seed}`,
+      ).toBe(page(typed, 'Bild'))
+    }
+  })
+})
+
 describe('text that both changed', () => {
-  // the same cases as in the Android app: base, local, target, result; "~" is a line break
-  it.each(
-    `
-Ich mag Birne. | Ich mag Kirsche. | Ich mag Banane. | Ich mag Kirsche Banane.
-Treffen um 10 Uhr | Treffen um 11 Uhr | Treffen um 12 Uhr | Treffen um 11 12 Uhr
-Treffen um zehn Uhr | Treffen um elf Uhr | Treffen um zwölf Uhr | Treffen um elf zwölf Uhr
-Rot und Blau | Rot und Grün | Rot und Gelb | Rot und Grün Gelb
-eins zwei drei | eins ZWEI DREI | eins two drei | eins ZWEI DREI two
-Rot und Blau | Rot und Grün~neu | Rot und Gelb | Rot und Grün~neu~Gelb
-a b | a x b | a y b | a x y b
-aa 2026 bb | AA 2026 BB | aa 2027 bb | AA 2027 BB
-Ich mag Birne. | Ich mag Kirsche. | Ich mag Kirsche. | Ich mag Kirsche.
-Der hausbau dauert | Der Hausbau dauert | Der hausbaus dauert | Der Hausbaus dauert
-ein Hauzbaj hier | ein Mauzbaj hier | ein Hauzbau hier | ein Mauzbau hier
-ein Birne hier | ein Kirsche hier | ein Banane hier | ein Kirsche Banane hier
-Jahr 2026 war | Jahr 2016 war | Jahr 2027 war | Jahr 2016 2027 war
-Jahr 2026 war | Jahr 1026 war | Jahr 2027 war | Jahr 1027 war
-foo_alt_bar | foo_neu_bar | foo_new_bar | foo_neu new_bar
-Ende. Danach | Ende! Danach | Ende? Danach | Ende!? Danach
-Kostet 10 Euro. | Kostet 15 Euro. | Kostet 20 Euro. | Kostet 15 20 Euro.
-Ich mag Birne. | Ich mag Kirsche. | Ich mag Kirne. | Ich mag Kirsche.
-Ich mag Birnen. | Ich mag Birne. | Ich mag Bananen. | Ich mag Banane.
-Ich mag Birne. | Ich mag. | Ich mag Banane. | Ich mag.
-abcdef | aXf | abcZ Zdef | aXZ Zf
-abcdef | aXf | abcZdef | aXZf
-eins zwei drei vier | eins drei vier | eins X vier | eins X vier
-bb ab | aabb | aa  abbb | aa  aaabb b
-baa | aaaa | bbb bba | aaaa bbb bba
-abcdef | aX | abf | aX abf
-a b c | a c | X b c | X c
-Ich mag Birne. | Ich mag Kirsche. | Ich mag . | Ich mag Kirsche.
-zwei und drei | ALLES | two und three | ALLES two three
-zwei und drei | two und three | ALLES | two three ALLES
-zwei und drei und vier | ALLES | two und drei und four~five | ALLES two~four~five
-zwei und drei | ALLES | ALLES und three | ALLES ALLES three
-der Satz | mein Satz | neu der Satz | neu mein Satz
-eins 😀 | eins 😁 | eins 😂 | eins 😁😂
-`
-      .trim()
-      .split('\n')
-      .map((line) => line.split('|').map((text) => text.trim().split('~').join('\n'))),
-  )('%s, %s, %s: %s', (base, local, target, result) => {
-    expect(rebased(base!, local!, target!)).toBe(result)
-  })
-
-  // found with random texts: each one tells the rules from a slightly different version of them
-  it.each([
-    ['b.', '7 .', '7', '7 7'],
-    ['-a', 'b', '-\n7', 'b\n7'],
-    ['.Rot\n 12', '7', '.\n𝒳', '7 𝒳'],
-    ['b.-', '𝒳', '.b-', '𝒳 b'],
-    ['12a', '112a7', '', '112a7'],
-    ['bb', '', 'ab', 'a'],
-    ['12-', '-12a-', '7', '-a7'],
-    ['.Rot', '.7', '.𝒳Rota', '.7 𝒳Rota'],
-    ['a-', '', 'a7', '7'],
-    ['eins zwei drei vier', 'drei vier', 'eins X vier', 'X vier'],
-  ])('%j, %j, %j: %j', (base, local, target, result) => {
-    expect(rebased(base, local, target)).toBe(result)
-  })
-
   it('keeps an insert of a word or less only outside of a deletion', () => {
     const base = 'erste Zeile\nzwete Zeile\ndritte Zeile\n'
     const local = 'erste Zeile\ndritte Zeile\n'
@@ -312,6 +338,11 @@ eins 😀 | eins 😁 | eins 😂 | eins 😁😂
 })
 
 describe('on a huge page', () => {
+  it('finds the parts the server has of an edit in each line', () => {
+    const page = (text: string) => Array.from({ length: 4000 }, (_, i) => `${i}${text}\n`).join('')
+    expect(rebased(page(''), page(' Hallo Welt'), page(' Hallo'))).toBe(page(' Hallo Welt'))
+  })
+
   it('takes a long text without a space right before a word', () => {
     const long = `${'aB3'.repeat(100_000)}-`
     expect(rebased('x Birne y', `x ${long}Birne y`, 'x Kirne y')).toBe(`x ${long}Kirne y`)

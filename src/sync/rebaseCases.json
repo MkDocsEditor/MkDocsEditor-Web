@@ -1,0 +1,632 @@
+[
+  {
+    "name": "same: insert",
+    "base": "start\n",
+    "server": "start\nLAST\n",
+    "mine": "start\nLAST\n",
+    "result": "start\nLAST\n"
+  },
+  {
+    "name": "same: tally, one from each person counts once",
+    "base": "Punkte: III\n",
+    "server": "Punkte: IIII\n",
+    "mine": "Punkte: IIII\n",
+    "result": "Punkte: IIII\n"
+  },
+  {
+    "name": "same: list line of two people",
+    "base": "- Brot\n",
+    "server": "- Brot\n- Milch\n",
+    "mine": "- Brot\n- Milch\n",
+    "result": "- Brot\n- Milch\n"
+  },
+  {
+    "name": "same: list line in two lists stays twice",
+    "base": "# A\n\n# B\n\n",
+    "server": "# A\n\n# B\n- Milch\n\n",
+    "mine": "# A\n- Milch\n\n# B\n\n",
+    "result": "# A\n- Milch\n\n# B\n- Milch\n\n"
+  },
+  {
+    "name": "part: start of a new line",
+    "base": "eins\nzwei",
+    "server": "eins\nHallo\nzwei",
+    "mine": "eins\nHallo Welt\nzwei",
+    "result": "eins\nHallo Welt\nzwei"
+  },
+  {
+    "name": "part: end of a new line",
+    "base": "eins\nzwei",
+    "server": "eins\nWelt\nzwei",
+    "mine": "eins\nHallo Welt\nzwei",
+    "result": "eins\nHallo Welt\nzwei"
+  },
+  {
+    "name": "part: start of words, repeated word",
+    "base": "a b",
+    "server": "a sehr b",
+    "mine": "a sehr sehr gut b",
+    "result": "a sehr sehr gut b"
+  },
+  {
+    "name": "part: end of words",
+    "base": "a b",
+    "server": "a gut b",
+    "mine": "a sehr sehr gut b",
+    "result": "a sehr sehr gut b"
+  },
+  {
+    "name": "part: middle, without spaces",
+    "base": "ab",
+    "server": "aliebeb",
+    "mine": "aHallo liebe Weltb",
+    "result": "aHallo liebe Weltb"
+  },
+  {
+    "name": "part: first of several new lines",
+    "base": "eins",
+    "server": "eins\na\nb",
+    "mine": "eins\na\nb\nc",
+    "result": "eins\na\nb\nc"
+  },
+  {
+    "name": "part: first characters before the first line",
+    "base": "eins\nzwei",
+    "server": "neueins\nzwei",
+    "mine": "neu\nmehr\neins\nzwei",
+    "result": "neu\nmehr\neins\nzwei"
+  },
+  {
+    "name": "part: first characters before a line",
+    "base": "eins\nzwei",
+    "server": "eins\nneuzwei",
+    "mine": "eins\nneu\nmehr\nzwei",
+    "result": "eins\nneu\nmehr\nzwei"
+  },
+  {
+    "name": "part: first text above a line",
+    "base": "\nzwei",
+    "server": "Hallo\nzwei",
+    "mine": "Hallo Welt\nzwei",
+    "result": "Hallo Welt\nzwei"
+  },
+  {
+    "name": "part: start of a comma clause",
+    "base": "ab cd",
+    "server": "ab, cd",
+    "mine": "ab, dann mehr cd",
+    "result": "ab, dann mehr cd"
+  },
+  {
+    "name": "part: start of a line, others changed the lines around it",
+    "base": "eins\nzwei\ndrei",
+    "server": "KOPF\neins\nHallo\nzwei\nDREI",
+    "mine": "eins\nHallo Welt\nzwei\ndrei",
+    "result": "KOPF\neins\nHallo Welt\nzwei\nDREI"
+  },
+  {
+    "name": "part: two parts in two places",
+    "base": "eins\nzwei\ndrei",
+    "server": "eins\nHallo\nzwei\ndrei\nEnde",
+    "mine": "eins\nHallo Welt\nzwei\ndrei\nEnde gut",
+    "result": "eins\nHallo Welt\nzwei\ndrei\nEnde gut"
+  },
+  {
+    "name": "part: new line among equal lines",
+    "base": "eins\neins\neins",
+    "server": "eins\neins\neins\neins",
+    "mine": "eins\neins\neins\neins neu\neins",
+    "result": "eins\neins\neins\neins neu\neins"
+  },
+  {
+    "name": "part: same text one line further is not a part",
+    "base": "eins\nzwei\ndrei",
+    "server": "eins\nzwei\nHallo\ndrei",
+    "mine": "eins\nHallo Welt\nzwei\ndrei",
+    "result": "eins\nHallo Welt\nzwei\nHallo\ndrei"
+  },
+  {
+    "name": "part: other text in the same place is not a part",
+    "base": "eins\nzwei",
+    "server": "eins\nHallo Ben\nzwei",
+    "mine": "eins\nHallo Welt\nzwei",
+    "result": "eins\nHallo Welt\nHallo Ben\nzwei"
+  },
+  {
+    "name": "part: text with something deleted inside is not a part",
+    "base": "eins\nzwei",
+    "server": "eins\nHall Welt\nzwei",
+    "mine": "eins\nHallo Welt\nzwei",
+    "result": "eins\nHallo Welt\nHall Welt\nzwei"
+  },
+  {
+    "name": "part: server has more: only its text",
+    "base": "eins\nzwei",
+    "server": "eins\nHallo Welt\nzwei",
+    "mine": "eins\nHallo\nzwei",
+    "result": "eins\nHallo Welt\nzwei"
+  },
+  {
+    "name": "part: only a line break is not a part",
+    "base": "eins\nzwei",
+    "server": "eins\n\nzwei",
+    "mine": "eins\n\nneu\nzwei",
+    "result": "eins\n\nneu\n\nzwei"
+  },
+  {
+    "name": "part: not when a word was replaced",
+    "base": "Rot und Blau",
+    "server": "Rot und Grün",
+    "mine": "Rot und Grün gelb",
+    "result": "Rot und Grün gelb Grün"
+  },
+  {
+    "name": "part: not when the server deleted there",
+    "base": "eins zwei",
+    "server": "eins Hallo",
+    "mine": "eins Hallo Welt zwei",
+    "result": "eins Hallo Welt Hallo"
+  },
+  {
+    "name": "part: typed on at the end of the page",
+    "base": "a\n",
+    "server": "a\nb\n",
+    "mine": "a\nb\nc",
+    "result": "a\nb\nc"
+  },
+  {
+    "name": "part: typed on at the end of the page, several lines",
+    "base": "a\n",
+    "server": "a\nb\n",
+    "mine": "a\nb\nc\nd\n",
+    "result": "a\nb\nc\nd\n"
+  },
+  {
+    "name": "part: fits at several places",
+    "base": "a\n",
+    "server": "a\nja\n",
+    "mine": "a\nja\nja\nja\n",
+    "result": "a\nja\nja\nja\n"
+  },
+  {
+    "name": "part: fits at several places, others go on after it",
+    "base": "a b",
+    "server": "a ha b!",
+    "mine": "a ha ha b",
+    "result": "a ha ha b!"
+  },
+  {
+    "name": "part: new line next to equal lines",
+    "base": "x\nx\nx\n",
+    "server": "x\nx\ny\nx\n",
+    "mine": "x\nx\ny z\nx\n",
+    "result": "x\nx\ny z\nx\n"
+  },
+  {
+    "name": "part: slides between two equal lines",
+    "base": "a\n\nb\n",
+    "server": "a\n\nHallo\n\nb\n",
+    "mine": "a\n\nHallo Welt\n\nb\n",
+    "result": "a\n\nHallo Welt\n\nb\n"
+  },
+  {
+    "name": "part: server has more, at the end",
+    "base": "",
+    "server": "hello world",
+    "mine": "hello",
+    "result": "hello world"
+  },
+  {
+    "name": "part: server has more, at the end of the page",
+    "base": "a\n",
+    "server": "a\nb\nc",
+    "mine": "a\nb\n",
+    "result": "a\nb\nc"
+  },
+  {
+    "name": "part: short insert of someone else counts as a part of mine",
+    "base": "a ",
+    "server": "a e",
+    "mine": "a hello.",
+    "result": "a hello."
+  },
+  {
+    "name": "part: short insert of mine counts as a part of the other one",
+    "base": "a ",
+    "server": "a hello.",
+    "mine": "a e",
+    "result": "a hello."
+  },
+  {
+    "name": "part: only spaces here are not a part",
+    "base": "a b",
+    "server": "a x  y b",
+    "mine": "a    b",
+    "result": "a    x  y b"
+  },
+  {
+    "name": "part: a word of its own before the next word is not a part",
+    "base": "a b",
+    "server": "a e b",
+    "mine": "a hello. b",
+    "result": "a hello. e b"
+  },
+  {
+    "name": "part: server has more, others changed another line",
+    "base": "eins\nzwei\ndrei\n",
+    "server": "EINS\nzwei\nHallo Welt\ndrei\n",
+    "mine": "eins\nzwei\nHallo\ndrei\n",
+    "result": "EINS\nzwei\nHallo Welt\ndrei\n"
+  },
+  {
+    "name": "part: not when the server deleted text right before it",
+    "base": "eins zwei drei\nvier\n",
+    "server": "eins zwei\nneu\nvier\n",
+    "mine": "eins zwei drei\nneu mehr\nvier\n",
+    "result": "eins zwei\nneu\nneu mehr\nvier\n"
+  },
+  {
+    "name": "both: both replaced the same word",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag Banane.",
+    "mine": "Ich mag Kirsche.",
+    "result": "Ich mag Kirsche Banane."
+  },
+  {
+    "name": "both: both replaced the same number",
+    "base": "Treffen um 10 Uhr",
+    "server": "Treffen um 12 Uhr",
+    "mine": "Treffen um 11 Uhr",
+    "result": "Treffen um 11 12 Uhr"
+  },
+  {
+    "name": "both: both replaced a written number",
+    "base": "Treffen um zehn Uhr",
+    "server": "Treffen um zwölf Uhr",
+    "mine": "Treffen um elf Uhr",
+    "result": "Treffen um elf zwölf Uhr"
+  },
+  {
+    "name": "both: both replaced a word that shares letters",
+    "base": "Rot und Blau",
+    "server": "Rot und Gelb",
+    "mine": "Rot und Grün",
+    "result": "Rot und Grün Gelb"
+  },
+  {
+    "name": "both: replaced two words, server replaced one of them",
+    "base": "eins zwei drei",
+    "server": "eins two drei",
+    "mine": "eins ZWEI DREI",
+    "result": "eins ZWEI DREI two"
+  },
+  {
+    "name": "both: replacement with a line break",
+    "base": "Rot und Blau",
+    "server": "Rot und Gelb",
+    "mine": "Rot und Grün\nneu",
+    "result": "Rot und Grün\nneu\nGelb"
+  },
+  {
+    "name": "both: both inserted a word",
+    "base": "a b",
+    "server": "a y b",
+    "mine": "a x b",
+    "result": "a x y b"
+  },
+  {
+    "name": "both: different words",
+    "base": "aa 2026 bb",
+    "server": "aa 2027 bb",
+    "mine": "AA 2026 BB",
+    "result": "AA 2027 BB"
+  },
+  {
+    "name": "both: same replacement",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag Kirsche.",
+    "mine": "Ich mag Kirsche.",
+    "result": "Ich mag Kirsche."
+  },
+  {
+    "name": "both: different corrections in one word, server added a letter",
+    "base": "Der hausbau dauert",
+    "server": "Der hausbaus dauert",
+    "mine": "Der Hausbau dauert",
+    "result": "Der Hausbaus dauert"
+  },
+  {
+    "name": "both: different corrections in one word",
+    "base": "ein Hauzbaj hier",
+    "server": "ein Hauzbau hier",
+    "mine": "ein Mauzbaj hier",
+    "result": "ein Mauzbau hier"
+  },
+  {
+    "name": "both: both replaced a word that shares most letters",
+    "base": "ein Birne hier",
+    "server": "ein Banane hier",
+    "mine": "ein Kirsche hier",
+    "result": "ein Kirsche Banane hier"
+  },
+  {
+    "name": "both: different digits, one replaced",
+    "base": "Jahr 2026 war",
+    "server": "Jahr 2027 war",
+    "mine": "Jahr 2016 war",
+    "result": "Jahr 2016 2027 war"
+  },
+  {
+    "name": "both: first digit here, last digit there",
+    "base": "Jahr 2026 war",
+    "server": "Jahr 2027 war",
+    "mine": "Jahr 1026 war",
+    "result": "Jahr 1027 war"
+  },
+  {
+    "name": "both: word in a name with underscores",
+    "base": "foo_alt_bar",
+    "server": "foo_new_bar",
+    "mine": "foo_neu_bar",
+    "result": "foo_neu new_bar"
+  },
+  {
+    "name": "both: both replaced a punctuation mark",
+    "base": "Ende. Danach",
+    "server": "Ende? Danach",
+    "mine": "Ende! Danach",
+    "result": "Ende!? Danach"
+  },
+  {
+    "name": "both: both replaced a number that shares a digit",
+    "base": "Kostet 10 Euro.",
+    "server": "Kostet 20 Euro.",
+    "mine": "Kostet 15 Euro.",
+    "result": "Kostet 15 20 Euro."
+  },
+  {
+    "name": "both: replacements that share a changed letter",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag Kirne.",
+    "mine": "Ich mag Kirsche.",
+    "result": "Ich mag Kirsche."
+  },
+  {
+    "name": "both: shortened here, replaced there",
+    "base": "Ich mag Birnen.",
+    "server": "Ich mag Bananen.",
+    "mine": "Ich mag Birne.",
+    "result": "Ich mag Banane."
+  },
+  {
+    "name": "both: deleted here, replaced there",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag Banane.",
+    "mine": "Ich mag.",
+    "result": "Ich mag."
+  },
+  {
+    "name": "both: inserted words inside a replacement",
+    "base": "abcdef",
+    "server": "abcZ Zdef",
+    "mine": "aXf",
+    "result": "aXZ Zf"
+  },
+  {
+    "name": "both: inserted letters inside a replacement",
+    "base": "abcdef",
+    "server": "abcZdef",
+    "mine": "aXf",
+    "result": "aXZf"
+  },
+  {
+    "name": "both: deleted a word that the server replaced",
+    "base": "eins zwei drei vier",
+    "server": "eins X vier",
+    "mine": "eins drei vier",
+    "result": "eins X vier"
+  },
+  {
+    "name": "both: others added text around an insert",
+    "base": "bb ab",
+    "server": "aa  abbb",
+    "mine": "aabb",
+    "result": "aa  aaabb b"
+  },
+  {
+    "name": "both: repeated letters",
+    "base": "baa",
+    "server": "bbb bba",
+    "mine": "aaaa",
+    "result": "aaaa bbb bba"
+  },
+  {
+    "name": "both: replaced the end that the server deleted",
+    "base": "abcdef",
+    "server": "abf",
+    "mine": "aX",
+    "result": "aX abf"
+  },
+  {
+    "name": "both: deleted a word inside of what the server replaced",
+    "base": "a b c",
+    "server": "X b c",
+    "mine": "a c",
+    "result": "X c"
+  },
+  {
+    "name": "both: replaced here, deleted there",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag .",
+    "mine": "Ich mag Kirsche.",
+    "result": "Ich mag Kirsche."
+  },
+  {
+    "name": "both: replaced all, server replaced two words",
+    "base": "zwei und drei",
+    "server": "two und three",
+    "mine": "ALLES",
+    "result": "ALLES two three"
+  },
+  {
+    "name": "both: server replaced all, two words here",
+    "base": "zwei und drei",
+    "server": "ALLES",
+    "mine": "two und three",
+    "result": "two three ALLES"
+  },
+  {
+    "name": "both: replaced all, server's versions with a line break",
+    "base": "zwei und drei und vier",
+    "server": "two und drei und four\nfive",
+    "mine": "ALLES",
+    "result": "ALLES two\nfour\nfive"
+  },
+  {
+    "name": "both: replaced all, server has the word too",
+    "base": "zwei und drei",
+    "server": "ALLES und three",
+    "mine": "ALLES",
+    "result": "ALLES ALLES three"
+  },
+  {
+    "name": "both: replaced a word after an insert of the server",
+    "base": "der Satz",
+    "server": "neu der Satz",
+    "mine": "mein Satz",
+    "result": "neu mein Satz"
+  },
+  {
+    "name": "both: both replaced an emoji",
+    "base": "eins 😀",
+    "server": "eins 😂",
+    "mine": "eins 😁",
+    "result": "eins 😁😂"
+  },
+  {
+    "name": "random: digit stays apart",
+    "base": "b.",
+    "server": "7",
+    "mine": "7 .",
+    "result": "7 7"
+  },
+  {
+    "name": "random: line break stays with the replacement",
+    "base": "-a",
+    "server": "-\n7",
+    "mine": "b",
+    "result": "b\n7"
+  },
+  {
+    "name": "random: letters outside of the BMP with a line break",
+    "base": ".Rot\n 12",
+    "server": ".\n𝒳",
+    "mine": "7",
+    "result": "7 𝒳"
+  },
+  {
+    "name": "random: letters outside of the BMP, moved punctuation",
+    "base": "b.-",
+    "server": ".b-",
+    "mine": "𝒳",
+    "result": "𝒳 b"
+  },
+  {
+    "name": "random: server deleted everything",
+    "base": "12a",
+    "server": "",
+    "mine": "112a7",
+    "result": "112a7"
+  },
+  {
+    "name": "random: deleted all, server added a letter",
+    "base": "bb",
+    "server": "ab",
+    "mine": "",
+    "result": "a"
+  },
+  {
+    "name": "random: insert around a replaced end",
+    "base": "12-",
+    "server": "7",
+    "mine": "-12a-",
+    "result": "-a7"
+  },
+  {
+    "name": "random: several inserts around a word",
+    "base": ".Rot",
+    "server": ".𝒳Rota",
+    "mine": ".7",
+    "result": ".7 𝒳Rota"
+  },
+  {
+    "name": "random: letter glued to a deletion",
+    "base": "a-",
+    "server": "a7",
+    "mine": "",
+    "result": "7"
+  },
+  {
+    "name": "random: deleted the start, server replaced a word",
+    "base": "eins zwei drei vier",
+    "server": "eins X vier",
+    "mine": "drei vier",
+    "result": "X vier"
+  },
+  {
+    "name": "emoji: replaced here, text inserted before it there",
+    "base": "a 😀 b",
+    "server": "a neu 😀 b",
+    "mine": "a 😁 b",
+    "result": "a neu 😁 b"
+  },
+  {
+    "name": "emoji: inserted before one with the same first half, others changed the text before it",
+    "base": "Hallo 😀",
+    "server": "Moin 😀",
+    "mine": "Hallo 😁😀",
+    "result": "Moin 😁😀"
+  },
+  {
+    "name": "emoji: inserted after one with the same second half",
+    "base": "x🐀y",
+    "server": "X🐀y",
+    "mine": "x🐀🠀y",
+    "result": "X🐀🠀y"
+  },
+  {
+    "name": "emoji: server has one of two",
+    "base": "x 😀 y\n",
+    "server": "x 😀😁 y\n",
+    "mine": "x 😀😁😂 y\n",
+    "result": "x 😀😁😂 y\n"
+  },
+  {
+    "name": "emoji: both inserted another one next to it",
+    "base": "😀",
+    "server": "😀😁",
+    "mine": "😀😂",
+    "result": "😀😂😁"
+  },
+  {
+    "name": "emoji: deleted here, replaced there",
+    "base": "a 😀 b",
+    "server": "a 😁 b",
+    "mine": "a  b",
+    "result": "a 😁 b"
+  },
+  {
+    "name": "emoji: inserts that share only halves have nothing in common",
+    "base": "🐀",
+    "server": "🐂🐀",
+    "mine": "😃🠂🐀",
+    "result": "😃🠂🐂🐀"
+  },
+  {
+    "name": "emoji: the text before one with the same first half was replaced",
+    "base": "😁b😀",
+    "server": "z😀",
+    "mine": "😁yb😀",
+    "result": "yz😀"
+  }
+]
