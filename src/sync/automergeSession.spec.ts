@@ -396,6 +396,30 @@ describe('Automerge session', () => {
     expect(changed.map((page) => page.typedAt)).toEqual([typedAt, typedAt])
   })
 
+  it('applies an edit once when only its acknowledgement was lost before a new epoch', async () => {
+    const server = new FakeSyncServer(A, 'start\nmore\n')
+    const store = memoryStore()
+    const first = client(server, 'anna', store)
+    await online(first)
+    first.insert('end', 'EARLIER\n')
+    await vi.waitFor(() => expect(server.text).toContain('EARLIER'))
+    await vi.waitFor(() => expect(first.session.status.value.unsynced).toBe(false))
+    // the server takes the next edit, and nothing it answers arrives any more
+    server.connections[0]!.socket.mute()
+    first.insert(5, '\nLAST')
+    await vi.waitFor(() => expect(server.text).toBe('start\nLAST\nmore\nEARLIER\n'))
+    first.session.close()
+    await vi.waitFor(async () => expect(content((await store.get('doc-1'))!)).toContain('LAST'))
+
+    server.restartWithNewEpoch(server.text)
+    const second = client(server, 'anna', store)
+    await online(second)
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    expect(second.session.getText()).toBe('start\nLAST\nmore\nEARLIER\n')
+    expect(second.mirror).toBe(second.session.getText())
+    expect(server.text).toBe('start\nLAST\nmore\nEARLIER\n')
+  })
+
   it('leaves a caret in text that stayed at its text when the server starts a new epoch', async () => {
     const server = new FakeSyncServer(A, 'Der erste Satz.\nIn der Mitte.\nDas Ende.\n')
     const anna = client(server, 'anna')

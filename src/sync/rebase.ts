@@ -1,4 +1,4 @@
-import { applyChanges } from './session'
+import { applyChanges, diffText } from './session'
 import type { TextChange } from './session'
 
 /** Number of characters around a change used to find its place in a changed text. */
@@ -63,11 +63,80 @@ function anchor(text: string, before: string, after: string): { at: number; foll
 }
 
 /**
- * Re-applies `unsynced` (changes made on top of `base`) to `target`, a text that may differ from
- * `base`. Each change is placed by its surrounding text when possible, otherwise next to what is
- * left of that text, or at the same position (clamped). Text is never dropped: neither the inserted text nor text that only exists
- * in `target`. A change whose removed text was changed in `target` therefore only inserts: both
- * versions stay, apart by a line break.
+ * What each of `changes` (sequential, ascending) does to `base`, in a form that is the same for all
+ * changes with the same effect: a diff may put an inserted or a removed line one line break earlier
+ * or later, so it is moved to the start of the text as far as that makes no difference.
+ */
+function effects(base: string, changes: readonly TextChange[]): string[] {
+  let shift = 0
+  return changes.map(({ from, to, insert }) => {
+    let start = from - shift
+    let end = to - shift
+    shift += insert.length - (to - from)
+    let added = insert
+    while (end > start && added && base[end - 1] === added.at(-1)) {
+      end--
+      added = added.slice(0, -1)
+    }
+    while (end > start && added && base[start] === added[0]) {
+      start++
+      added = added.slice(1)
+    }
+    if (start === end) {
+      let moved = 0
+      const at = (i: number) => added[added.length - 1 - (i % added.length)]
+      while (added && start > 0 && base[start - 1] === at(moved)) {
+        start--
+        moved++
+      }
+      const cut = added.length - (added ? moved % added.length : 0)
+      return JSON.stringify([start, start, added.slice(cut) + added.slice(0, cut)])
+    }
+    while (!added && start > 0 && base[start - 1] === base[end - 1]) {
+      start--
+      end--
+    }
+    return JSON.stringify([start, end, added])
+  })
+}
+
+/**
+ * Leaves out the changes of `unsynced` that `target` has already: the server can have a change
+ * whose acknowledgement got lost. It is there when the way from `base` to `target` has a change
+ * with the same effect. Anything less certain counts as missing, so a change is rather there twice
+ * than lost. Returns the other changes, and the base with those left out.
+ */
+function withoutKnown(
+  base: string,
+  unsynced: readonly TextChange[],
+  target: string,
+): { base: string; missing: TextChange[] } {
+  const there = effects(base, diffText(base, target))
+  const mine = effects(base, unsynced)
+  const known: TextChange[] = []
+  const missing: TextChange[] = []
+  let shift = 0
+  unsynced.forEach((change, i) => {
+    const index = there.indexOf(mine[i]!)
+    if (index < 0) {
+      missing.push(change)
+      shift += change.insert.length - (change.to - change.from)
+      return
+    }
+    // each one stands for one change only
+    there.splice(index, 1)
+    known.push({ ...change, from: change.from - shift, to: change.to - shift })
+  })
+  return { base: applyChanges(base, known), missing }
+}
+
+/**
+ * Re-applies `unsynced` (sequential, ascending changes made on top of `base`) to `target`, a text
+ * that may differ from `base`. A change that `target` has as well counts once. Each other change is
+ * placed by its surrounding text when possible, otherwise next to what is left of that text, or at
+ * the same position (clamped). Text is never dropped: neither the inserted text nor text that only
+ * exists in `target`. A change whose removed text was changed in `target` therefore only inserts:
+ * both versions stay, apart by a line break.
  */
 export function rebaseChanges(
   base: string,
@@ -76,8 +145,9 @@ export function rebaseChanges(
 ): TextChange[] {
   const result: TextChange[] = []
   let text = target
-  let baseText = base
-  for (const change of unsynced) {
+  const { base: known, missing } = withoutKnown(base, unsynced, target)
+  let baseText = known
+  for (const change of missing) {
     const before = baseText.slice(0, change.from)
     const removed = baseText.slice(change.from, change.to)
     const after = baseText.slice(change.to)
