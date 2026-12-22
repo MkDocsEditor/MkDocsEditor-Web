@@ -232,7 +232,6 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   /** Copies of other sessions that cannot come into the page, already told. */
   const toldTyped = new Set<string>()
   let leftTimer: ReturnType<typeof setTimeout> | null = null
-  let stopListening: (() => void) | undefined
   /** How many copies this session set aside, for `SessionStatus.keptVersion`. */
   let keptVersion = 0
   /** The path the page had when the oldest edits the server does not have were made. */
@@ -1206,7 +1205,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     await connection.start({ onHidden: flush })
   }
 
-  stopListening = options.leftText?.onAnnounced(takeLeft)
+  const stopListening = options.leftText?.onAnnounced(takeLeft)
   void start()
 
   return {
