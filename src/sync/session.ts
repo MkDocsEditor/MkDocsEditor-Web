@@ -145,8 +145,8 @@ export interface SessionStatus {
   /** Changes when a tab left text beside the copy of the page, or when such text is gone. */
   leftTexts?: number
   /**
-   * The epoch of texts beside the copy that still come into the page; null when it takes none (it
-   * is read-only or gone, for example), undefined while that is not known.
+   * The epoch of texts beside the copy that still come into the page; null when it may take none (it
+   * is read-only, or its copy cannot be read, for example), undefined while that is not known.
    */
   takesIn?: string | null
 }

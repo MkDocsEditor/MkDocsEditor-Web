@@ -229,6 +229,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let discardLocalEdits = false
   /** Says that edits were set aside instead of merged or sent; shown until the session ends. */
   let keptMessage: string | undefined
+  /** A text beside the copy did not come in, and may never do. */
+  let mergeFailed = false
   /** Copies of other sessions that cannot come into the page, already told. */
   const toldTyped = new Set<string>()
   let leftTimer: ReturnType<typeof setTimeout> | null = null
@@ -284,7 +286,9 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       if (closed) return
       const before = status.value.unreadable === true
       setStatus({ unreadable: unreadable || undefined, onlyInTab: !durable || undefined })
-      if (before !== unreadable) setStatus({ message: statusMessage() })
+      if (before === unreadable) return
+      setStatus({ message: statusMessage() })
+      tellTakesIn()
     },
     onTexts: () => {
       textsChanged()
@@ -629,6 +633,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       copy.schedule()
     } catch (error) {
       console.warn('mkdocseditor: could not take in the text typed beside a copy', error)
+      mergeFailed = true
+      tellTakesIn()
     }
   }
 
@@ -673,7 +679,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
 
   /** What becomes of texts beside the copy, for "Kept copies". */
   function tellTakesIn(): void {
-    setStatus({ takesIn: copy.isUnowned ? undefined : readOnly ? null : epoch })
+    const takesNone = readOnly || status.value.unreadable || mergeFailed
+    setStatus({ takesIn: copy.isUnowned ? undefined : takesNone ? null : (epoch ?? undefined) })
   }
 
   /** The unsynced edits of a stored copy of an older epoch come into the current document. */

@@ -1995,6 +1995,72 @@ describe('Automerge session: stored copy and other tabs', () => {
     expect(tabs.first.session.status.value.leftTexts).toBeUndefined()
   })
 
+  it('does not count on taking such text in while the copy of the page cannot be read', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    let damaged = true
+    const disk: OfflineStore = {
+      ...store,
+      get: async (id, strict) => {
+        if (damaged && id === 'doc-1') throw new Error('unreadable')
+        return store.get(id, strict)
+      },
+    }
+    const options = { timing: { retryClaimMs: 20 } }
+    const first = client(server, 'anna', disk, options)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', 'verloren?\n')
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+    first.session.close()
+    await first.session.released
+    server.offline = false
+
+    const second = client(server, 'anna', disk, options)
+    await online(second)
+    expect(second.mirror).toBe('Text\n')
+    expect(await store.keptKeys()).toHaveLength(1)
+    expect(second.session.status.value).toMatchObject({ unreadable: true, takesIn: null })
+
+    damaged = false
+    second.insert(0, 'x')
+    await vi.waitFor(() => expect(second.session.status.value.takesIn).toBe('epoch-1'))
+    await vi.waitFor(() => expect(second.mirror).toBe('xText\nverloren?\n'))
+  })
+
+  it('does not count on taking such text in after that failed', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const leftText = leftTexts()
+    const anna = client(server, 'anna', store, { leftText })
+    await online(anna)
+    const before = await vi.waitFor(async () => (await store.get('doc-1'))!)
+    anna.insert('end', 'von A\n')
+    const now = await vi.waitFor(async () => {
+      const copy = (await store.get('doc-1'))!
+      expect(content(copy)).toContain('von A')
+      return copy
+    })
+    expect(anna.session.status.value.takesIn).toBe('epoch-1')
+    // another change under the number that the actor used for its edit
+    const other = A.change(A.load<{ content: string }>(before.bytes, { actor: now.actorId }), (d) =>
+      A.splice(d, ['content'], 0, 0, 'nur hier\n'),
+    )
+    const documentId = typedCopyId('doc-1', 'ff'.repeat(16))
+    await store.put({ ...now, documentId, bytes: A.save(other) })
+    leftText.announce('doc-1')
+    await vi.waitFor(() => expect(anna.session.status.value.takesIn).toBeNull())
+    expect(await store.keptKeys()).toEqual([documentId])
+    // for the rest of the session
+    const { socket } = server.connections[0]!
+    server.disconnectAll()
+    await vi.waitFor(() => expect(server.connections[0]?.socket).not.toBe(socket))
+    await online(anna)
+    expect(anna.session.status.value.takesIn).toBeNull()
+  })
+
   it('says which text beside the copy the page takes in', async () => {
     const server = new FakeSyncServer(A, 'Text\n')
     const store = memoryStore()
