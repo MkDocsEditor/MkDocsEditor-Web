@@ -15,7 +15,15 @@ import { expect, test } from './fixtures'
 import { logout } from './accounts'
 import { backendBinary, createWiki, startBackend, TMP, writeConfig } from './backend'
 import type { RunningBackend } from './backend'
-import { bearerToken, editorText, forgetBearer, login, openFiles, typeAt } from './helpers'
+import {
+  bearerToken,
+  editorLoaded,
+  editorText,
+  forgetBearer,
+  login,
+  openFiles,
+  typeAt,
+} from './helpers'
 import { backendBase, extraBackendPort, USERS } from './ports'
 import { setStoredServerHeads, storedCopyText } from './storedCopies'
 
@@ -217,9 +225,7 @@ test('a page created offline keeps its kept copies: they are offered in the page
     const page = await context.newPage()
     await login(page, USERS.alice)
     await openFiles(page)
-    // the app loads the editor in the background, a second after the tree
-    await page.waitForTimeout(1_200)
-    await page.waitForLoadState('networkidle')
+    await editorLoaded(page)
     await context.setOffline(true)
     await page.getByTestId('create-fab').click()
     await page.getByTestId('create-document').click()
