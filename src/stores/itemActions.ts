@@ -4,6 +4,7 @@ import { ref } from 'vue'
 import type { ResourceModel, SectionModel, TreeItem } from '@/api'
 import { useNotifyStore } from '@/stores/notify'
 import { useUploadsStore } from '@/stores/uploads'
+import type { StagedPage } from '@/sync/pageQueue'
 
 /** A page or folder being named for a folder. */
 export interface Creating {
@@ -19,6 +20,8 @@ export interface Creating {
 export const useItemActionsStore = defineStore('itemActions', () => {
   const deleting = ref<TreeItem | null>(null)
   const creating = ref<Creating | null>(null)
+  /** A page or folder of this browser that gets another name: the server refused its own. */
+  const renamingLocal = ref<StagedPage | null>(null)
   /** The folder the file picker of the app shell chooses files for. */
   const choosingFilesFor = ref<SectionModel | null>(null)
   /** The file the file picker of the app shell chooses a new version for. */
@@ -62,6 +65,8 @@ export const useItemActionsStore = defineStore('itemActions', () => {
     creating,
     newPage: (parent: SectionModel) => void (creating.value = { kind: 'document', parent }),
     newFolder: (parent: SectionModel) => void (creating.value = { kind: 'section', parent }),
+    renamingLocal,
+    renameLocal: (record: StagedPage) => void (renamingLocal.value = record),
     choosingFilesFor,
     chooseFiles: (section: SectionModel) => void (choosingFilesFor.value = section),
     upload,

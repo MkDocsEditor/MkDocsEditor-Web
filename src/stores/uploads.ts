@@ -156,8 +156,6 @@ export const useUploadsStore = defineStore('uploads', () => {
   let maxBytes: Promise<number | null> | null = null
   /** The file whose upload the user wants to give up: the confirmation shows while set. */
   const cancelling = ref<ResourceModel | null>(null)
-  /** Whether the confirmation for dropping the files of other accounts shows. */
-  const discarding = ref(false)
 
   /** `GET /reservations/`: the files registered by every browser, this one's too. */
   const reservations = shallowRef<Reservation[]>([])
@@ -700,12 +698,6 @@ export const useUploadsStore = defineStore('uploads', () => {
       : ''
   }
 
-  /** "2 files of another account are waiting", or ''. */
-  const foreignText = computed(() =>
-    foreign.value.length === 0
-      ? ''
-      : `${plural(foreign.value.length, 'file')} of another account ${foreign.value.length === 1 ? 'is' : 'are'} waiting in this browser.`,
-  )
   /** "1 file for another server is waiting", or ''. It goes once that server is used here. */
   const otherServersText = computed(() =>
     otherServers.value.length === 0
@@ -725,14 +717,12 @@ export const useUploadsStore = defineStore('uploads', () => {
     stagedReplace,
     reservations,
     fetchReservations,
-    foreignText,
     otherServers,
     otherServersText,
     sent,
     label,
     cancelling,
     askCancel: (resource: ResourceModel) => void (cancelling.value = resource),
-    discarding,
     start,
     run,
     stage,

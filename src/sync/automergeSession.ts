@@ -57,6 +57,8 @@ export interface AutomergeSessionOptions {
   store: OfflineStore
   /** Records of older versions without an owner, used until the server tells whose they are. */
   unowned?: OfflineStore
+  /** Whose copies `store` has; null or undefined without accounts. */
+  account?: string | null
   createSocket?: (url: string) => SocketLike
   /** Called when the server reports a rename; the session follows the new id itself. */
   onRenamed?: (newDocumentId: string) => void
@@ -82,6 +84,8 @@ export interface AutomergeSessionOptions {
 export interface LocalPageHooks {
   /** The record of the page `id`, if it is one of this browser's. */
   record(id: string): Promise<StagedPage | undefined>
+  /** The copy of the page when it is still under an id the page had before (`formerCopy`). */
+  formerCopy(record: StagedPage): Promise<StoredCopy | undefined>
   /** Called when the records change, also in other tabs. */
   onChange(listener: () => void): () => void
   /** The copy is under the page's new id now: the record and what names the page follow. */
@@ -257,7 +261,11 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       if (taken) checkLocal?.()
       return taken
     },
+    onClaimed: () => takeTyped(),
     waiting: () => doc === null,
+    onLeftoversGone: () => {
+      if (!closed) setStatus({ leftoversGone: (status.value.leftoversGone ?? 0) + 1 })
+    },
     unsynced: () => status.value.unsynced,
     onStorage: ({ unreadable, durable }) => {
       if (closed) return
@@ -584,10 +592,51 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     }
     const before = text()
     doc = A.merge(doc, A.load<DocContent>(existing.bytes, { actor: existing.actorId }))
+    // What the server had when that copy was written is not unsynced here either: a rebase onto a
+    // new epoch would insert it a second time.
+    if (!existing.serverHeadsUnusable && !headsUnusable && A.hasHeads(doc, existing.serverHeads)) {
+      const known = [...new Set([...serverHeads, ...existing.serverHeads])]
+      serverHeads = A.getHeads(A.view(doc, known))
+    }
     emit(diffText(before, text()))
     updateUnsynced()
     scheduleFlush()
     return true
+  }
+
+  /**
+   * What earlier sessions typed while the stored copy could not be read comes into the page, now
+   * that this session has the copy. Text of another epoch, or that this session cannot send, stays
+   * under "Kept copies".
+   */
+  function takeTyped(): void {
+    const mine = () =>
+      doc !== null &&
+      !closed &&
+      copy.claimed &&
+      // also true for a record without an owner, until the server tells whose it is
+      !readOnly &&
+      !discardLocalEdits &&
+      // the login can have changed since the store was opened
+      (!me.value ||
+        !options.account ||
+        options.account === me.value.accountId ||
+        options.account === me.value.username)
+    if (!mine()) return
+    void (async () => {
+      for (const typed of await copy.typedCopies()) {
+        if (!mine() || typed.epoch !== epoch) continue
+        try {
+          await mergeStoredCopy(typed)
+          copy.include(typed)
+          copy.schedule()
+        } catch (error) {
+          console.warn('mkdocseditor: could not take in the text typed beside a copy', error)
+        }
+      }
+    })().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not read the text typed beside a copy', error)
+    })
   }
 
   /** The unsynced edits of a stored copy of an older epoch come into the current document. */
@@ -622,6 +671,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
 
   /** `mergeStoredCopy` or `adoptLate` for a copy that came late, and may be damaged. */
   async function takeLate(existing: StoredCopy): Promise<boolean> {
+    // the server's answer to this session resets it
+    const ownerless = copy.isUnowned
     try {
       await loadTwice(() => void A.load<DocContent>(existing.bytes))
     } catch (error) {
@@ -630,7 +681,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     }
     if (closed) return false
     // only the server can tell whose it is, and it answered for this session meanwhile
-    if (doc && copy.isUnowned) throw new Error('the copy without an owner came too late')
+    if (doc && ownerless) throw new Error('the copy without an owner came too late')
     return doc ? mergeStoredCopy(existing) : adoptLate(existing)
   }
 
@@ -850,13 +901,16 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         // the record without an owner only goes once its text is kept aside for good
         const record = keptUnowned
         void record.then(
-          (durable) => (durable === true ? copy.keepUnowned() : leaveRecord()),
+          (durable) => (durable === true ? copy.keepUnowned().then(takeTyped) : leaveRecord()),
           leaveRecord,
         )
       } else {
-        void copy.keepUnowned()
+        void copy.keepUnowned().then(takeTyped)
       }
-    } else copy.schedule()
+    } else {
+      copy.schedule()
+      takeTyped()
+    }
     presence.resolve()
     authors.publish()
     authors.refresh()
@@ -1075,8 +1129,19 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       const found = stored
       if (found && !closed) {
         await loadTwice(() => adoptStoredCopy(found))
-        if (!closed && !isPlaceholderEpoch(epoch)) noteUnsent()
-      } else if (!stored && !copy.claimed && !closed) {
+        // the write tells whether the browser stores the page, which only it has
+        if (!closed && isPlaceholderEpoch(epoch)) copy.schedule()
+        else if (!closed) noteUnsent()
+        takeTyped()
+      } else if (!stored && copy.claimed && !closed) {
+        const record = await options.localPages?.record(documentId)
+        const former = record && (await options.localPages?.formerCopy(record))
+        if (former && !closed) {
+          adoptStoredCopy(former)
+          // under its id now
+          copy.schedule()
+        }
+      } else if (!stored && !closed) {
         // another tab holds the copy: a page the server does not have yet is only there
         const other = await options.store.get(documentId)
         if (other && isPlaceholderEpoch(other.epoch) && !closed) {

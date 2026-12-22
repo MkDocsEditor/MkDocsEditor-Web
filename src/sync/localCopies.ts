@@ -9,6 +9,8 @@ export interface LocalCopies {
   store: OfflineStore
   /** Records of older versions, whose owner only the server can tell. */
   unowned?: OfflineStore
+  /** Whose they are; null on a server without login. */
+  account: string | null
 }
 
 const accounts = new Map<string, LocalCopies>()
@@ -20,10 +22,10 @@ const accounts = new Map<string, LocalCopies>()
 export function localCopies(): LocalCopies {
   const account = currentAccount()
   const raw = getOfflineStore()
-  if (account === null) return { store: unownedStore(raw) }
+  if (account === null) return { store: unownedStore(raw), account }
   let copies = accounts.get(account)
   if (!copies) {
-    copies = { store: accountStore(raw, account), unowned: unownedStore(raw) }
+    copies = { store: accountStore(raw, account), unowned: unownedStore(raw), account }
     accounts.set(account, copies)
   }
   return copies

@@ -13,6 +13,7 @@ import {
   cleanUpPages,
   completeRenew,
   createLocalPage,
+  formerCopy,
   headsUsable,
   isUnsent,
   noteStored,
@@ -48,8 +49,12 @@ const timing = {
   rateLimitedMs: 10_000,
 }
 
+/** The store of the page under test, for `formerCopy`. */
+let pageStore: OfflineStore
+
 const hooks: LocalPageHooks = {
   record: (id) => pageQueue().get(id),
+  formerCopy: (record) => formerCopy(record, pageStore),
   onChange: (listener) => pageQueue().onChange(listener),
   completeRenew,
   saved: (id, durable) => {
@@ -76,6 +81,7 @@ function open(
   onRenamed?: (id: string) => void,
   retryClaimMs = timing.retryClaimMs,
 ) {
+  pageStore = store
   const sockets: FakeSocket[] = []
   const session = createAutomergeSession({
     documentId,
@@ -211,6 +217,37 @@ describe('a page of this browser the server does not have yet', () => {
     session.applyLocalChanges([{ from: 0, to: 0, insert: 'Neu\n' }])
     await vi.waitFor(async () => expect(await store.get(oldId)).toBeUndefined())
     await vi.waitFor(async () => expect((await pageQueue().get(newId))!.memoryTab).toBeUndefined())
+  })
+
+  it('opens with the text that a full disk left under an earlier id', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const id = page.reservationId
+    const text = A.load<DocContent>((await store.get(id))!.bytes).content
+    await store.put({ ...(await store.get(id))!, documentId: 'frueher', epoch: 'local:frueher' })
+    await store.delete(id)
+    await pageQueue().patch(id, { formerIds: ['frueher'], memoryTab: undefined })
+    const { session } = open(new FakeSyncServer(A, '', id), store, id)
+    await session.ready
+    expect(session.getText()).toBe(text)
+    expect(session.status.value.connection).toBe('local')
+    // and it is under its id now
+    await vi.waitFor(async () => expect((await store.get(id))?.epoch).toBe(`local:${id}`))
+  })
+
+  it('says at once when only this tab has the page', async () => {
+    const full: OfflineStore = {
+      ...store,
+      persistent: true,
+      put: async (copy) => (await store.put(copy), false),
+    }
+    const page = await createLocalPage('Seite.md', full)
+    const { session } = open(
+      new FakeSyncServer(A, '', page.reservationId),
+      full,
+      page.reservationId,
+    )
+    await session.ready
+    await vi.waitFor(() => expect(session.status.value.onlyInTab).toBe(true))
   })
 
   it('does not take in a late copy that the server does not have yet', async () => {

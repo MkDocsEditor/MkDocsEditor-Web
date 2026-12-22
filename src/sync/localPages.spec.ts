@@ -18,6 +18,7 @@ import {
   localPageText,
   onPages,
   registerPages,
+  renamePage,
   renew,
   retryPage,
   setPageContext,
@@ -518,15 +519,33 @@ describe('pages created in this browser', () => {
     expect(await store.get(oldId)).toBeDefined()
     expect((await pageQueue().get(newId))!.memoryTab).toBeTruthy()
 
-    // that tab is gone, with what it had in memory: the text goes to the server from the old copy
+    // that tab is gone, with what it had in memory: the text is only in the old copy
     await store.delete(newId)
     await pageQueue().patch(newId, { memoryTab: undefined })
+    expect(await localPageText(newId, disk)).toContain('title: Seite')
     full = false
     await registerPages('Firefox', disk)
     expect(calls.flat().map((i) => i.reservationId)).toEqual([newId])
     expect(calls[0]![0]!.documentState).toBeTruthy()
     await cleanUpPages(disk)
     expect(await store.get(oldId)).toBeUndefined()
+  })
+
+  it('does not give out the older text while another tab has the newer one', async () => {
+    const { locks, uninstall } = installLocks()
+    const page = await createLocalPage('Seite.md', store)
+    const id = page.reservationId
+    await store.put({ ...(await store.get(id))!, documentId: 'frueher' })
+    await store.delete(id)
+    await pageQueue().patch(id, { memoryTab: 'other-tab', formerIds: ['frueher'] })
+    const release = locks.hold('mkdocseditor-tab-other-tab')
+    try {
+      await expect(localPageText(id, store)).rejects.toThrow('another tab')
+    } finally {
+      release()
+      uninstall()
+    }
+    expect(await localPageText(id, store)).toContain('title: Seite')
   })
 
   it('discards also the copy such a move left under the old id', async () => {
@@ -575,6 +594,64 @@ describe('pages created in this browser', () => {
     await pageQueue().patch(page.reservationId, { state: 'rejected', reason: 'too-long' })
     const pages = await pageQueue().all()
     expect(waitsForPage({ documents: [{ id: page.reservationId }] }, pages)).toBe(true)
+  })
+
+  it('gives a refused folder another name, and what is in it follows', async () => {
+    serve((item) =>
+      item.path.startsWith('site') ? { state: 'rejected', reason: 'blocked', path: undefined } : {},
+    )
+    const folder = await createLocalFolder('site')
+    const page = await createLocalPage('site/Seite.md', store)
+    const other = await createLocalPage('sitemap.md', store)
+    await pageQueue().patch(other.reservationId, { state: 'rejected', reason: 'too-long' })
+    const file: StagedUpload = {
+      reservationId: 'r-1',
+      type: 'resource',
+      path: 'site/bild.png',
+      sha256: 'abc',
+      size: 1,
+      mimeType: 'image/png',
+      mode: 'create',
+      documents: [
+        { id: page.reservationId, actorId: 'a', path: 'site/Seite.md', destination: 'bild.png' },
+      ],
+      owner: page.owner,
+      state: 'staged',
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    await uploadQueue().put(file)
+    await uploadQueue().put({
+      ...file,
+      reservationId: 'r-2',
+      owner: { ...page.owner, account: 'anna' },
+    })
+    await registerPages('Firefox', store)
+    const states = async () => (await pageQueue().all()).map((r) => [r.path, r.state])
+    expect(await states()).toEqual([
+      ['site', 'rejected'],
+      ['site/Seite.md', 'rejected'],
+      ['sitemap.md', 'rejected'],
+    ])
+    // not refused for its name
+    await renamePage(other.reservationId, 'karte')
+
+    await renamePage(folder.reservationId, 'Seiten')
+    expect(await states()).toEqual([
+      ['Seiten', 'staged'],
+      ['Seiten/Seite.md', 'staged'],
+      ['sitemap.md', 'rejected'],
+    ])
+    expect(await uploadQueue().get('r-1')).toMatchObject({
+      path: 'Seiten/bild.png',
+      documents: [{ path: 'Seiten/Seite.md', destination: 'bild.png' }],
+    })
+    expect(await uploadQueue().get('r-2')).toMatchObject({ path: 'site/bild.png' })
+    await registerPages('Firefox', store)
+    expect(await pageQueue().get(page.reservationId)).toMatchObject({
+      state: 'done',
+      finalPath: 'Seiten/Seite.md',
+    })
   })
 
   it('applies an answer only to a copy that still has the placeholder', async () => {

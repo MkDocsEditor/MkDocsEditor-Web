@@ -151,6 +151,7 @@ export function writeConfig(
       '  enabled: true',
       'mkdocs:',
       `  projectPath: "${wiki}"`,
+      '  blacklist: ["gesperrt"]',
       '',
     ].join('\n'),
   )

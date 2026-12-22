@@ -1,4 +1,5 @@
 import {
+  isTypedCopyOf,
   movedSafely,
   moveKeptCopies,
   parseRefusedCopyId,
@@ -26,6 +27,8 @@ export interface StoredCopyOptions {
    * it returns false, the record stays as it is and this tab keeps working without it.
    */
   onLateClaim: (existing: StoredCopy | undefined) => boolean | Promise<boolean>
+  /** The session has the claim that came late, after `onLateClaim`. */
+  onClaimed?: () => void
   /** Whether the session has no document yet: then it asks for the claim more often. */
   waiting?: () => boolean
   /** The copy was written; `durable` when it outlives this tab (see `OfflineStore.put`). */
@@ -34,6 +37,8 @@ export interface StoredCopyOptions {
   unsynced?: () => boolean
   /** What the user has to know about the copy changed. */
   onStorage?: (storage: CopyStorage) => void
+  /** Copies of the page that were kept beside the record are gone: their edits are in it. */
+  onLeftoversGone?: () => void
 }
 
 export interface CopyStorage {
@@ -70,8 +75,14 @@ export function createStoredCopy(options: StoredCopyOptions) {
   /** Where edits go meanwhile (`typedCopyId`), so that closing the tab does not lose them. */
   let asideId: string | null = null
   let asideDurable = false
-  /** The record a copy was moved from while the disk was full; it goes with the next write. */
-  let leftId: string | null = null
+  /**
+   * Records whose edits are in this copy: the one it was moved from while the disk was full, and
+   * what earlier sessions typed beside it. They go once the copy is stored; of the latter only the
+   * version that was read (its `savedAt`), as the tab that typed it may still be open.
+   */
+  const leftIds = new Map<string, number | null>()
+  /** How often in a row the claim was not free. */
+  let refusals = 0
   let told: CopyStorage = { unreadable: false, durable: true }
 
   function tellStorage(): void {
@@ -89,17 +100,19 @@ export function createStoredCopy(options: StoredCopyOptions) {
     }
     const copy = options.snapshot()
     if (!copy) return null
+    // what comes in while this writes is not in it
+    const inCopy = new Map(leftIds)
     const durable = await options.store.put({ ...copy, documentId: storedId, savedAt: Date.now() })
     lastDurable = durable
     tellStorage()
     options.onPersisted?.(durable)
-    if (durable) await dropLeftovers()
+    if (durable) await dropLeftovers(inCopy)
     return durable
   }
 
   /** Keeps the edits of a session whose record cannot be read, until the server has them. */
   async function persistAside(): Promise<void> {
-    if (!unreadable) return
+    if (!unreadable && asideId === null) return
     const copy = options.snapshot()
     if (!copy) return
     if (options.unsynced?.() !== true) return dropLeftovers()
@@ -113,17 +126,22 @@ export function createStoredCopy(options: StoredCopyOptions) {
   }
 
   /** The edits are in the record of the page, or on the server: other records of them go. */
-  async function dropLeftovers(): Promise<void> {
-    const ids = [asideId, leftId]
-    asideId = leftId = null
+  async function dropLeftovers(left: ReadonlyMap<string, number | null> = leftIds): Promise<void> {
+    const ids = new Map(left)
+    for (const [id, savedAt] of ids) if (leftIds.get(id) === savedAt) leftIds.delete(id)
+    if (asideId !== null) ids.set(asideId, null)
+    asideId = null
     asideDurable = false
     tellStorage()
-    for (const id of ids) if (id !== null && id !== storedId) await remove(id)
+    ids.delete(storedId)
+    for (const [id, savedAt] of ids) await remove(id, savedAt)
+    if (ids.size > 0) options.onLeftoversGone?.()
   }
 
-  async function remove(id: string): Promise<void> {
+  async function remove(id: string, savedAt: number | null = null): Promise<void> {
     try {
-      await options.store.delete(id)
+      if (savedAt === null) await options.store.delete(id)
+      else await options.store.deleteVersion(id, savedAt)
     } catch (error) {
       console.warn(`mkdocseditor: could not clean up the local copy ${id}`, error)
     }
@@ -167,7 +185,17 @@ export function createStoredCopy(options: StoredCopyOptions) {
     try {
       const id = options.documentId()
       const claim = await options.store.claim(id)
-      if (!claim) return
+      if (!claim) {
+        // Another tab works with the record, so it can be read, and that tab sends what it holds.
+        // Not at the first refusal: a tab that only tries to read it holds it for a moment too.
+        refusals += 1
+        if (refusals > 1 && unreadable) {
+          unreadable = false
+          tellStorage()
+        }
+        return
+      }
+      refusals = 0
       let taken = false
       try {
         // a copy that cannot be read may be readable the next time: nothing is written over it
@@ -175,10 +203,14 @@ export function createStoredCopy(options: StoredCopyOptions) {
         askAgain = false
         // An older version's record has edits of an actor only the server can tell the owner of:
         // a session that has the server's text already leaves it for the next start.
-        if (unowned && options.waiting?.() !== true) unreadable = true
-        else taken = !closed && (await options.onLateClaim(existing)) && !closed
+        if (unowned && options.waiting?.() !== true) {
+          unreadable = true
+          // that start may be in another tab
+          askAgain = true
+        } else taken = !closed && (await options.onLateClaim(existing)) && !closed
       } catch (error) {
         unreadable = true
+        askAgain = true
         throw error
       } finally {
         if (!taken) {
@@ -193,6 +225,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
       unreadable = false
       tellStorage()
       schedule()
+      options.onClaimed?.()
     } catch (error) {
       console.error('mkdocseditor: could not claim the local copy', error)
     } finally {
@@ -204,7 +237,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
   function schedule(): void {
     if (!release) {
       void retryClaim()
-      if (!unreadable) return
+      if (!unreadable && asideId === null) return
     }
     if (timer) return
     timer = setTimeout(() => {
@@ -284,6 +317,23 @@ export function createStoredCopy(options: StoredCopyOptions) {
     },
     giveUp,
     /**
+     * What earlier sessions of this account typed while the record could not be read. After its
+     * edits came into the session, `include` lets such a copy go with the next write.
+     */
+    async typedCopies(): Promise<StoredCopy[]> {
+      const id = options.documentId()
+      const copies: StoredCopy[] = []
+      for (const key of await options.store.keptKeys()) {
+        if (key === asideId || leftIds.has(key) || !isTypedCopyOf(key, id)) continue
+        const copy = await options.store.get(key, true)
+        if (copy) copies.push({ ...copy, documentId: key })
+      }
+      return copies
+    },
+    include({ documentId: key, savedAt }: StoredCopy): void {
+      leftIds.set(key, savedAt)
+    },
+    /**
      * Moves the copy to `newId`, whose claim is `claim`. The copy is written under the new id
      * before the old record goes, so a crash leaves two copies, never none. On a full disk the old
      * record stays until the new one is stored. Resolves to whether the copy outlives this tab.
@@ -298,7 +348,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
         await moveKeptCopies(options.store, oldId, newId)
         if (durable !== null && movedSafely(options.store, durable))
           await options.store.delete(oldId)
-        else if (durable === false) leftId = oldId
+        else if (durable === false) leftIds.set(oldId, null)
       } catch (error) {
         // the copy is under the new id already: the claims follow it all the same
         console.warn(`mkdocseditor: could not clean up the local copies of ${oldId}`, error)

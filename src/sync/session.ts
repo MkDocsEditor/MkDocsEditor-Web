@@ -142,6 +142,8 @@ export interface SessionStatus {
   onlyInTab?: boolean
   /** Counts the copies this session set aside ("Kept copies"); changes with every one. */
   keptVersion?: number
+  /** Changes when copies kept beside the page are gone, because their edits are in the page now. */
+  leftoversGone?: number
 }
 
 export interface DocumentSession {

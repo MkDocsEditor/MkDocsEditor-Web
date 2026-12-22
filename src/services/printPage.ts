@@ -132,6 +132,16 @@ function articleHtml(html: string): string {
   return `<article class="markdown-preview">${html}</article>`
 }
 
+/**
+ * Loads the fonts of the print stylesheet into the cache of the browser, which keeps them for good
+ * (`docker/nginx.conf`): a print without a connection has them.
+ */
+export async function preloadPrintFonts(): Promise<void> {
+  const urls = [...printCss.matchAll(/url\(["']?([^"')]+)["']?\)/g)].map((match) => match[1]!)
+  // as fonts, not with `fetch`: the cache may keep the two apart (`Vary: Origin`)
+  await Promise.all(urls.map((url) => new FontFace('print', `url("${url}")`).load()))
+}
+
 /** The document that is printed: pages with the preview's and the print stylesheet. */
 function documentHtml(articles: string[], title: string, lang: string): string {
   return (

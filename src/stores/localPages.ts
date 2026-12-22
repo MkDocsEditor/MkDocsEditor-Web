@@ -3,6 +3,7 @@ import { computed, shallowRef, watch } from 'vue'
 
 import { ApiError } from '@/api'
 import { newPageText } from '@/markdown/frontMatter'
+import { MessageError } from '@/services/messageError'
 import type { LocalTreeItem } from '@/services/treeIndex'
 import { useAuthStore } from '@/stores/auth'
 import { useLiveStore } from '@/stores/live'
@@ -12,14 +13,18 @@ import { useTreeStore } from '@/stores/tree'
 import { useUploadsStore } from '@/stores/uploads'
 import { downloadText } from '@/services/clipboard'
 import {
+  NAME_REASONS,
   cleanUpPages,
   createLocalFolder,
   createLocalPage,
+  discardForeignPages,
   discardPage,
+  foreignPages,
   isUnsent,
   localPageText,
   onPages,
   ownPages,
+  renamePage,
   retryPage,
   reviveRestored,
   setPageContext,
@@ -65,6 +70,8 @@ export function treeItemOf(record: StagedPage): LocalTreeItem {
 export const useLocalPagesStore = defineStore('localPages', () => {
   const tree = useTreeStore()
   const records = shallowRef<StagedPage[]>([])
+  /** Pages and folders of other accounts waiting in this browser: only counted. */
+  const foreign = shallowRef<StagedPage[]>([])
   let started = false
   let running: Promise<void> | null = null
   let again = false
@@ -162,6 +169,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
 
   async function refresh(): Promise<void> {
     records.value = (await ownPages()).sort((a, b) => a.createdAt - b.createdAt)
+    foreign.value = await foreignPages()
     sendLaterText()
   }
 
@@ -212,14 +220,13 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     for (let i = 0; i < 2 && (tree.loadedFrom ?? 0) < (created.doneAt ?? 0); i++) await tree.load()
   }
 
-  /** Folders that got a new id before the server had them, for routes that name the old one. */
-  const renewedIds = shallowRef<ReadonlyMap<string, string>>(new Map())
-
-  /** The id a route should name instead of `id`: of a folder joined or registered anew. */
+  /**
+   * The id a route should name instead of `id`: of a folder that joined another one, or of a page
+   * or folder that got a new id since, in this tab or another one.
+   */
   function currentId(id: string): string {
-    const renewed = renewedIds.value.get(id)
-    if (renewed !== undefined) return currentId(renewed)
-    return record(id)?.finalId ?? id
+    const found = record(id) ?? records.value.find((r) => r.formerIds?.includes(id))
+    return found?.finalId ?? found?.reservationId ?? id
   }
 
   /** Starts watching the queue and registering; once, when the wiki is shown. */
@@ -240,7 +247,6 @@ export const useLocalPagesStore = defineStore('localPages', () => {
           })
       },
       renewed: (oldId, newId) => {
-        renewedIds.value = new Map(renewedIds.value).set(oldId, newId)
         usePagesStore().moved(oldId, newId)
         // an open page gets its new id from its session, maybe long after the registration
         if (!running) void run()
@@ -308,6 +314,27 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     void run()
   }
 
+  /** Whether another name can help a refused page or folder. */
+  function canRename(refused: { state: string; reason?: string }): boolean {
+    return refused.state === 'rejected' && NAME_REASONS.includes(refused.reason ?? '')
+  }
+
+  /** Gives a page or folder the server refused for its name another one, and registers it again. */
+  async function rename(id: string, name: string): Promise<void> {
+    await renamePage(id, name)
+    reopenGate()
+    await refresh()
+    void run()
+    // files in a renamed folder
+    await useUploadsStore().refresh()
+  }
+
+  /** Drops the pages and folders other accounts left in this browser. */
+  async function discardForeign(): Promise<void> {
+    await discardForeignPages(foreign.value)
+    await refresh()
+  }
+
   /** "Try again" for a page whose latest text the server did not take. */
   async function sendStuck(id: string): Promise<void> {
     await retryStuck(id)
@@ -331,7 +358,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
       return
     }
     if (text === null) {
-      useNotifyStore().error(new Error('The page is not in this browser any more.'))
+      useNotifyStore().error(new MessageError('The page is not in this browser any more.'))
       return
     }
     downloadText(`${nameOf(record)}.md`, text)
@@ -362,6 +389,10 @@ export const useLocalPagesStore = defineStore('localPages', () => {
 
   return {
     records,
+    foreign,
+    discardForeign,
+    canRename,
+    rename,
     notices,
     keptBoth,
     incomplete,

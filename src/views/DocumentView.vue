@@ -75,6 +75,7 @@ import { instanceColor, instanceId } from '@/sync/instance'
 import { markdownFor } from '@/services/upload'
 import { naturalWidth, withWidth } from '@/services/imageSize'
 import { useAuthStore } from '@/stores/auth'
+import { useLocalPagesStore } from '@/stores/localPages'
 import { useNotifyStore } from '@/stores/notify'
 import { usePageMetaStore } from '@/stores/pageMeta'
 import { useQrStore } from '@/stores/qr'
@@ -177,6 +178,16 @@ const { session, text, ready, status, peers, ghosts, presenceKnown, onlineUsers 
       void router.replace({ name: 'document', params: { id: newId } })
     },
   )
+// a page of this browser that got a new id without this session: it was created again after its
+// session ended, or another tab gave it the id
+const localPages = useLocalPagesStore()
+watch(
+  () => localPages.currentId(props.id),
+  (id) => {
+    if (id !== props.id) void router.replace({ name: 'document', params: { id } })
+  },
+  { immediate: true },
+)
 useSearchText(() => props.id, text, ready)
 const seen = useChangesSinceVisit(() => props.id, session, ready)
 const sinceVisit = seen.changes
@@ -857,7 +868,7 @@ async function share(): Promise<void> {
       <KeptCopiesBanner
         :document-id="id"
         :name="tree.path(id) || `${page?.name ?? id}.md`"
-        :refresh="status?.keptVersion"
+        :refresh="`${status?.keptVersion ?? 0}/${status?.leftoversGone ?? 0}`"
       />
       <ChangesBanner
         v-if="sinceVisit"

@@ -28,6 +28,11 @@ for (let worker = 0; worker < WORKERS; worker++) {
       {
         name: 'e2e-config-json',
         configurePreviewServer(server) {
+          // like `docker/nginx.conf`: what the app loaded once is there offline
+          server.middlewares.use('/assets', (_request, response, next) => {
+            response.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+            next()
+          })
           server.middlewares.use('/config.json', (_request, response) => {
             response.setHeader('Content-Type', 'application/json')
             response.end(config)

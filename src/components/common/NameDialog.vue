@@ -11,6 +11,8 @@ const props = defineProps<{
   label: string
   initial?: string
   confirmText?: string
+  /** Said below the field. */
+  hint?: string
   /** Does the work; the dialog stays open and shows why if it fails. */
   save: (name: string) => Promise<void>
 }>()
@@ -56,6 +58,8 @@ async function submit(): Promise<void> {
             :label="label"
             :rules="[validateName]"
             :error-messages="error"
+            :hint="hint"
+            :persistent-hint="hint !== undefined"
             autofocus
             data-testid="name-input"
             @update:model-value="error = ''"

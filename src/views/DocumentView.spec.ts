@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
 import { authorHighlight } from '@/composables/preferences'
+import { useLocalPagesStore } from '@/stores/localPages'
 import { useTreeStore } from '@/stores/tree'
+import { memoryPageQueue, pageQueue, setPageQueue } from '@/sync/pageQueue'
+import { currentOwner } from '@/sync/uploads'
 import { createFakeSession } from '@/test/fakeSession'
 import { createFetchMock, json } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
@@ -65,6 +68,25 @@ describe('DocumentView', () => {
     await vi.waitFor(() => expect(selected()).toBe('Drei ist hier'))
     await vi.waitFor(() => expect(router.currentRoute.value.query.line).toBeUndefined())
     wrapper.unmount()
+  })
+
+  it('goes to the new id of a page that was created again', async () => {
+    setPageQueue(memoryPageQueue())
+    const { wrapper, router } = await setup('/document/d-apfel')
+    await pageQueue().put({
+      reservationId: 'neu',
+      formerIds: ['d-apfel'],
+      type: 'document',
+      path: 'Apfelkuchen.md',
+      owner: currentOwner(),
+      state: 'staged',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await useLocalPagesStore().refresh()
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('neu'))
+    wrapper.unmount()
+    setPageQueue(null)
   })
 
   it('opens where it was left on this device, fitted into a changed text', async () => {

@@ -48,6 +48,11 @@ export interface OfflineStore {
    */
   put(copy: StoredCopy): Promise<boolean>
   delete(documentId: string): Promise<void>
+  /**
+   * Deletes a copy only while it is the one written at `savedAt`: another tab may have written a
+   * newer one since it was read.
+   */
+  deleteVersion(documentId: string, savedAt: number): Promise<void>
   /** Ids of all stored copies. */
   keys(): Promise<string[]>
   /** Ids of the copies set aside (`refusedCopyId`) in this store. */
@@ -80,6 +85,9 @@ export function memoryStore(): OfflineStore {
     delete: async (id) => {
       records.delete(id)
     },
+    deleteVersion: async (id, savedAt) => {
+      if (records.get(id)?.savedAt === savedAt) records.delete(id)
+    },
     keys: async () => [...records.keys()],
     keptKeys: async () => [...records.keys()].filter((key) => key.startsWith(REFUSED_PREFIX)),
     claim: async (id) => {
@@ -108,6 +116,12 @@ export function refusedCopyId(documentId: string, actorId: string): string {
  */
 export function typedCopyId(documentId: string, actorId: string): string {
   return refusedCopyId(documentId, `${actorId}${TYPED_SUFFIX}`)
+}
+
+/** Whether `key` is a `typedCopyId` of the document. */
+export function isTypedCopyOf(key: string, documentId: string): boolean {
+  const parsed = parseRefusedCopyId(key)
+  return parsed?.documentId === documentId && parsed.actorId.endsWith(TYPED_SUFFIX)
 }
 
 /** The actor (with the suffix of `typedCopyId`) and document of an id of a copy set aside, or null for any other id. */
@@ -183,6 +197,7 @@ export function accountStore(inner: OfflineStore, accountId: string): OfflineSto
     },
     put: (copy) => inner.put({ ...copy, documentId: prefix + copy.documentId }),
     delete: (id) => inner.delete(prefix + id),
+    deleteVersion: (id, savedAt) => inner.deleteVersion(prefix + id, savedAt),
     keys: async () =>
       (await inner.keys())
         .filter((key) => key.startsWith(prefix))
@@ -265,6 +280,17 @@ export function indexedDbStore(): OfflineStore {
         console.warn('mkdocseditor: could not delete a local copy', error)
         throw error
       }
+    },
+    async deleteVersion(id, savedAt) {
+      await fallback.deleteVersion(id, savedAt)
+      await withStore('readwrite', (s) => {
+        const read = s.get(id) as IDBRequest<StoredCopy | undefined>
+        // in the same transaction, so that no other tab writes in between
+        read.addEventListener('success', () => {
+          if (read.result?.savedAt === savedAt) s.delete(id)
+        })
+        return read
+      })
     },
     keys,
     keptKeys: async () => (await keys()).filter((key) => key.startsWith(REFUSED_PREFIX)),

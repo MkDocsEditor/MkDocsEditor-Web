@@ -165,6 +165,15 @@ describe('offline store in IndexedDB', () => {
     expect((await store.get('d'))?.savedAt).toBe(3)
   })
 
+  it('deletes a copy only while it is the version that was read', async () => {
+    const store = accountStore(indexedDbStore(), 'anna')
+    await store.put({ ...copy('d'), savedAt: 2 })
+    await store.deleteVersion('d', 1)
+    expect(await store.get('d')).toBeDefined()
+    await store.deleteVersion('d', 2)
+    expect(await store.get('d')).toBeUndefined()
+  })
+
   it('deletes a copy from memory and from IndexedDB', async () => {
     const store = indexedDbStore()
     await store.put(copy('a'))

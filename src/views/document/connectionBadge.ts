@@ -44,7 +44,15 @@ export function connectionBadge(status: SessionStatus | undefined): ConnectionBa
             : 'Offline – changes stay here',
       }
     case 'local':
-      return { icon: mdiCloudOffOutline, color: 'warning', text: 'Not on the server yet' }
+      return {
+        icon: mdiCloudOffOutline,
+        color: 'warning',
+        // a tab that only reads the page of another one does not hold its text
+        text:
+          status.onlyInTab && !status.readOnly
+            ? 'Not on the server yet – only in this tab'
+            : 'Not on the server yet',
+      }
     case 'snapshot':
       return { icon: mdiLockOutline, color: 'default', text: 'Read only' }
     case 'closed':

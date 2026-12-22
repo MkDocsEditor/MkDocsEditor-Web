@@ -159,16 +159,19 @@ export async function queueDelete(
   return record
 }
 
+/** How often one run follows a file that moved. */
+const MAX_MOVES = 3
+
 /** What became of one delete. */
 export type Outcome = 'deleted' | 'gone' | 'conflict' | 'offline' | 'error' | 'failed'
 
-/** The pages that link to a file now, by id with their path; null when the server cannot tell. */
+/** The pages that link to a file now, by id with their path; null when the file is gone. */
 async function backlinksOf(resourceId: string): Promise<Map<string, string> | null> {
   try {
     const links = await useApi().getBacklinks('resource', resourceId)
     return new Map(links.map((l) => [l.source.id, l.source.path]))
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return null
+    if (error instanceof ApiError && error.isGone) return null
     throw error
   }
 }
@@ -187,9 +190,10 @@ async function currentHashOf(resourceId: string): Promise<string | undefined> {
 
 /**
  * Sends one delete: first the links (more pages than the user confirmed keep the file), then the
- * delete with the version the user saw (`If-Match`).
+ * delete with the version the user saw (`If-Match`). A file that was moved meanwhile is still the
+ * one the user deleted: the delete follows it to its new id, with the same checks.
  */
-async function sendOne(queued: QueuedDelete): Promise<Outcome> {
+async function sendOne(queued: QueuedDelete, moves = 0): Promise<Outcome> {
   let record = queued
   const id = record.resourceId
   try {
@@ -233,13 +237,20 @@ async function sendOne(queued: QueuedDelete): Promise<Outcome> {
       })
       return 'conflict'
     }
-    if (error.status === 404) {
+    const moved = error.movedTo
+    if (moved && moves < MAX_MOVES) {
+      const followed = { ...record, resourceId: moved.id, path: moved.path, updatedAt: Date.now() }
+      await deleteQueue().put(followed)
+      return sendOne(followed, moves + 1)
+    }
+    if (error.isGone) {
       // gone already: nothing left to delete
       await deleteQueue().remove(record.key)
       return 'gone'
     }
-    // a server that is busy, restarts or wants a new sign-in: tried again later, as offline
-    if (error.status >= 500 || error.status === 429 || error.status === 401) {
+    // a server that is busy, restarts or wants a new sign-in: tried again later, as offline. A 404
+    // that is not about the file comes from a proxy while the server restarts.
+    if (error.status >= 500 || [401, 404, 408, 429].includes(error.status)) {
       console.warn('mkdocseditor: the server could not take a delete now', error)
       return 'failed'
     }
