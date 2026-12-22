@@ -62,7 +62,6 @@ interface ClientOptions {
   account?: string
   pathOf?: () => string
   onActorChanged?: (page: RebasedPage) => void
-  onActorAdded?: AutomergeSessionOptions['onActorAdded']
   leftText?: AutomergeSessionOptions['leftText']
 }
 
@@ -77,7 +76,6 @@ function client(
     onRenamed: options.onRenamed,
     pathOf: options.pathOf,
     onActorChanged: options.onActorChanged,
-    onActorAdded: options.onActorAdded,
     leftText: options.leftText,
     features: Promise.resolve(options.features ?? []),
     automerge: options.automerge ?? A,
@@ -1211,17 +1209,14 @@ describe('Automerge session: other changes under the numbers of a stored copy', 
     const store = memoryStore()
     const stored = await killed(server, store)
     server.offline = true
-    const onActorAdded = vi.fn()
-    const second = client(server, 'anna', store, { onActorAdded })
+    const second = client(server, 'anna', store)
     await second.session.ready
     const { actorId } = second.session.linkSource()!
     expect(actorId).not.toBe(stored.actorId)
     await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
-    expect(onActorAdded).not.toHaveBeenCalled()
 
     second.insert(0, 'offline ')
     second.insert(0, 'noch ')
-    expect(onActorAdded.mock.calls).toEqual([['doc-1']])
     expect(second.session.linkSource()!.actorId).toBe(actorId)
     await vi.waitFor(async () => expect((await store.get('doc-1'))!.actorId).toBe(actorId))
 
@@ -2445,6 +2440,32 @@ describe('Automerge session: stored copy and other tabs', () => {
       expect(stored.epoch).toBe(server.epoch)
       expect(content(stored)).toBe(server.text)
     })
+  })
+
+  it('knows no time for such a copy without edits left', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    const stored = (await store.get('doc-1'))!
+    const undone = A.change(
+      A.load<{ content: string }>(stored.bytes, { actor: stored.actorId }),
+      (d) => A.splice(d, ['content'], 'Text\n'.length, 'von Tab 1\n'.length),
+    )
+    await store.put({ ...stored, bytes: A.save(undone) })
+    server.restartWithNewEpoch('Neu\n')
+    server.offline = false
+    await vi.waitFor(() => expect(second.session.getText()).toBe('Neu\n'))
+    await online(second)
+    // this tab has edits of its own that the server did not confirm
+    server.connections.at(-1)!.socket.mute()
+    changed.length = 0
+    second.insert(0, 'x')
+    free()
+    await vi.waitFor(() => expect(changed).toHaveLength(1))
+    expect(second.session.status.value.unsynced).toBe(true)
+    expect(changed[0]).toMatchObject({ text: 'xNeu\n', typedAt: undefined })
   })
 
   for (const durable of [true, false]) {

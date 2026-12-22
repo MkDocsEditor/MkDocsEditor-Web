@@ -72,8 +72,6 @@ export interface AutomergeSessionOptions {
   beforeConnect?: () => Promise<void>
   /** The session's actor in the page changed (a new epoch): files linked from it register again. */
   onActorChanged?: (page: RebasedPage) => void
-  /** The session's next edits have another actor than the ones before, which stay in the page. */
-  onActorAdded?: (documentId: string) => void
   /** The path of a page now. */
   pathOf?: (documentId: string) => string | undefined
   /** Tells the sessions of all tabs that the texts beside the stored copy changed (`leftText.ts`). */
@@ -485,7 +483,6 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     if (nextActorId === null) return
     actorId = nextActorId
     nextActorId = null
-    options.onActorAdded?.(documentId)
   }
 
   /**

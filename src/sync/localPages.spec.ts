@@ -354,6 +354,18 @@ describe('pages created in this browser', () => {
     ])
   })
 
+  it('names at most 100 pages that link to a new page', async () => {
+    const calls = serve()
+    setPageContext({ pathOf: () => 'Garten/Plan.md', connectionLost: () => false })
+    const page = await createLocalPage('Garten/Beete.md', store)
+    await pageQueue().patch(page.reservationId, { createdAt: Date.now() - 60_000 })
+    const bytes = A.save(A.from({ content: '[Beete](Beete.md)' }, { actor: 'a1b2' }))
+    const copy = { epoch: 'e1', actorId: 'a1b2', bytes, serverHeads: [], savedAt: Date.now() }
+    for (let i = 0; i < 102; i++) await store.put({ ...copy, documentId: `d-${i}` })
+    await registerPages('Firefox', store)
+    expect(calls[0]![0]!.documents).toHaveLength(100)
+  })
+
   it('finds a link that was written before the linking page moved', async () => {
     const calls = serve()
     setPageContext({ pathOf: () => 'Archiv/2026/Plan.md', connectionLost: () => false })

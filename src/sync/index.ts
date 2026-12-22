@@ -8,7 +8,7 @@ import { endBackground } from './backgroundSessions'
 import { completeRenew, formerCopy, headsUsable, noteStored, pagePath } from './localPages'
 import { SENT, pageQueue } from './pageQueue'
 import { announceTexts, onTexts } from './leftText'
-import { pageActorAdded, pageActorChanged, uploadGate } from './uploads'
+import { pageActorChanged, uploadGate } from './uploads'
 import type { DocumentSession } from './session'
 
 export interface SessionOptions {
@@ -76,11 +76,6 @@ export function createDocumentSession(
     },
     pathOf: pagePath,
     leftText: { announce: announceTexts, onAnnounced: onTexts },
-    onActorAdded: (id) => {
-      pageActorAdded(id).catch((error: unknown) => {
-        console.warn('mkdocseditor: could not register the files of a page again', error)
-      })
-    },
     onActorChanged: (page) => {
       pageActorChanged(page).catch((error: unknown) => {
         console.warn('mkdocseditor: could not register the items a page links to again', error)
