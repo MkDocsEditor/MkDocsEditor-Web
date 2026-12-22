@@ -302,6 +302,13 @@ export const useUploadsStore = defineStore('uploads', () => {
       )
     })
     window.addEventListener('online', () => void run())
+    // the browser can say `online` a moment before the server can be reached
+    watch(
+      () => useLiveStore().connectionLost,
+      (lost) => {
+        if (!lost) void run()
+      },
+    )
     // back to this tab: what another tab gave up for lost while this one slept goes on
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') void run()

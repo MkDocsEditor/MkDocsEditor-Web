@@ -304,6 +304,16 @@ export function createConnection(options: ConnectionOptions) {
       notBefore = 0
       void connect()
     },
+    /** The document came late, from the stored copy: starts over with it. */
+    restart(): void {
+      if (stopped || !started) return
+      const stale = socket
+      socket = null
+      synced = false
+      stale?.close()
+      attempt = 0
+      void connect()
+    },
     /** The next reconnect waits as if this many attempts had failed. */
     holdBackoff(failures: number): void {
       attempt = Math.max(attempt, failures)

@@ -424,6 +424,22 @@ describe('Automerge session', () => {
     expect(server.ticketsIssued).toBe(ticketsBefore)
   })
 
+  it('does not call a page deleted that the server cannot open', async () => {
+    const server = new FakeSyncServer(A, 'da')
+    const anna = client(server, 'anna')
+    await online(anna)
+    // the file on disk is not UTF-8 any more: an error, then the same close code
+    for (const { socket } of server.connections)
+      socket.deliver({ type: 'error', code: 'bad-request', message: 'the file is not valid UTF-8' })
+    await new Promise((r) => setTimeout(r, 5))
+    server.disconnectAll(4004)
+    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('closed'))
+    expect(anna.session.status.value).toMatchObject({ failure: 'refused' })
+    expect(anna.session.status.value.message).not.toContain('deleted')
+    expect(anna.session.status.value.message).toContain('the file is not valid UTF-8')
+    expect(anna.session.getText()).toBe('da')
+  })
+
   it('does not reconnect when the server refuses changes as too large, keeping the text', async () => {
     const server = new FakeSyncServer(A, 'groß')
     const anna = client(server, 'anna')
@@ -752,6 +768,28 @@ describe('Automerge session: answers of the server', () => {
     await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('closed'))
     expect(anna.session.status.value.message).toContain('deleted')
     expect(anna.session.getText()).toBe('weg')
+  })
+
+  it('keeps reconnecting when a proxy answers 404 while the backend restarts', async () => {
+    const server = new FakeSyncServer(A, 'da')
+    const api = server.api('anna')
+    // no code of the backend
+    const getDocument = vi.fn(() => Promise.reject(new ApiError('404 page not found', 404)))
+    const session = createAutomergeSession({
+      documentId: server.documentId,
+      automerge: A,
+      api: { ...api, getDocument },
+      store: memoryStore(),
+      createSocket: server.socketFactory,
+      timing,
+    })
+    sessions.push(session)
+    await vi.waitFor(() => expect(session.status.value.connection).toBe('online'))
+    server.deleted = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(getDocument).toHaveBeenCalled())
+    server.deleted = false
+    await vi.waitFor(() => expect(session.status.value.connection).toBe('online'))
   })
 
   it('keeps reconnecting when the upgrade fails but the page exists', async () => {
@@ -1318,6 +1356,42 @@ describe('Automerge session: stored copy and other tabs', () => {
     const release = await store.claim('doc-1')
     expect(release).not.toBeNull()
     release?.()
+  })
+
+  it('does not write over offline edits when their copy cannot be read, and sends them later', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const first = client(server, 'anna', store)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', 'nicht verloren\n')
+    first.session.close()
+    await first.session.released
+    server.offline = false
+
+    let broken = true
+    const failing: OfflineStore = {
+      ...store,
+      get: async (id, strict) => {
+        if (!broken) return store.get(id, strict)
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    const second = client(server, 'anna', failing, { timing: { retryClaimMs: 5 } })
+    await online(second)
+    second.insert(0, 'neu ')
+    await vi.waitFor(() => expect(server.text).toBe('neu Text\n'))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(content((await store.get('doc-1'))!)).toContain('nicht verloren')
+
+    broken = false
+    await vi.waitFor(() => expect(server.text).toBe('neu Text\nnicht verloren\n'))
+    await vi.waitFor(async () =>
+      expect(content((await store.get('doc-1'))!)).toBe('neu Text\nnicht verloren\n'),
+    )
   })
 
   it('a second tab takes over the stored copy when the first one is gone', async () => {

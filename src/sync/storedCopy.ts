@@ -20,9 +20,14 @@ export interface StoredCopyOptions {
    * it returns false, the record stays as it is and this tab keeps working without it.
    */
   onLateClaim: (existing: StoredCopy | undefined) => boolean
-  /** The copy was written. */
-  onPersisted?: () => void
+  /** Whether the session has no document yet: then it asks for the claim more often. */
+  waiting?: () => boolean
+  /** The copy was written; `durable` when it outlives this tab (see `OfflineStore.put`). */
+  onPersisted?: (durable: boolean) => void
 }
+
+/** How often a session without a document asks for a claim: the text may only be in that copy. */
+const WAITING_CLAIM_MS = 500
 
 /**
  * Keeps the persisted copy of a session's document: holds the claim on its record, writes
@@ -30,6 +35,8 @@ export interface StoredCopyOptions {
  */
 export function createStoredCopy(options: StoredCopyOptions) {
   let release: (() => void) | null = null
+  let resolveReleased!: () => void
+  const released = new Promise<void>((resolve) => (resolveReleased = resolve))
   /** Id under which the copy is persisted; stays the old id while a rename cannot take over. */
   let storedId = ''
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -44,8 +51,8 @@ export function createStoredCopy(options: StoredCopyOptions) {
     if (!release) return
     const copy = options.snapshot()
     if (!copy) return
-    await options.store.put({ ...copy, documentId: storedId, savedAt: Date.now() })
-    options.onPersisted?.()
+    const durable = await options.store.put({ ...copy, documentId: storedId, savedAt: Date.now() })
+    options.onPersisted?.(durable)
   }
 
   function persistPending(): void {
@@ -54,10 +61,13 @@ export function createStoredCopy(options: StoredCopyOptions) {
     timer = null
     void persist()
   }
+  const claimEvery = () =>
+    options.waiting?.() ? Math.min(WAITING_CLAIM_MS, options.retryClaimMs) : options.retryClaimMs
+
   /** Asks for the claim again in a while, until it comes through or the session ends. */
   function retryLater(): void {
     if (closed || release || retryTimer) return
-    const wait = Math.max(0, lastClaimAt + options.retryClaimMs - Date.now())
+    const wait = Math.max(0, lastClaimAt + claimEvery() - Date.now())
     retryTimer = setTimeout(() => {
       retryTimer = null
       void retryClaim()
@@ -72,7 +82,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
    */
   async function retryClaim(): Promise<void> {
     if (closed || claiming || release) return
-    if (Date.now() - lastClaimAt < options.retryClaimMs) {
+    if (Date.now() - lastClaimAt < claimEvery()) {
       retryLater()
       return
     }
@@ -84,12 +94,16 @@ export function createStoredCopy(options: StoredCopyOptions) {
       const id = options.documentId()
       const claim = await options.store.claim(id)
       if (!claim) return
-      askAgain = false
-      const existing = closed ? undefined : await options.store.get(id)
-      if (closed || !options.onLateClaim(existing)) {
-        claim()
-        return
+      let taken = false
+      try {
+        // a copy that cannot be read may be readable the next time: nothing is written over it
+        const existing = closed ? undefined : await options.store.get(id, true)
+        askAgain = false
+        taken = !closed && options.onLateClaim(existing)
+      } finally {
+        if (!taken) claim()
       }
+      if (!taken) return
       storedId = id
       release = claim
       schedule()
@@ -131,13 +145,18 @@ export function createStoredCopy(options: StoredCopyOptions) {
 
   return {
     persist,
+    /** Resolves once the copy was given up, by `close` or `drop`. */
+    released,
     get claimed(): boolean {
       return release !== null
     },
     isStoredAs(id: string): boolean {
       return release !== null && storedId === id
     },
-    /** Claims the record of `id` and returns what it holds (nothing if another tab owns it). */
+    /**
+     * Claims the record of `id` and returns what it holds (nothing if another tab owns it).
+     * Rejects without the claim when the record cannot be read, so that nothing is written over it.
+     */
     async open(id: string): Promise<StoredCopy | undefined> {
       storedId = id
       lastClaimAt = Date.now()
@@ -148,7 +167,13 @@ export function createStoredCopy(options: StoredCopyOptions) {
       }
       release = claim
       if (!release) return undefined
-      return (await options.store.get(id)) ?? openUnowned(id)
+      try {
+        return (await options.store.get(id, true)) ?? (await openUnowned(id))
+      } catch (error) {
+        release?.()
+        release = null
+        throw error
+      }
     },
     /**
      * Moves the copy to `newId`, whose claim is `claim`. The copy is written under the new id
@@ -228,6 +253,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
       retryTimer = null
       release?.()
       release = null
+      resolveReleased()
     },
     /** Writes the copy one last time and gives up the claim. */
     close(): void {
@@ -244,6 +270,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
         release = null
         unowned?.release()
         unowned = null
+        resolveReleased()
       })
     },
   }

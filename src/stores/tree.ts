@@ -233,6 +233,15 @@ export const useTreeStore = defineStore('tree', () => {
     return result
   }
 
+  const serverIds = computed(() =>
+    serverRoot.value ? new Set(indexTree(serverRoot.value).items.keys()) : new Set<string>(),
+  )
+
+  /** Whether the server's tree has an item, whatever this browser adds to it. */
+  function onServer(id: string): boolean {
+    return serverIds.value.has(id)
+  }
+
   const api = () => useApi()
 
   /** What `localItems` holds: the same items again leave the tree as it is. */
@@ -304,6 +313,7 @@ export const useTreeStore = defineStore('tree', () => {
     setPending,
     setHidden,
     setLocal,
+    onServer,
     renameSection: (id: string, name: string) => mutate(() => api().renameSection(id, name)),
     deleteSection: (id: string, force = false) => mutate(() => api().deleteSection(id, force)),
     renameDocument: (id: string, name: string) => mutate(() => api().renameDocument(id, name)),

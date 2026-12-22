@@ -42,11 +42,18 @@ export interface StagedPage {
    * `applied`, gone once a session saw the server have it all (`unsentPages.ts`).
    */
   unsent?: boolean
+  /**
+   * Why the server will never take the text of an `unsent` page as it is: it is not tried again
+   * on its own. `stuckClosed`: the user closed its notice.
+   */
+  stuck?: 'too-large' | 'read-only' | 'refused'
+  stuckClosed?: boolean
   /** The ids this item had before it registered again under a new one, the oldest first. */
   formerIds?: string[]
   /**
-   * Pages whose text the browser did not store: it is only in the memory of this tab (`TAB_ID`),
-   * so other tabs do not take the page for lost while that one lives.
+   * Pages whose latest text the browser did not store: it is only in the memory of this tab
+   * (`TAB_ID`). While that tab lives, only it registers the page and sends its text; for the
+   * others the page is neither lost nor synced.
    */
   memoryTab?: string
   /**
@@ -62,6 +69,13 @@ export interface StagedPage {
   doneAt?: number
   createdAt: number
   updatedAt: number
+}
+
+/** The change of a record once the server has all of its page. */
+export const SENT: Partial<StagedPage> = {
+  unsent: undefined,
+  stuck: undefined,
+  stuckClosed: undefined,
 }
 
 /** The epoch of a page this browser created, until the server adopted it: never sent. */

@@ -53,6 +53,19 @@ describe('change conversion', () => {
   })
 })
 
+describe('line endings', () => {
+  it.each(['a\r\nb', 'a\rb'])(
+    'pasted or inserted text never brings a carriage return (%j)',
+    (text) => {
+      const { fake, view } = editor('')
+      view.dispatch(view.state.replaceSelection(text))
+      view.dispatch({ changes: { from: 0, insert: text } })
+      expect(fake.session.getText()).toBe('a\nba\nb')
+      view.destroy()
+    },
+  )
+})
+
 describe('diffText', () => {
   /** Where a caret at `pos` is after the changes from `before` to `after`, as CodeMirror maps it. */
   const caret = (before: string, after: string, pos: number) =>

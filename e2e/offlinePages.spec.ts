@@ -1,5 +1,9 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+
 import type { Page, Route } from '@playwright/test'
 
+import { MAIN_WIKI } from './backend'
 import { expect, test } from './fixtures'
 import {
   backendRequest,
@@ -348,6 +352,35 @@ test('a page deleted on the server before this browser heard of it can be create
   expect(await storedCopyText(page, id)).toBeNull()
 })
 
+test('a page deleted on the server and restored there gets the text typed meanwhile', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Zurueckgeholt', testInfo)
+  await login(page)
+  const restore = await cutRegistrations(page, 'lose-answer')
+  await openFiles(page)
+  const id = await createPage(page, name)
+  await expect.poll(async () => (await rootFolder()).documents.map((d) => d.id)).toContain(id)
+  await typeAt(page, 'end', 'Mein Text.')
+  const file = path.join(MAIN_WIKI, 'docs', `${name}.md`)
+  await expect.poll(() => existsSync(file)).toBe(true)
+  const text = readFileSync(file)
+  expect((await backendRequest('DELETE', `/document/${id}/`)).ok).toBe(true)
+  await restore()
+  await expect(page.getByTestId('local-page-notice')).toContainText('was deleted on the server', {
+    timeout: 30_000,
+  })
+
+  // a restore from a backup: the page gets its old id
+  writeFileSync(file, text)
+  await expect.poll(async () => (await rootFolder()).documents.map((d) => d.id)).toContain(id)
+  await expect(page.getByTestId('local-page-notice')).toHaveCount(0, { timeout: 30_000 })
+  await expect(state(page)).toHaveAttribute('title', 'Saved', { timeout: 30_000 })
+  await expect(page).toHaveURL(new RegExp(id))
+  await expect.poll(() => documentContent(id)).toContain('Mein Text.')
+  expect((await rootFolder()).documents.filter((d) => d.name.startsWith(name))).toHaveLength(1)
+})
+
 test('a second tab only reads a page that is not on the server yet, until the first one closes', async ({
   page,
 }, testInfo) => {
@@ -436,6 +469,36 @@ for (const reload of [false, true]) {
     await expect(page).toHaveURL(new RegExp(`/section/${section.id}$`))
   })
 }
+
+test('a page opened while its text is sent in the background shows that text at once', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Gleichzeitig', testInfo)
+  const section = await newFolder(name)
+  await login(page)
+  const restore = await cutRegistrations(page, 'lose-answer')
+  await page.goto(`/section/${section.id}`)
+  const id = await createPage(page, 'Seite')
+  await expect.poll(async () => (await folder(name))!.documents.map((d) => d.id)).toEqual([id])
+  await typeAt(page, 'end', 'Danach.')
+  await expect.poll(() => storedCopyText(page, id)).toContain('Danach.')
+  await page.goBack()
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+
+  // the session in the background gets no answer
+  const tickets = '**/api/auth/ws-ticket/'
+  const asked = page.waitForRequest(tickets)
+  await page.context().route(tickets, () => undefined)
+  await restore()
+  await asked
+  await openEntry(page, 'Seite')
+  await expect.poll(() => editorText(page), { timeout: 5_000 }).toContain('Danach.')
+
+  await page.context().unroute(tickets)
+  await expect.poll(() => documentContent(id), { timeout: 40_000 }).toContain('Danach.')
+  expect((await documentContent(id)).match(/Danach\./g)).toHaveLength(1)
+  await expect(state(page)).toHaveAttribute('title', 'Saved')
+})
 
 test('text typed while the answer is on its way arrives although the page is closed', async ({
   page,

@@ -153,6 +153,38 @@ describe('pages and folders of this browser', () => {
     expect(server.calls()).toBeGreaterThan(before)
   })
 
+  it('registers a page again under its id once it is back on the server', async () => {
+    let id = ''
+    let back = false
+    const server = backend(
+      () => {
+        const tree = sampleTree()
+        if (back) tree.documents.push({ ...tree.documents[0]!, id, name: 'Neu' })
+        return tree
+      },
+      () => (back ? {} : { state: 'rejected', reason: 'page-deleted', path: undefined }),
+    )
+    const tree = useTreeStore()
+    await tree.load()
+    const store = useLocalPagesStore()
+    store.start()
+    id = await store.createPage('', 'Neu')
+    await vi.waitFor(() => expect(store.record(id)?.state).toBe('rejected'))
+    const calls = server.calls()
+    // still gone: a new tree changes nothing
+    await tree.load()
+    await flushPromises()
+    expect(server.calls()).toBe(calls)
+
+    // someone restored it from the history
+    back = true
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await tree.load()
+    await vi.waitFor(() => expect(store.record(id)?.state).toBe('done'))
+    expect(store.records).toHaveLength(1)
+    expect(store.notices).toEqual([])
+  })
+
   it('registers a folder again at once whose id the server knows, and routes follow', async () => {
     let first = true
     backend(sampleTree, () => {
