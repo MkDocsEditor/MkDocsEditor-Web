@@ -375,7 +375,7 @@ describe('text that both changed', () => {
       ][edit]!
       const at = from + random(touched.length)
       const line = list[at]!
-      const kind = random(7)
+      const kind = random(11)
       const theirs = [
         put(list, at, 1, `${line}77`),
         put(list, at, 1, `${line} 3 Liter`),
@@ -384,14 +384,22 @@ describe('text that both changed', () => {
         put(list, at + random(2), 0, 'Obst'),
         put(list, at, 1, `${line} 3 Liter`, 'Obst'),
         put(list, at, 1),
+        put(list, from, count, 'gestern Brot'),
+        put(list, from, count, 'Obst'),
+        put(list, at, 1, `frische ${line}`),
+        put(list, at, 1, `ganz viel ${line}`, 'Obst'),
       ][kind]!
       const text = (lines: string[]) => lines.map((x) => `${x}\n`).join('')
       const result = rebased(text(list), text(mine), text(theirs))
       const lines = result.split('\n')
-      // letters of a line that I replaced can stand next to a new one of others
-      const added = [0, 3].includes(edit) && [4, 5].includes(kind) ? ['Obst'] : []
+      const typed = edit === 1 ? ['Saft'] : edit === 2 ? ['alles', 'erledigt'] : []
       expect(
-        [...rest, ...added].filter((x) => !lines.includes(x)),
+        [
+          ...[...rest, ...([4, 5, 10].includes(kind) ? ['Obst'] : [])].filter(
+            (x) => !lines.includes(x),
+          ),
+          ...typed.filter((word) => !result.split(/\s/).some((x) => x.startsWith(word))),
+        ],
         `seed ${seed}: ${JSON.stringify([list, mine, theirs, result])}`,
       ).toEqual([])
     }

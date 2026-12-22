@@ -289,8 +289,8 @@ function onlyInserts(before: string, after: string): Diff[] | null {
  * a line that stayed is never part of a change, also when all around it is new. Takes as long as it
  * needs for the lines (seconds when no line of a huge page stayed). Changed lines are compared by
  * characters, each with the one in its place when there are as many as before; they count as changed
- * as a whole when that takes too long. When all words of a changed part, or of the whole text, are still there
- * in the same order, no word in it counts as removed (`onlyInserts`).
+ * as a whole when that takes too long. When all words of a changed part, or of the whole text, are
+ * still there in the same order, no word in it counts as removed (`onlyInserts`).
  */
 export function diffForMerge(before: string, after: string): TextChange[] {
   if (before === after) return []

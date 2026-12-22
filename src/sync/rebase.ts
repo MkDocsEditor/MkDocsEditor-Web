@@ -7,6 +7,8 @@ const MAX_FRAGMENT = 24
 /** Letters and digits; everything else separates words. */
 const WORDS = /[\p{L}\p{Nd}\p{M}]+/gu
 
+const STARTING_WORD = /^[\p{L}\p{Nd}\p{M}]*/u
+
 const WORD_CHARACTER = /^[\p{L}\p{Nd}\p{M}]$/u
 
 /** Where the letters and digits at the end of `text` start. */
@@ -139,13 +141,13 @@ function rotated(text: string, by: number): string {
 /**
  * The part of each of `words` that `changes` replace, by the index of the word; it takes the word
  * as a whole, so it does not depend on what a diff kept in it. Words that only got something
- * inserted are not in it, and those that are gone only `withGone`.
+ * inserted, or that are gone, are only in it when `changes` are those of others.
  */
 function replacedParts(
   base: string,
   words: readonly Range[],
   changes: readonly TextChange[],
-  withGone: boolean,
+  isOthers: boolean,
 ): Map<number, Range> {
   const parts = new Map<number, Range>()
   let first = 0
@@ -164,7 +166,8 @@ function replacedParts(
         version += base.slice(position, from) + /^[\p{L}\p{Nd}\p{M}]*/u.exec(insert)![0]
         position = from
       } else if (from < word.to && to > word.from) {
-        within &&= from >= word.from && to <= word.to
+        // what a change replaces as a whole has nothing that stayed
+        within &&= from >= word.from && to <= word.to && to - from < word.to - word.from
         version += base.slice(position, Math.max(position, from)) + insert
         position = Math.min(to, word.to)
         part = { from: Math.min(part.from, Math.max(from, word.from)), to: position }
@@ -172,7 +175,8 @@ function replacedParts(
     }
     version += base.slice(position, word.to)
     if (within) part = changedPart(base, word, version)
-    if ((version || withGone) && part.from < part.to) parts.set(index, part)
+    const isAdded = isOthers && version !== base.slice(word.from, word.to)
+    if (part.from < part.to ? version || isOthers : isAdded) parts.set(index, part)
   })
   return parts
 }
@@ -207,8 +211,104 @@ function replacedByBoth(
   const theirs = replacedParts(base, words, others, true)
   return Array.from(replacedParts(base, words, mine, false)).flatMap(([index, part]) => {
     const other = theirs.get(index)
-    return other && other.from <= part.to && part.from <= other.to ? [words[index]!] : []
+    const word = words[index]!
+    if (!other || other.from > part.to || part.from > other.to) return []
+    // what others only added to a word stays with it when that is a new word here
+    const isNew = part.from === word.from && part.to === word.to
+    return other.from < other.to || isNew ? [word] : []
   })
+}
+
+/** A change, and where its insert is in the text with all changes. */
+interface Placed extends TextChange {
+  start: number
+  end: number
+}
+
+/**
+ * `mine`, where a new word has no letters that stayed in it by chance (less than half of it, or of
+ * the old word), if others changed something there: their text would get into my word. "Saft" in
+ * place of "Milch" and "Brot" keeps the "t", and a new line before "Brot" would come before it.
+ */
+function withoutChance(
+  base: string,
+  mine: readonly TextChange[],
+  others: readonly TextChange[],
+): TextChange[] {
+  let text = ''
+  let position = 0
+  const placed = mine.map((change): Placed => {
+    text += base.slice(position, change.from)
+    const start = text.length
+    text += change.insert
+    position = change.to
+    return { ...change, start, end: text.length }
+  })
+  text += base.slice(position)
+
+  const result: Placed[] = []
+  let next = 0
+  let other = 0
+  for (const { index: start, 0: word } of text.matchAll(WORDS)) {
+    const end = start + word.length
+    while (next < placed.length && placed[next]!.end < start) result.push(placed[next++]!)
+    if (next === placed.length) break
+    let after = next
+    while (after < placed.length && placed[after]!.start <= end) after++
+    const near = placed.slice(next, after)
+    // the one before can be a part of the last word already
+    const [one] = near
+    const last = near.at(-1)
+    // nothing of the old text is gone: it did not make room for a new word
+    if (near.every(({ from, to }) => from === to)) continue
+    const olds = byChance(base, near, start, end)
+    if (!one || !last || olds.length === 0) continue
+    const from = one.from - Math.max(one.start - start, 0)
+    const to = last.to + Math.max(end - last.end, 0)
+    while (other < others.length && others[other]!.to < from) other++
+    let isTouched = false
+    for (let i = other; i < others.length && others[i]!.from <= to; i++) {
+      const { from: at, to: until } = others[i]!
+      // two that replaced the same word have their own rules
+      isTouched ||= at === until || !olds.some((old) => old.from <= at && until <= old.to)
+    }
+    if (!isTouched) continue
+    const whole = { start: Math.min(one.start, start), end: Math.max(last.end, end) }
+    placed[after - 1] = { from, to, insert: text.slice(whole.start, whole.end), ...whole }
+    next = after - 1
+  }
+  return [...result, ...placed.slice(next)].map(({ from, to, insert }) => ({ from, to, insert }))
+}
+
+/**
+ * The old words of which little is in the new one from `start` to `end`, with the changes `near`;
+ * none when it is an old word that only changed.
+ */
+function byChance(base: string, near: readonly Placed[], start: number, end: number): Range[] {
+  const olds: (Range & { stayed: number })[] = []
+  const keep = (from: number, to: number) => {
+    if (from >= to) return
+    const left = base.slice(Math.max(from - MAX_AROUND, 0), from)
+    const right = STARTING_WORD.exec(base.slice(to, to + MAX_AROUND))![0]
+    const word = { from: from - (left.length - endingWord(left)), to: to + right.length }
+    const last = olds.at(-1)
+    if (last?.from === word.from) last.stayed += to - from
+    else olds.push({ ...word, stayed: to - from })
+  }
+  let typed = 0
+  near.forEach((change, i) => {
+    const before = near[i - 1]
+    keep(before ? before.to : change.from - Math.max(change.start - start, 0), change.from)
+    typed += Math.min(change.end, end) - Math.max(change.start, start)
+  })
+  const last = near.at(-1)
+  if (last) keep(last.to, last.to + Math.max(end - last.end, 0))
+  // when all of an old word is there, I only added to it
+  const isChanged = olds.some(
+    ({ from, to, stayed }) =>
+      stayed === to - from || 2 * stayed >= Math.max(to - from, end - start),
+  )
+  return typed > 0 && !isChanged ? olds : []
 }
 
 /** `changes` of `base`, where those that change one of `words` replace it as a whole. */
@@ -392,12 +492,14 @@ function withoutKnown(
  *   break when one of them has one. So do several versions of others in one replacement.
  * - Only text of `synced` is removed. What others inserted into it stays, after the new text. But a
  *   word or less goes with the text on both sides of it that is only removed: a deleted line leaves
- *   no corrected typo behind. When the words around a change are in the new text, the line was
- *   moved, or the diff took a wrong one of several equal lines for the one that stayed: then the
- *   whole line stays with the change, as far as it was removed. A line that is there twice is
- *   better than a part of it in another line. A deleted line also stays when others put more than a
- *   word into it.
- * - Text for a line that others deleted, and text before a new line of others, ends with a line break.
+ *   no corrected typo behind.
+ * - A removed line stays as a whole, with the change of others, when a part of it would end up in
+ *   another line: when the words around the change are in the new text (the line was moved, or the
+ *   diff took a wrong one of several equal lines for the one that stayed), when others put more
+ *   than a word into the line or left no word of it, and when several lines were replaced. A line
+ *   that is there twice is better than a part of it in another line.
+ * - Text for a line that others deleted, and text before a new line of others, ends with a line
+ *   break. Nothing of others gets into a new word (`withoutChance`).
  *
  * Known limits, as nothing tells who typed what `target` has: the same edit of two people in the
  * same place counts once. That is right for a line in a list, but when both add an "I" to the tally
@@ -414,9 +516,10 @@ export function rebaseChanges(
   if (unsynced.length === 0) return []
   const {
     base,
-    mine,
+    mine: missing,
     others: changed,
   } = withoutKnown(synced, inBase(unsynced), inBase(diffForMerge(synced, target)))
+  const mine = withoutChance(base, missing, changed)
   const words = replacedByBoth(base, mine, changed)
   const others = withWhole(base, changed, words)
   /** How far the changes before each one of `others` move the text. */
@@ -443,19 +546,48 @@ export function rebaseChanges(
     to: base.indexOf('\n', to) + 1 || base.length,
   })
   const contains = (outer: Range, inner: Range) => inner.from >= outer.from && inner.to <= outer.to
-  const isFullLine = ({ from, to }: Range) =>
-    base[to - 1] === '\n' && base.slice(from, to).trim() !== ''
-  /** Whether others put more than a word into `line`, the one of `others[index]`. */
-  const gotWords = (line: Range, index: number) => {
+  /** Whether `change` removes all of `line`, or all but the line break when it replaces several. */
+  const isWhole = (change: TextChange, line: Range) => {
+    if (base[line.to - 1] !== '\n' || !base.slice(line.from, line.to).trim()) return false
+    const isReplaced = !!change.insert && base.slice(change.from, change.to).includes('\n')
+    return contains(change, isReplaced ? { from: line.from, to: line.to - 1 } : line)
+  }
+  /** Whether `put` stands in front of a line, in this line, that `change` removes. */
+  const isInFront = (change: TextChange, { from, to, insert }: TextChange) =>
+    from === to &&
+    from === change.from &&
+    !insert.endsWith('\n') &&
+    (from === 0 || base[from - 1] === '\n') &&
+    isWhole(change, lineOf({ from, to }))
+  /**
+   * Whether `change` removes the whole `line` of `others[index]`, and others wrote something there
+   * that is more than a changed word: more words, or a line without a word of the old one. When
+   * `change` puts something in place of several lines, any text of others is.
+   */
+  const isRewritten = (change: TextChange, line: Range, index: number) => {
+    if (!isWhole(change, line)) return false
     let at = index
     while (at > 0 && others[at - 1]!.from >= line.from) at--
+    let version = ''
+    let position = line.from
+    let hasText = false
+    let hasWords = false
     for (; at < others.length && others[at]!.from < line.to; at++) {
-      const put = others[at]!
-      if (contains(line, put) && put.insert && !isFragment(put.insert) && !isNewLine(base, put)) {
-        return true
-      }
+      const { from, to, insert } = others[at]!
+      if (isNewLine(base, others[at]!)) continue
+      hasText ||= insert.trim() !== ''
+      hasWords ||= insert !== '' && !isFragment(insert)
+      version += base.slice(position, from) + insert
+      position = to
     }
-    return false
+    version += base.slice(position, line.to)
+    if (!hasText) return false
+    if (change.insert || hasWords) return true
+    const now = new Set(version.match(WORDS))
+    return !base
+      .slice(line.from, line.to)
+      .match(WORDS)
+      ?.some((word) => now.has(word))
   }
 
   /** Whether `other` removes whole lines, with the line break of the one that has `at`. */
@@ -470,16 +602,22 @@ export function rebaseChanges(
   let first = 0
   const changes = withWhole(base, mine, words)
   for (const [index, change] of changes.entries()) {
-    // the first one that is not entirely before: only an insert right there is not when this is one
+    // the first one that is not entirely before: only an insert right there is not when this is
+    // one, or when it is a part of a removed line
     for (; first < others.length; first++) {
       const { from, to } = others[first]!
       if (to > change.from || (from === change.from && change.from === change.to)) break
+      if (isInFront(change, others[first]!)) break
     }
     let i = first
     const other = others[i]
     const isSamePlace =
       change.from === change.to && other?.from === change.from && other.to === change.from
-    const isBehind = isSamePlace && goesFirst(base, change.from, change.insert, other.insert)
+    const isBehind =
+      isSamePlace &&
+      // words in front of a line stay there, behind a new line of others
+      ((isNewLine(base, other) && !change.insert.includes('\n')) ||
+        goesFirst(base, change.from, change.insert, other.insert))
     const at = Math.min(change.from, other?.from ?? change.from) + shifts[isBehind ? i + 1 : i]!
 
     const versions = words.some(({ from, to }) => from >= change.from && to <= change.to)
@@ -494,11 +632,13 @@ export function rebaseChanges(
     for (; i < others.length && others[i]!.from < change.to; i++) {
       const other = others[i]!
       if (other.from < kept) {
-        position = Math.max(position, other.to)
+        // it can take the line break with it: then the next line belongs to the kept one
+        if (other.to >= kept) kept = Math.min(change.to, lineOf(other).to)
+        position = Math.max(kept, other.to)
         continue
       }
       const line = lineOf(other)
-      const isLineGone = !change.insert && contains(change, line) && isFullLine(line)
+      const isLineGone = !change.insert && isWhole(change, line)
       const enclosed =
         !change.insert && (isLineGone || other.from > change.from) && other.to < change.to
       const at = position + shifts[i]!
@@ -506,13 +646,14 @@ export function rebaseChanges(
       if (
         contains(change, other) &&
         !isNew &&
-        (isTypedAgain(other, change) || (isLineGone && gotWords(line, i)))
+        (isTypedAgain(other, change) || isRewritten(change, line, i))
       ) {
         const start = Math.max(position, line.from)
         if (insert && version.mine && !insert.endsWith('\n')) insert += '\n'
         if (start > position) removed.push({ at, length: start - position, insert: '' })
         kept = Math.min(change.to, line.to)
         position = kept
+        version = { text: '\n', mine: false }
         continue
       }
       if (enclosed && isFragment(other.insert)) {
@@ -534,14 +675,16 @@ export function rebaseChanges(
       removed.push({ at: position + shifts[i]!, length: change.to - position, insert: '' })
     }
 
-    // text for a line that others removed does not run into the next line
-    if (
-      insert &&
-      !insert.endsWith('\n') &&
-      others.slice(Math.max(i - 1, 0), i + 1).some((other) => removesLineAt(change.to, other))
-    ) {
+    // text for a line that others removed does not run into the next line, nor into a new one
+    const following = others[i]
+    if (insert && !insert.endsWith('\n')) {
       const next = changes[index + 1]
-      if (!next || base.slice(change.to, next.from).includes('\n')) insert += '\n'
+      const isLast = !next || base.slice(change.to, next.from).includes('\n')
+      const isRemoved =
+        removesLineAt(change.to, others[i - 1]) || removesLineAt(change.to, following)
+      const isNewNext =
+        change.from < change.to && following?.from === change.to && isNewLine(base, following)
+      if ((isLast && isRemoved) || isNewNext) insert += '\n'
     }
     const length = removed[0]?.at === at ? removed.shift()!.length : 0
     if (length > 0 || insert) push(at, length, insert)

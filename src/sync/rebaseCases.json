@@ -417,14 +417,14 @@
     "base": "abcdef",
     "server": "abcZ Zdef",
     "mine": "aXf",
-    "result": "aXZ Zf"
+    "result": "aXf abcZ Zdef"
   },
   {
     "name": "both: inserted letters inside a replacement",
     "base": "abcdef",
     "server": "abcZdef",
     "mine": "aXf",
-    "result": "aXZf"
+    "result": "aXf abcZdef"
   },
   {
     "name": "both: deleted a word that the server replaced",
@@ -438,7 +438,7 @@
     "base": "bb ab",
     "server": "aa  abbb",
     "mine": "aabb",
-    "result": "aa  aaabb b"
+    "result": "aabb aa  abbb"
   },
   {
     "name": "both: repeated letters",
@@ -956,7 +956,7 @@
     "base": "Einkauf\nMilch\nBrot\nEier\n",
     "server": "Einkauf\nHafermilch\nBrot\nEier\n",
     "mine": "Einkauf\nBrot\nEier\n",
-    "result": "Einkauf\nBrot\nEier\n"
+    "result": "Einkauf\nHafermilch\nBrot\nEier\n"
   },
   {
     "name": "lines: I delete it, others add words and a line below",
@@ -985,5 +985,75 @@
     "server": "Einkauf\nMilch kaufen\nButter holen\nBrot holen\nEier\n",
     "mine": "Einkauf\nalles erledigt\nEier\n",
     "result": "Einkauf\nalles erledigt\nButter holen\n\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others put another word in its place",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nObst\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nObst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others change one of its words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nHafermilch 10\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others put words in front",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nganz viel Milch 10\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nganz viel Milch 10\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others put another word in its place",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nObst\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft Obst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I put a word in front, others add a line above",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nObst\nMilch 10\nBrot\nEier\n",
+    "mine": "Butter\nfrische Milch 10\nBrot\nEier\n",
+    "result": "Butter\nObst\nfrische Milch 10\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace two, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nalles erledigt\nEier\n",
+    "result": "Butter\nalles erledigt\nMilch 77\n\nEier\n"
+  },
+  {
+    "name": "lines: I replace two, others add words and a line between them",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 3 Liter\nObst\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nEier\n",
+    "result": "Butter\nSaft\nMilch 10 3 Liter\nObst\n\nEier\n"
+  },
+  {
+    "name": "lines: I replace two, others add a line below",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nBrot\nObst\nEier\n",
+    "mine": "Butter\nSaft\nEier\n",
+    "result": "Butter\nSaft\nObst\nEier\n"
+  },
+  {
+    "name": "word: letters of the old words in the new one",
+    "base": "Butter\nBrot\nEier\n",
+    "server": "Butter\nBrot\nObst\nEier\n",
+    "mine": "Butter\nSaft holen\nEier\n",
+    "result": "Butter\nSaft holen\nObst\nEier\n"
+  },
+  {
+    "name": "lines: I delete two, others replace them with one",
+    "base": "Haus\nGarten und\nGarten\nheute\n",
+    "server": "Haus\ngestern Brot\nheute\n",
+    "mine": "Haus\nheute\n",
+    "result": "Haus\ngestern Brot\nheute\n"
   }
 ]
