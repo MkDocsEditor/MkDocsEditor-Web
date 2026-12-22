@@ -68,6 +68,8 @@ test('an agent sees where a person is in the page', async ({ browser }, testInfo
   await expect
     .poll(async () => (await viewers())[0]?.selection?.text, { timeout: 15_000 })
     .toBe('Welt')
+  // the visible part goes out at most every 500 ms, so it can come after the selection
+  await expect.poll(async () => (await viewers())[0]?.viewport).toEqual({ top: 1, bottom: 2 })
   const [viewer] = await viewers()
   expect(viewer).toMatchObject({
     name: `${user.username} (you)`,
