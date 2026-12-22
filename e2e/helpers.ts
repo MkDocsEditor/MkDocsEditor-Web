@@ -217,6 +217,18 @@ export async function typeAt(page: Page, where: 'start' | 'end', text: string): 
   await page.keyboard.type(text)
 }
 
+/** Waits until the remote caret stands at its place in the text. It may stay up to half a pixel off. */
+export async function caretRests(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.locator('.cm-remote-caret').evaluate((caret) => {
+        const { e: x, f: y } = new DOMMatrix(getComputedStyle(caret).transform)
+        return Math.max(Math.abs(x), Math.abs(y))
+      }),
+    )
+    .toBeLessThan(0.5)
+}
+
 /** Uploads a file into a folder over REST. */
 export async function uploadResource(
   sectionId: string,

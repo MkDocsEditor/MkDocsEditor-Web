@@ -1,11 +1,32 @@
 import type { Page } from '@playwright/test'
 
 import { expect, test } from './fixtures'
-import { createDocument, openEditor, testName, typeAt, userPage } from './helpers'
+import { caretRests, createDocument, openEditor, testName, typeAt, userPage } from './helpers'
 import { USERS } from './ports'
 
-/** Records the shifts the remote caret is drawn with, each frame, until `stop` resolves. */
-async function shiftsDuring(page: Page, action: () => Promise<void>): Promise<string[]> {
+/** Where the remote caret is in the document: the number of its line, and the text before it there. */
+function caretPlace(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const caret = document.querySelector('.cm-remote-caret')
+    const line = caret?.closest('.cm-line')
+    if (!caret || !line) return 'no caret'
+    const before = document.createRange()
+    before.setStart(line, 0)
+    before.setEndBefore(caret)
+    const number = [...document.querySelectorAll('.cm-line')].indexOf(line) + 1
+    return `${number}: ${before.toString()}`
+  })
+}
+
+/**
+ * Records the shifts the remote caret is drawn with, each frame, from before `action` until the
+ * caret has come to `place` (as in `caretPlace`) and rests there.
+ */
+async function shiftsDuring(
+  page: Page,
+  action: () => Promise<void>,
+  place: string,
+): Promise<string[]> {
   await page.evaluate(() => {
     const seen: string[] = []
     ;(window as unknown as { shifts: string[] }).shifts = seen
@@ -17,7 +38,12 @@ async function shiftsDuring(page: Page, action: () => Promise<void>): Promise<st
     sample()
   })
   await action()
-  await page.waitForTimeout(500)
+  await expect.poll(() => caretPlace(page)).toBe(place)
+  // a glide to the new place would start in the next frame, and be recorded in the one after
+  await page.evaluate(async () => {
+    for (let i = 0; i < 3; i++) await new Promise((resolve) => requestAnimationFrame(resolve))
+  })
+  await caretRests(page)
   return page.evaluate(() => {
     cancelAnimationFrame((window as unknown as { shiftFrame: number }).shiftFrame)
     return (window as unknown as { shifts: string[] }).shifts
@@ -40,17 +66,26 @@ test('remote cursors glide to a near place and jump to a far one', async ({
   // a few characters back: it glides, and ends where the text is (while somebody types, the
   // growing text carries it)
   // the text typed has grown to its full width: the caret is no longer carried by it
-  await bob.waitForTimeout(300)
-  const near = await shiftsDuring(bob, async () => {
-    for (let i = 0; i < 3; i++) await alice.keyboard.press('ArrowLeft')
-  })
+  await expect.poll(() => caretPlace(bob)).toBe('1: Eins zwei drei')
+  await expect(bob.locator('[data-grow]')).toHaveCount(0)
+  const near = await shiftsDuring(
+    bob,
+    async () => {
+      for (let i = 0; i < 3; i++) await alice.keyboard.press('ArrowLeft')
+    },
+    '1: Eins zwei d',
+  )
   expect(near.some((t) => /translate\(\d*[1-9]/.test(t))).toBe(true)
-  await expect(caret).toHaveCSS('transform', 'none')
 
-  // to the next line and back to its start: far, so it jumps
-  const far = await shiftsDuring(bob, () => alice.keyboard.press('Enter'))
+  // to the next line and back to its start: it jumps with the text
+  const wrapped = await shiftsDuring(bob, () => alice.keyboard.press('Enter'), '2: ')
+  expect(wrapped).toEqual([])
+
+  // two lines up, without typing: far, so it jumps
+  await alice.keyboard.press('Enter')
+  await expect.poll(() => caretPlace(bob)).toBe('3: ')
+  const far = await shiftsDuring(bob, () => alice.keyboard.press('ControlOrMeta+Home'), '1: ')
   expect(far).toEqual([])
-  await expect(caret).toHaveCSS('transform', 'none')
 })
 
 test('remote selections glide open and shut, over the selected text', async ({
@@ -186,5 +221,10 @@ test('remote cursors jump when edits of others are not animated', async ({ brows
   await openEditor(bob, id)
   await typeAt(alice, 'end', 'Eins zwei drei')
   await expect(bob.locator('.cm-remote-caret')).toBeVisible()
-  expect(await shiftsDuring(bob, () => alice.keyboard.type(' vier'))).toEqual([])
+  const shifts = await shiftsDuring(
+    bob,
+    () => alice.keyboard.type(' vier'),
+    '1: Eins zwei drei vier',
+  )
+  expect(shifts).toEqual([])
 })
