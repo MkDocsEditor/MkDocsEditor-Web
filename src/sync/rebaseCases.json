@@ -557,7 +557,7 @@
     "base": "12-",
     "server": "7",
     "mine": "-12a-",
-    "result": "-a7"
+    "result": "-a 7"
   },
   {
     "name": "random: several inserts around a word",
@@ -1083,5 +1083,334 @@
     "server": "Am Freitag gibt es zusammen Fisch.\n",
     "mine": "Oma kommt am Sonntag.\n",
     "result": "Oma kommt am Sonntag zusammen .\n"
+  },
+  {
+    "name": "apart: both typed into the same blank line",
+    "base": "# Liste\n\nMilch\n",
+    "server": "# Liste\nxyz\nMilch\n",
+    "mine": "# Liste\nabc\nMilch\n",
+    "result": "# Liste\nabc\nxyz\nMilch\n"
+  },
+  {
+    "name": "apart: both typed into the blank line at the end",
+    "base": "# Liste\n",
+    "server": "# Liste\nxyz",
+    "mine": "# Liste\nabc",
+    "result": "# Liste\nabc\nxyz"
+  },
+  {
+    "name": "apart: others typed two lines into the same blank line",
+    "base": "# Liste\n\nMilch\n",
+    "server": "# Liste\nxyz\nuvw\nMilch\n",
+    "mine": "# Liste\nabc\nMilch\n",
+    "result": "# Liste\nabc\nxyz\nuvw\nMilch\n"
+  },
+  {
+    "name": "apart: a new line of each",
+    "base": "Brot\nMilch\n",
+    "server": "Brot\nxyz\nMilch\n",
+    "mine": "Brot\nabc\nMilch\n",
+    "result": "Brot\nabc\nxyz\nMilch\n"
+  },
+  {
+    "name": "apart: both typed between the same brackets",
+    "base": "Brot ()\n",
+    "server": "Brot (xyz)\n",
+    "mine": "Brot (abc)\n",
+    "result": "Brot (abc xyz)\n"
+  },
+  {
+    "name": "apart: both typed a word at the same place",
+    "base": "Brot und Milch",
+    "server": "Brot und xyz Milch",
+    "mine": "Brot und abc Milch",
+    "result": "Brot und abc xyz Milch"
+  },
+  {
+    "name": "apart: a word in a blank line that I deleted",
+    "base": "Brot\n\nMilch\n",
+    "server": "Brot\nxyz\nMilch\n",
+    "mine": "Brot\nMilch\n",
+    "result": "Brot\nxyz\nMilch\n"
+  },
+  {
+    "name": "apart: two words in a blank line that I deleted",
+    "base": "Brot\n\nMilch\n",
+    "server": "Brot\nxyz uvw\nMilch\n",
+    "mine": "Brot\nMilch\n",
+    "result": "Brot\nxyz uvw\nMilch\n"
+  },
+  {
+    "name": "apart: a word in a blank line that I deleted with the line before",
+    "base": "Milch\n11\n\n",
+    "server": "Milch\n11\nxyz\n",
+    "mine": "Milch\n",
+    "result": "Milch\nxyz\n"
+  },
+  {
+    "name": "apart: a word in a blank line that I replaced",
+    "base": "Brot\n\nMilch 12\n",
+    "server": "Brot\nxyz\nMilch 12\n",
+    "mine": "Brot abc\ndef Milch 12\n",
+    "result": "Brot abc\ndef xyz\nMilch 12\n"
+  },
+  {
+    "name": "apart: a word in a deleted blank line above a list",
+    "base": "Brot\n\n* Milch\n",
+    "server": "Brot\nxyz\n* Milch\n",
+    "mine": "Brot\n* Milch\n",
+    "result": "Brot\nxyz\n* Milch\n"
+  },
+  {
+    "name": "apart: a word in one of several blank lines above a list",
+    "base": "Mo\n\n\n\n\n* Tee\n",
+    "server": "Mo 5\n\n\nitfp3\n* Tee\n",
+    "mine": "Mo\n\n\n\n* Tee\n",
+    "result": "Mo 5\n\n\nitfp3\n* Tee\n"
+  },
+  {
+    "name": "apart: a word in a deleted blank line above a heading",
+    "base": "Brot\n\n## Mo\n",
+    "server": "Brot\nxyz\n## Mo\n",
+    "mine": "Brot\n## Mo\n",
+    "result": "Brot\nxyz\n## Mo\n"
+  },
+  {
+    "name": "apart: my word in a blank line that others deleted",
+    "base": "Brot\n\nMilch\n",
+    "server": "Brot\nMilch\n",
+    "mine": "Brot\nabc\nMilch\n",
+    "result": "Brot\nabc\nMilch\n"
+  },
+  {
+    "name": "together: a longer word before new words",
+    "base": "Milch",
+    "server": "Milch und Brot",
+    "mine": "Hafermilch",
+    "result": "Hafermilch und Brot"
+  },
+  {
+    "name": "together: a longer word behind a new line",
+    "base": "Milch",
+    "server": "Vollmilch\nMilch",
+    "mine": "Milchreis",
+    "result": "Vollmilch\nMilchreis"
+  },
+  {
+    "name": "together: a longer name in code",
+    "base": "`my_var`\n",
+    "server": "`my_var` neu\n",
+    "mine": "`my_long_var`\n",
+    "result": "`my_long_var` neu\n"
+  },
+  {
+    "name": "together: a longer link",
+    "base": "[a](foo.md) b\n",
+    "server": "[a](foo.md) c\n",
+    "mine": "[a](foobar.md) b\n",
+    "result": "[a](foobar.md) c\n"
+  },
+  {
+    "name": "together: umlauts at the edge of a word",
+    "base": "bü\n",
+    "server": "abü\n",
+    "mine": "ü\nü\n",
+    "result": "aü\nü\n"
+  },
+  {
+    "name": "together: a letter less and a digit more",
+    "base": "üb",
+    "server": "üb1",
+    "mine": "ü",
+    "result": "ü1"
+  },
+  {
+    "name": "together: two words made one",
+    "base": "ab cd ef\n",
+    "server": "ab cd efg\n",
+    "mine": "abcd ef\n",
+    "result": "abcd efg\n"
+  },
+  {
+    "name": "taken away: a heading mark",
+    "base": "# A\n## Mo\nTee\nErledigt\n",
+    "server": "# A\nMo\nTee\n",
+    "mine": "# A\n## Mo\nTee kochen\n",
+    "result": "# A\nMo\nTee kochen\n"
+  },
+  {
+    "name": "taken away: an indent",
+    "base": "- A\n  - B\nErledigt\n",
+    "server": "- A\n- B\n",
+    "mine": "- A\n  - B neu\n",
+    "result": "- A\n- B neu\n"
+  },
+  {
+    "name": "taken away: a list mark",
+    "base": "- A\n- B\n- Erledigt\n",
+    "server": "A\n- B\n",
+    "mine": "- A\n- B neu\n",
+    "result": "A\n- B neu\n"
+  },
+  {
+    "name": "taken away: the marks of a crossed out line",
+    "base": "~~A~~\nB\nErledigt\n",
+    "server": "A\nB\n",
+    "mine": "~~A~~\nB neu\n",
+    "result": "A\nB neu\n"
+  },
+  {
+    "name": "taken away: the marks of a bold word",
+    "base": "**Obst** kaufen\nBrot\n",
+    "server": "Obst kaufen\n",
+    "mine": "**Obst** kaufen heute\n",
+    "result": "Obst kaufen heute\n"
+  },
+  {
+    "name": "taken away: a full stop",
+    "base": "Ende.\nB\nErledigt\n",
+    "server": "Ende\nB\n",
+    "mine": "Ende.\nB neu\n",
+    "result": "Ende\nB neu\n"
+  },
+  {
+    "name": "taken away: the two spaces of a line break",
+    "base": "A  \nB\nErledigt\n",
+    "server": "A\nB\n",
+    "mine": "A  \nB neu\n",
+    "result": "A\nB neu\n"
+  },
+  {
+    "name": "taken away: a rule",
+    "base": "A\n---\nB\nErledigt\n",
+    "server": "A\nB\n",
+    "mine": "A\n---\nB neu\n",
+    "result": "A\nB neu\n"
+  },
+  {
+    "name": "taken away: a blank line",
+    "base": "A\nB\n\nC\nErledigt\n",
+    "server": "A\nB\nC\n",
+    "mine": "A\nB\n\nC neu\n",
+    "result": "A\nB\nC neu\n"
+  },
+  {
+    "name": "taken away: bold in a line that I changed as well",
+    "base": "- [ ] **A** b\nC\n",
+    "server": "- [x] A b\nC\n",
+    "mine": "- [x] **A** b\nC neu\n",
+    "result": "- [x] A b\nC neu\n"
+  },
+  {
+    "name": "taken away: an indent of a line that I changed as well",
+    "base": "- A\n  - [ ] B\nC\n",
+    "server": "- A\n- [x] B\nC\n",
+    "mine": "- A\n  - [x] B\nC neu\n",
+    "result": "- A\n- [x] B\nC neu\n"
+  },
+  {
+    "name": "equal lines: each deleted another one",
+    "base": "## Mo\nMilch\n## Di\nMilch\nEier\n",
+    "server": "## Mo\n## Di\nMilch\nEier\n",
+    "mine": "## Mo\nMilch\n## Di\nEier kochen\n",
+    "result": "## Mo\n## Di\nEier kochen\n"
+  },
+  {
+    "name": "equal lines: others deleted both of two rules",
+    "base": "---\n---\nA\nWeg\n",
+    "server": "A\n",
+    "mine": "---\nA neu\n",
+    "result": "A neu\n"
+  },
+  {
+    "name": "equal lines: the server got my deletion of one",
+    "base": "## Mo\nMilch\n## Di\nMilch\nEier\n",
+    "server": "## Mo\n## Di\nMilch\nEier\n",
+    "mine": "## Mo\n## Di\nMilch\nEier kochen\n",
+    "result": "## Mo\n## Di\nMilch\nEier kochen\n"
+  },
+  {
+    "name": "the server got a deletion: a word after it",
+    "base": "A\n\nErledigt.\n\nB\n\nC\n",
+    "server": "A\n\nB\n\nC\n",
+    "mine": "A\n\nB neu\n\nC\n",
+    "result": "A\n\nB neu\n\nC\n"
+  },
+  {
+    "name": "the server got a deletion: a paragraph after it",
+    "base": "A\n\nErledigt.\n\nB\n\nC\n",
+    "server": "A\n\nB\n\nC\n",
+    "mine": "A\n\nBrot.\n\nB\n\nC\n",
+    "result": "A\n\nBrot.\n\nB\n\nC\n"
+  },
+  {
+    "name": "the server got a deletion: a blank line after it",
+    "base": "A\n\nErledigt.\n\nB\n\nC\n",
+    "server": "A\n\nB\n\nC\n",
+    "mine": "A\n\n\nB\n\nC\n",
+    "result": "A\n\n\nB\n\nC\n"
+  },
+  {
+    "name": "the server got a deletion: a last paragraph after it",
+    "base": "A\n\nErledigt.\n\nB\n\nC\n",
+    "server": "A\n\nB\n\nC\n",
+    "mine": "A\n\nB\n\nC\n\nD.\n",
+    "result": "A\n\nB\n\nC\n\nD.\n"
+  },
+  {
+    "name": "the server got a part: one of three equal rows",
+    "base": "| Tag | Essen |\n|---|---|\n|  |  |\n|  |  |\n|  |  |\n",
+    "server": "| Tag | Essen |\n|---|---|\n|  |  |\n|  |  |\n| Mi | Reis |\n",
+    "mine": "| Tag | Essen |\n|---|---|\n| Mo | Suppe |\n|  |  |\n| Mi | Reis |\n",
+    "result": "| Tag | Essen |\n|---|---|\n| Mo | Suppe |\n|  |  |\n| Mi | Reis |\n"
+  },
+  {
+    "name": "the server got a part: one of four equal rows",
+    "base": "| Tag | Essen |\n|---|---|\n|  |  |\n|  |  |\n|  |  |\n|  |  |\n",
+    "server": "| Tag | Essen |\n|---|---|\n|  |  |\n|  |  |\n|  |  |\n| Do | Reis |\n",
+    "mine": "| Tag | Essen |\n|---|---|\n| Mo | Suppe |\n|  |  |\n|  |  |\n| Do | Reis |\n",
+    "result": "| Tag | Essen |\n|---|---|\n| Mo | Suppe |\n|  |  |\n|  |  |\n| Do | Reis |\n"
+  },
+  {
+    "name": "the server got a part: a word of one of two equal lines",
+    "base": "Di\nBrot kaufen\nBrot kaufen\nMo\nEnde\n",
+    "server": "Do\nBrot kaufen\nkaufen\nMo\nEnde\n",
+    "mine": "Do\nBrot kaufen\nkaufen\nMo\nneu\nEnde\n",
+    "result": "Do\nBrot kaufen\nkaufen\nMo\nneu\nEnde\n"
+  },
+  {
+    "name": "the server got a part: a word in one of several blank lines",
+    "base": "\n\n\n---\nTee\n\nEnde\n",
+    "server": "\n\n\n**---**\nTee\n\nneu\nEnde\n",
+    "mine": "Mo\n\n\n**---**\nTee\n\nneu\nEnde\n",
+    "result": "Mo\n\n\n**---**\nTee\n\nneu\nEnde\n"
+  },
+  {
+    "name": "the server got a part: the last of four equal lines",
+    "base": "Milch\nMilch\nMilch\nMilch\n",
+    "server": "Milch\nMilch\nMilch\nneu\n",
+    "mine": "Milch x\nMilch\nMilch\nneu\n",
+    "result": "Milch x\nMilch\nMilch\nneu\n"
+  },
+  {
+    "name": "the server got a part: the last of four empty boxes",
+    "base": "- [ ] \n- [ ] \n- [ ] \n- [ ] \n",
+    "server": "- [ ] \n- [ ] \n- [ ] \n- [ ] Brot\n",
+    "mine": "- [ ] Tee\n- [ ] \n- [ ] \n- [ ] Brot\n",
+    "result": "- [ ] Tee\n- [ ] \n- [ ] \n- [ ] Brot\n"
+  },
+  {
+    "name": "the server got a deletion: two of three equal lines go",
+    "base": "- [ ] Milch\n- [ ] Brot\n- [ ] Milch\n- [ ] Milch\n",
+    "server": "- [ ] Milch\n- [ ] Milch\n",
+    "mine": "- [ ] Milch\n",
+    "result": "- [ ] Milch\n"
+  },
+  {
+    "name": "the server got a deletion: a line in place of the rest",
+    "base": "- Milch\nBrot\n- Milch\n\n## Di\n",
+    "server": "- Milch\n\n## Di\n",
+    "mine": "- Milch\nEier\n",
+    "result": "- Milch\nEier\n"
   }
 ]

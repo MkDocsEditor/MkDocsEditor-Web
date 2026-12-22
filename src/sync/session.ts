@@ -3,6 +3,7 @@ import type { Diff } from 'diff-match-patch'
 import type { Ref } from 'vue'
 
 import type { AgentInfo } from './protocol'
+import { tokensOf } from './words'
 
 /**
  * The contract between the editor and a sync implementation.
@@ -254,9 +255,8 @@ const hasRemoved = (diffs: readonly Diff[]) => diffs.some(([op]) => op === DIFF_
  * only added, and no word counts as removed. Null when that is not so, or too much was added.
  */
 export function onlyInserts(before: string, after: string): Diff[] | null {
-  const tokens = (text: string) => text.match(/[\p{L}\p{Nd}\p{M}]+|[^\p{L}\p{Nd}\p{M}]/gu) ?? []
-  const old = tokens(before)
-  const now = tokens(after)
+  const old = tokensOf(before)
+  const now = tokensOf(after)
   if (now.length - old.length > MAX_INSERTED) return null
   let found = 0
   for (const token of now) if (token === old[found]) found++
@@ -284,6 +284,34 @@ export function onlyInserts(before: string, after: string): Diff[] | null {
   })
 }
 
+/** The most changed lines (of both texts) that `lineHunks` compares without a limit on the time. */
+const MAX_UNLIMITED_LINES = 4000
+
+/** The diff of whole lines, which takes as long as it needs without `until`. */
+function lineDiffs(before: string, after: string, until?: number): Diff[] {
+  const dmp = new DiffMatchPatch()
+  dmp.Diff_Timeout = 0
+  const { chars1, chars2, lineArray } = dmp.diff_linesToChars_(before, after)
+  if (until !== undefined) {
+    const same = dmp.diff_commonPrefix(chars1, chars2) + dmp.diff_commonSuffix(chars1, chars2)
+    // with a limit, the library takes a shortcut that can give a longer diff
+    if (chars1.length + chars2.length - 2 * same > MAX_UNLIMITED_LINES) {
+      dmp.Diff_Timeout = Math.max((until - performance.now()) / 1000, 0.001)
+    }
+  }
+  const lines = dmp.diff_main(chars1, chars2, false)
+  dmp.diff_charsToLines_(lines, lineArray)
+  return lines
+}
+
+/** The parts that differ, by lines, or null when they were not found by `until`. */
+export function lineHunks(before: string, after: string, until: number): Hunk[] | null {
+  if (performance.now() > until) return null
+  const diffs = lineDiffs(before, after, until)
+  if (performance.now() > until) return null
+  return hunksOf(diffs.map(([op, text]) => [op, linesOf(text).length]))
+}
+
 /**
  * Like `diffText`, for a merge, which has to tell the text that stayed from the text that changed:
  * a line that stayed is never part of a change, also when all around it is new. Takes as long as it
@@ -294,11 +322,7 @@ export function onlyInserts(before: string, after: string): Diff[] | null {
  */
 export function diffForMerge(before: string, after: string): TextChange[] {
   if (before === after) return []
-  const dmp = new DiffMatchPatch()
-  dmp.Diff_Timeout = 0
-  const { chars1, chars2, lineArray } = dmp.diff_linesToChars_(before, after)
-  const lines = dmp.diff_main(chars1, chars2, false)
-  dmp.diff_charsToLines_(lines, lineArray)
+  const lines = lineDiffs(before, after)
   const until = performance.now() + MERGE_SECONDS * 1000
   let diffs: Diff[] = []
   const compare = (removed: string, added: string) => {
@@ -336,26 +360,40 @@ export function diffForMerge(before: string, after: string): TextChange[] {
   return changesOf(inserts ?? diffs, before, after)
 }
 
-const linesOf = (text: string): string[] => text.split(/(?<=\n)/)
+/** The lines of `text`, each with its line break. */
+export const linesOf = (text: string): string[] => (text ? text.split(/(?<=\n)/) : [])
 
-export function changesOf(diffs: readonly Diff[], before: string, after: string): TextChange[] {
-  // the parts that differ, by where they are in both texts
-  const hunks: { fromA: number; toA: number; fromB: number; toB: number }[] = []
+/** A part that differs, by where it is in both texts, in characters or in lines. */
+export interface Hunk {
+  fromA: number
+  toA: number
+  fromB: number
+  toB: number
+}
+
+/** The parts that differ. `diffs` are what stayed and what changed, with the length of each. */
+function hunksOf(diffs: readonly (readonly [op: number, length: number])[]): Hunk[] {
+  const hunks: Hunk[] = []
   let a = 0
   let b = 0
-  for (const [op, text] of diffs) {
+  for (const [op, length] of diffs) {
     if (op === DIFF_EQUAL) {
-      a += text.length
-      b += text.length
+      a += length
+      b += length
       continue
     }
     const last = hunks.at(-1)
     const hunk =
       last && last.toA === a && last.toB === b ? last : { fromA: a, toA: a, fromB: b, toB: b }
     if (hunk !== last) hunks.push(hunk)
-    if (op === DIFF_DELETE) hunk.toA = a += text.length
-    else hunk.toB = b += text.length
+    if (op === DIFF_DELETE) hunk.toA = a += length
+    else hunk.toB = b += length
   }
+  return hunks
+}
+
+export function changesOf(diffs: readonly Diff[], before: string, after: string): TextChange[] {
+  const hunks = hunksOf(diffs.map(([op, text]) => [op, text.length]))
   const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff
   // a pair split at an edge: the whole pair is in the part
   for (const h of hunks) {
@@ -369,7 +407,7 @@ export function changesOf(diffs: readonly Diff[], before: string, after: string)
     }
   }
   // parts that grew into each other are one
-  const merged: typeof hunks = []
+  const merged: Hunk[] = []
   for (const h of hunks) {
     const last = merged.at(-1)
     if (last && h.fromA <= last.toA) {

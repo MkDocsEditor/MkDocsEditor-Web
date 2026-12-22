@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { onTop } from './onTop'
 import { rebaseChanges } from './rebase'
 import cases from './rebaseCases.json'
 import { applyChanges, diffForMerge } from './session'
@@ -382,6 +383,56 @@ describe('text that I only added', () => {
   })
 })
 
+describe('when both type words anywhere', () => {
+  it.each([
+    ['only that', false],
+    ['and I replace a line', true],
+  ])('keeps the words whole, and the lines nobody touched: %s', (_, isReplacing) => {
+    const names = ['Milch', 'Brot', 'Eier', 'Tee', 'Kaffee', 'Haus streichen', '']
+    for (let seed = 0; seed < 10_000; seed++) {
+      const random = randomNumbers(seed)
+      const typed: string[] = []
+      const word = () => {
+        const letters = Array.from({ length: 3 + random(5) }, () => 97 + random(26))
+        typed.push(String.fromCharCode(...letters) + typed.length)
+        return typed.at(-1)!
+      }
+      // with blank lines, and lines that are there twice
+      const page = Array.from({ length: 3 + random(6) }, (_, i) =>
+        `${names[random(names.length)]}${random(2) ? ` ${10 + i}` : ''}`.trim(),
+      )
+      const type = (lines: string[]) => {
+        for (let i = 1 + random(3); i > 0; i--) {
+          const at = random(lines.length)
+          const kind = random(3)
+          if (kind === 0) lines.splice(at, 0, word())
+          else lines[at] = (kind === 1 ? `${lines[at]} ${word()}` : `${word()} ${lines[at]}`).trim()
+        }
+        return lines
+      }
+      const start = [...page]
+      if (isReplacing) start[random(start.length)] = word()
+      const mine = type(start)
+      const theirs = type([...page])
+      const [base, local, target] = [page, mine, theirs].map((lines) => `${lines.join('\n')}\n`)
+      const result = rebased(base!, local!, target!)
+      const seen = JSON.stringify([base, local, target, result])
+      const words = new Set(result.split(/\s/))
+      expect(
+        typed.filter((x) => !words.has(x)),
+        `seed ${seed}: ${seen}`,
+      ).toEqual([])
+      const count = (lines: string[], line: string) => lines.filter((x) => x === line).length
+      const lost = page.filter((line) => {
+        const before = count(page, line)
+        const isUntouched = count(mine, line) === before && count(theirs, line) === before
+        return line && isUntouched && count(result.split('\n'), line) < before
+      })
+      expect(lost, `seed ${seed}: ${seen}`).toEqual([])
+    }
+  })
+})
+
 describe('text that both changed', () => {
   it('keeps a deleted line only when others put more than a word into it', () => {
     const base = 'erste Zeile\nzwete Zeile\ndritte Zeile\n'
@@ -489,5 +540,22 @@ describe('on a huge page', () => {
     expect(rebased(base, page('Text'), target)).toBe(
       page('Text').replace('2000 Text', '2000 (von Ben) Text'),
     )
+  })
+})
+
+describe('when the time runs out', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('does not take my text for the result, and keeps what others wrote', () => {
+    const base = 'eins\n\nzwei\n\ndrei\n'
+    const local = 'eins\n\ndrei neu\n'
+    const target = 'eins\n\ndrei\n'
+    expect(onTop(base, local, target)).not.toBeNull()
+    let now = 0
+    // each look at the clock is ten seconds later
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += 10_000))
+    expect(onTop(base, local, target)).toBeNull()
+    expect(rebased(base, local, `${target}Ben\n`)).toContain('Ben\n')
+    expect(rebased(base, local, target)).toBe(local)
   })
 })

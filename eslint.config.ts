@@ -120,7 +120,7 @@ const LARGE_FILES = {
   'src/editor/cursorGlide.ts': 680,
   'src/sync/automergeSession.ts': 1140,
   'src/sync/uploads.ts': 990,
-  'src/sync/rebase.ts': 570,
+  'src/sync/rebase.ts': 540,
   'src/sync/localPages.ts': 770,
   'src/stores/uploads.ts': 700,
   'src/sync/automergeSession.spec.ts': 3000,
