@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test'
 import type { Locator } from '@playwright/test'
 
+import { expect, test } from './fixtures'
 import { backendRequest, createDocument, login, testName, userPage } from './helpers'
 import { BACKEND_URL, USERS } from './ports'
 

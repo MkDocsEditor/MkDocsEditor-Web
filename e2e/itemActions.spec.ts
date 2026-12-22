@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from './fixtures'
 import { backendRequest, login, testName, emptyPage } from './helpers'
 
 type Item = { id: string; name: string }

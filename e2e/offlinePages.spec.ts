@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { Page, Route } from '@playwright/test'
 
+import { expect, test } from './fixtures'
 import {
   backendRequest,
   createDocument,
@@ -91,14 +91,25 @@ async function goOnline(page: Page): Promise<void> {
  */
 async function cutRegistrations(page: Page, how: 'block' | 'lose-answer' | { status: number }) {
   const pattern = '**/api/reservations/'
-  await page.context().route(pattern, async (route) => {
-    if (route.request().method() !== 'POST') return route.fallback()
+  let cut = true
+  const running = new Set<Promise<void>>()
+  const answer = async (route: Route) => {
     if (typeof how === 'object')
       return route.fulfill({ status: how.status, json: { code: 'test', message: 'Not now' } })
     if (how === 'lose-answer') await route.fetch()
     return route.abort()
+  }
+  await page.context().route(pattern, async (route) => {
+    if (!cut || route.request().method() !== 'POST') return route.fallback()
+    const answering = answer(route)
+    running.add(answering)
+    await answering
+    running.delete(answering)
   })
   return async () => {
+    // a registration under way is still cut: `unroute` would let it go through and fail its abort
+    cut = false
+    await Promise.all(running)
     await page.context().unroute(pattern)
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
   }
@@ -255,7 +266,7 @@ test('a taken name: both pages are kept, links of this browser follow, and the p
 test('a folder someone else created meanwhile: the folders merge, and the open one follows', async ({
   page,
 }, testInfo) => {
-  const name = testName('Gemeinsam', testInfo)
+  const name = testName('Gemeinsamer Ordner', testInfo)
   await login(page)
   await openFiles(page)
   await goOffline(page)
@@ -314,7 +325,7 @@ test('discarding: a page the server never saw goes, one it has already stays', a
 test('a page deleted on the server before this browser heard of it can be created again', async ({
   page,
 }, testInfo) => {
-  const name = testName('Geloescht', testInfo)
+  const name = testName('Offline geloescht', testInfo)
   await login(page)
   const restore = await cutRegistrations(page, 'lose-answer')
   await openFiles(page)
@@ -350,6 +361,9 @@ test('a second tab only reads a page that is not on the server yet, until the fi
 
   const second = await page.context().newPage()
   await second.goto(`/document/${id}`)
+  // the tab loads the app, the editor and Automerge first, which takes a busy machine longer than
+  // the 5 s of an `expect`; the message comes together with the text
+  await expect(second.locator('main')).toContainText('Eins.', { timeout: 30_000 })
   await expect(second.getByTestId('session-message')).toContainText('open in another tab')
   await second.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect.poll(() => editorText(second)).toContain('Eins.')
@@ -448,7 +462,7 @@ test('text typed while the answer is on its way arrives although the page is clo
 test('a refused page stays in the tree when its folder was renamed, and its notice discards it', async ({
   page,
 }, testInfo) => {
-  const name = testName('Umzug', testInfo)
+  const name = testName('Umzug offline', testInfo)
   const section = await newFolder(name)
   await login(page)
   await cutRegistrations(page, { status: 403 })

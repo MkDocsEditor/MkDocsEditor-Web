@@ -1,9 +1,9 @@
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 
-import { expect, test } from '@playwright/test'
 import type { Browser, TestInfo } from '@playwright/test'
 
+import { expect, test } from './fixtures'
 import { logout } from './accounts'
 import { backendBinary, createWiki, startBackend, TMP, writeConfig } from './backend'
 import type { RunningBackend } from './backend'
