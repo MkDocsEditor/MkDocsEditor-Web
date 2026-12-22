@@ -33,6 +33,7 @@ const timing = {
   persistMs: 1,
   reloadMs: 5,
   leftTextMs: 5,
+  storeFirstMs: 30_000,
   heartbeatMs: 50,
   // long enough for a busy machine: tests about these timeouts set short ones of their own
   timeoutMs: 30_000,
@@ -1228,6 +1229,98 @@ describe('Automerge session: other changes under the numbers of a stored copy', 
     return stored
   }
 
+  /** The text of all stored copies at the moment the server gets `edit`. */
+  function storedWhenSent(server: FakeSyncServer, store: OfflineStore, edit: string) {
+    let stored: Promise<(string | undefined)[]> | undefined
+    const receive = server.receive.bind(server)
+    server.receive = (socket, message) => {
+      receive(socket, message)
+      if (!server.text.includes(edit)) return
+      stored ??= store.keptKeys().then((kept) =>
+        Promise.all(
+          ['doc-1', ...kept].map(async (id) => {
+            const copy = await store.get(id)
+            return copy?.epoch === server.epoch ? content(copy) : undefined
+          }),
+        ),
+      )
+    }
+    return () => vi.waitFor(() => (expect(stored).toBeDefined(), stored!))
+  }
+
+  it.each([
+    ['another document of the same epoch', false],
+    ['a new epoch', true],
+  ])('stores edits that it applied to %s before it sends them', async (_, epoch) => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await killed(server, store, 'offline ')
+    if (epoch) server.restartWithNewEpoch('Neu\nText\ngespeichert\n')
+    const stored = storedWhenSent(server, store, 'offline ')
+    // the usual write comes too late
+    const second = client(server, 'anna', store, { timing: { persistMs: 60_000 } })
+    await online(second)
+    expect(await stored()).toEqual([server.text])
+    expect(server.text.match(/offline/g)).toHaveLength(1)
+  })
+
+  it('stores edits that another tab left of an older epoch before it sends them', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    let blocked = true
+    const gated = { ...store, claim: async (id: string) => (blocked ? null : store.claim(id)) }
+    const old = await killed(server, store, 'offline ')
+    server.restartWithNewEpoch('Neu\nText\ngespeichert\n')
+    const timing = { retryClaimMs: 0, persistMs: 60_000, flushMs: 20 }
+    const second = client(server, 'anna', gated, { timing })
+    await online(second)
+    expect((await store.get('doc-1'))!.epoch).toBe(old.epoch)
+    const stored = storedWhenSent(server, store, 'offline ')
+    blocked = false
+    second.insert('end', 'x')
+    expect((await stored())[0]).toContain('offline ')
+  })
+
+  it('stores edits typed beside the copy before it sends them, when they cannot be merged', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const beside = await killed(server, store, 'offline ')
+    await store.delete('doc-1')
+    // the page itself was stored since, with the edit that the text beside it lacks
+    const first = client(server, 'anna', store)
+    await online(first)
+    first.session.close()
+    await first.session.released
+    const listeners: ((id: string) => void)[] = []
+    const leftText = {
+      announce: () => undefined,
+      onAnnounced: (listener: (id: string) => void) => (listeners.push(listener), () => undefined),
+    }
+    const timing = { persistMs: 60_000 }
+    const second = client(server, 'anna', store, { timing, leftText })
+    await online(second)
+    await new Promise((r) => setTimeout(r, 30))
+    const stored = storedWhenSent(server, store, 'offline ')
+    await store.put({ ...beside, documentId: typedCopyId('doc-1', beside.actorId) })
+    listeners[0]!('doc-1')
+    expect((await stored())[0]).toBe(server.text)
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+  })
+
+  it.each([
+    ['is full', async () => false],
+    ['cannot be written', () => Promise.reject(new Error('disk'))],
+    ['does not answer', () => new Promise<never>(() => undefined)],
+  ])('sends them all the same when the disk %s', async (_, put) => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await killed(server, store, 'offline ')
+    const second = client(server, 'anna', { ...store, put }, { timing: { storeFirstMs: 50 } })
+    await online(second)
+    await vi.waitFor(() => expect(server.text).toContain('offline '))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+  })
+
   it('goes on under a new actor, which it tells, from the first edit', async () => {
     const server = new FakeSyncServer(A, 'Text\n')
     const store = memoryStore()
@@ -1487,6 +1580,17 @@ describe('Automerge session: records without an owner', () => {
     await vi.waitFor(() => expect(server.text).toBe('Hallo\nvon Anna\n'))
     await vi.waitFor(async () => expect(await raw.get('doc-1')).toBeUndefined())
     expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe('Hallo\nvon Anna\n')
+  })
+
+  it('sends its edits of an older epoch once the copy of the account is stored', async () => {
+    const server = new FakeSyncServer(A, 'Hallo\n')
+    const raw = memoryStore()
+    await olderRecord(server, raw)
+    server.restartWithNewEpoch('Neu\nHallo\n')
+    server.offline = false
+    open(server, 'anna', raw)
+    await vi.waitFor(() => expect(server.text).toBe('Neu\nHallo\nvon Anna\n'))
+    expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe(server.text)
   })
 
   /** `raw`, whose records without an owner cannot be read until `broken` is false. */

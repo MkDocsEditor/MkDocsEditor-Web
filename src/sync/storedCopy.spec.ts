@@ -44,6 +44,38 @@ describe('createStoredCopy', () => {
     expect(await store.claim('old')).not.toBeNull()
   })
 
+  it('writes a copy again that did not fit on the disk, so that what is in it can go', async () => {
+    vi.useFakeTimers()
+    const memory = memoryStore()
+    let full = true
+    const store: OfflineStore = {
+      ...memory,
+      persistent: true,
+      put: async (copy) => (await memory.put(copy), !full),
+    }
+    const beside = { ...contents, documentId: 'beside', savedAt: 1 }
+    await memory.put(beside)
+    const copy = setup(store)
+    await copy.open('doc')
+    copy.include(beside)
+    expect(await copy.persist()).toBe(false)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(await memory.get('beside')).toBeDefined()
+    full = false
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(await memory.get('beside')).toBeUndefined()
+
+    // not after the end
+    full = true
+    copy.include(beside)
+    await copy.persist()
+    copy.close()
+    await copy.released
+    const put = vi.spyOn(store, 'put')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(put).not.toHaveBeenCalled()
+  })
+
   for (const broken of ['delete', 'keptKeys'] as const) {
     it(`moves the claims to the new id when cleaning up the old one fails (${broken})`, async () => {
       const memory = memoryStore()
