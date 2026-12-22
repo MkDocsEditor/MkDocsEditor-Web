@@ -13,9 +13,11 @@ import { plural } from '@/services/names'
 import {
   cachedResourceObjectUrl,
   forgetLocalUrl,
+  holdVersions,
   isResourceLoaded,
   objectUrlBlob,
   resourceBlob,
+  resourceVersion,
   seedResourceUrl,
   setLocalBytes,
 } from '@/services/resourceUrls'
@@ -63,6 +65,9 @@ function replaceNeedsFile(resource: ResourceModel): string {
   const verb = openingKeepsBytes(resource) ? 'Open' : 'Download'
   return `${verb} the file once while online to replace it offline.`
 }
+
+/** What became of a replace; `failed` told the user why. */
+export type ReplaceOutcome = 'staged' | 'failed' | 'changed'
 
 /** Who inserts the link to the new files: the session of a page. */
 export interface LinkSource {
@@ -289,8 +294,9 @@ export const useUploadsStore = defineStore('uploads', () => {
     )
     onUploads({
       done(record, resource, blob, afterCancel) {
-        // the preview switches to the server's file without downloading it again
-        if (resource && blob) seedResourceUrl(resource, blob)
+        // the preview switches to the server's file without downloading it again; bytes that
+        // opening the file would not keep are not kept here either
+        if (resource && blob && openingKeepsBytes(resource)) seedResourceUrl(resource, blob)
         forgetLocalUrl(record.reservationId)
         if (afterCancel)
           useNotifyStore().push(
@@ -542,9 +548,10 @@ export const useUploadsStore = defineStore('uploads', () => {
   /**
    * The bytes of the version of a file the user sees, for the base of a replace: from what this
    * tab loaded already, else downloaded. Offline without them, a replace cannot say what it
-   * replaces, so it is refused.
+   * replaces, so it is refused. Null when the server has a newer version than `resource`: a
+   * download gets that one, which the user has not seen.
    */
-  async function currentBytes(resource: ResourceModel): Promise<Blob> {
+  async function currentBytes(resource: ResourceModel): Promise<Blob | null> {
     const model = loadedModelFile(resource)
     if (model) return new Blob([model])
     const cached = cachedResourceObjectUrl(resource)
@@ -556,7 +563,13 @@ export const useUploadsStore = defineStore('uploads', () => {
       }
     }
     try {
-      return await resourceBlob(resource)
+      const bytes = await resourceBlob(resource)
+      // a load that ran already may have asked before the download: once more then
+      const downloadedAt = Date.now()
+      for (let i = 0; i < 2 && (tree.loadedFrom ?? 0) < downloadedAt; i++) await tree.load()
+      const now = tree.get(resource.id)
+      const changed = now?.type === 'resource' && resourceVersion(now) !== resourceVersion(resource)
+      return changed ? null : bytes
     } catch (error) {
       if (!(error instanceof ApiError && error.isNetworkError)) throw error
       console.warn('mkdocseditor: could not download the version of a file to replace', error)
@@ -567,16 +580,27 @@ export const useUploadsStore = defineStore('uploads', () => {
   /**
    * Replaces a file with a new version (`docs/offline-resources.md` section 14): staged like any
    * upload, online too, with the hash of the version it replaces. The file keeps its name, id and
-   * links; it shows the new version at once. Resolves with whether it was staged.
+   * links; it shows the new version at once. `changed`: nothing happened, the server has a newer
+   * version than `resource`, which the tree shows now.
    */
-  async function replace(resource: ResourceModel, file: File): Promise<boolean> {
+  async function replace(resource: ResourceModel, file: File): Promise<ReplaceOutcome> {
+    // the version it replaces stays here until its hash is known
+    const release = holdVersions(resource)
+    try {
+      return await stageReplace(resource, file)
+    } finally {
+      release()
+    }
+  }
+
+  async function stageReplace(resource: ResourceModel, file: File): Promise<ReplaceOutcome> {
     const notify = useNotifyStore()
     if (file.size === 0) {
       notify.error(
         new MessageError(`“${file.name}” is empty: there is nothing to upload.`),
         'Empty file',
       )
-      return false
+      return 'failed'
     }
     const limit = await maxUploadBytes()
     if (limit !== null && file.size > limit) {
@@ -586,16 +610,21 @@ export const useUploadsStore = defineStore('uploads', () => {
         ),
         'File too large',
       )
-      return false
+      return 'failed'
     }
     // a replace not on the server yet is taken over: the server only knows the version before it
     const earlier = stagedReplace(resource.id)
     let base: string
     try {
-      base = earlier?.base?.sha256 ?? (await sha256Hex(await currentBytes(resource)))
+      if (earlier?.base) base = earlier.base.sha256
+      else {
+        const bytes = await currentBytes(resource)
+        if (!bytes) return 'changed'
+        base = await sha256Hex(bytes)
+      }
     } catch (error) {
       notify.error(error, `Could not replace “${resource.name}”`)
-      return false
+      return 'failed'
     }
     const offline = serverUnreachable()
     const blob = await shrinkImage(file)
@@ -619,12 +648,12 @@ export const useUploadsStore = defineStore('uploads', () => {
           ? `No room in this browser for the new version of “${resource.name}”`
           : `Could not replace “${resource.name}”`,
       )
-      return false
+      return 'failed'
     }
     if (earlier) await cancel(earlier.reservationId)
     await refresh()
     runSoon()
-    return true
+    return 'staged'
   }
 
   /** Why `resource` cannot be replaced now, or undefined. */

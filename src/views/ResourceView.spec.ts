@@ -6,7 +6,7 @@ import { defineComponent, h } from 'vue'
 import { ApiClient, setApiClient } from '@/api'
 import { showInTreeRequest } from '@/composables/showInTree'
 import { clearModels } from '@/services/models'
-import { clearResourceUrls } from '@/services/resourceUrls'
+import { clearResourceUrls, resourceObjectUrl } from '@/services/resourceUrls'
 import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
@@ -129,7 +129,7 @@ async function setup(id: string, { treeFirst = false } = {}) {
   })
   await useTreeStore().load()
   await flushPromises()
-  return { ...result, ...mock, tree }
+  return { ...result, ...mock, tree, pinia }
 }
 
 describe('ResourceView', () => {
@@ -177,6 +177,26 @@ describe('ResourceView', () => {
       'Download the file once while online to replace it offline.',
     )
     wrapper.unmount()
+  })
+
+  it('shows a large text file from the bytes a download left here', async () => {
+    const { wrapper, requests, pinia, tree } = await setup('r-log')
+    const downloads = () => requests.filter((r) => r.url.includes('/r-log/content/')).length
+    expect(downloads()).toBe(1)
+    wrapper.unmount()
+    const log = tree.resources.find((r) => r.id === 'r-log')!
+    await resourceObjectUrl(log)
+    expect(downloads()).toBe(2)
+    const again = await mountWithPlugins(WithDialogs, {
+      props: { id: 'r-log' },
+      initialPath: '/resource/r-log',
+      pinia,
+    })
+    await vi.waitFor(() =>
+      expect(again.wrapper.find('[data-testid="resource-preview"]').text()).toBe('Zeile 1'),
+    )
+    expect(downloads()).toBe(2)
+    again.wrapper.unmount()
   })
 
   it.each(['r-riesig', 'r-archiv'])('says why %s cannot be replaced offline', async (id) => {

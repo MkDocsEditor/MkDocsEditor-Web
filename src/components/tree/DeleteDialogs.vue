@@ -7,7 +7,7 @@ import type { TreeItem } from '@/api'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { useBreakWarning, useExternalBacklinks } from '@/components/references/backlinks'
 import { findReferences } from '@/markdown/references'
-import { cachedResourceObjectUrl } from '@/services/resourceUrls'
+import { cachedResourceObjectUrl, holdVersions } from '@/services/resourceUrls'
 import { useDeletesStore } from '@/stores/deletes'
 import { ITEM_LABELS } from '@/services/names'
 import { useItemActionsStore } from '@/stores/itemActions'
@@ -34,6 +34,13 @@ watch(
   () => actions.deleting,
   (item) => {
     if (item) shown.value = item
+  },
+)
+// deleting offline names the version the user saw: it stays, also when a newer one loads
+watch(
+  () => actions.deleting,
+  (item, _, onCleanup) => {
+    if (item?.type === 'resource') onCleanup(holdVersions(item))
   },
 )
 const deleteOpen = computed({
