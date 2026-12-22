@@ -481,4 +481,30 @@ describe('connectEvents', () => {
     expect(onAccessRequests.mock.calls).toEqual([[2]])
     connection.close()
   })
+
+  it('tries again when the browser refuses to open the websocket', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const sockets: FakeSocket[] = []
+    let refuse = true
+    const connection = connectEvents({
+      wsTicket: async () => ({ ticket: 't' }),
+      wsUrl: (path) => `ws://b${path}`,
+      createSocket: (url) => {
+        if (refuse) throw new DOMException('insecure', 'SecurityError')
+        const socket = new FakeSocket(url)
+        sockets.push(socket)
+        return socket
+      },
+      clientName: 'test',
+      onTreeChanged: vi.fn(),
+      onOnline: vi.fn(),
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(error).toHaveBeenCalledOnce()
+    refuse = false
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(sockets).toHaveLength(1)
+    connection.close()
+    error.mockRestore()
+  })
 })

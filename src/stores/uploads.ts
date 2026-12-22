@@ -274,9 +274,13 @@ export const useUploadsStore = defineStore('uploads', () => {
     // another tab staged a file: this one may hold the runner's lock
     uploadQueue().onChange(
       (remote) =>
-        void refresh().then((fresh) => {
-          if (remote && fresh) void run()
-        }),
+        void refresh()
+          .then((fresh) => {
+            if (remote && fresh) runSoon()
+          })
+          .catch((error: unknown) => {
+            console.warn('mkdocseditor: could not read the new files', error)
+          }),
     )
     onUploads({
       done(record, resource, blob, afterCancel) {
@@ -293,7 +297,7 @@ export const useUploadsStore = defineStore('uploads', () => {
       },
     })
     // "Use mine in the pages" is there: the delete of the copy the earlier replace left is queued
-    onReplaced(() => void useDeletesStore().run())
+    onReplaced(() => useDeletesStore().runSoon())
     // a newer version of the app in another tab: this one cannot keep files any more
     let toldOutdated = false
     onQueueOutdated(() => {
@@ -303,17 +307,17 @@ export const useUploadsStore = defineStore('uploads', () => {
         'A newer version of the wiki is open in another tab. Reload this tab to keep adding files.',
       )
     })
-    window.addEventListener('online', () => void run())
+    window.addEventListener('online', runSoon)
     // the browser can say `online` a moment before the server can be reached
     watch(
       () => useLiveStore().connectionLost,
       (lost) => {
-        if (!lost) void run()
+        if (!lost) runSoon()
       },
     )
     // back to this tab: what another tab gave up for lost while this one slept goes on
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') void run()
+      if (document.visibilityState === 'visible') runSoon()
     })
     // another account: its files, and the gate asks the server again
     watch(
@@ -322,7 +326,11 @@ export const useUploadsStore = defineStore('uploads', () => {
         reopenGate()
         reservationsKey = ''
         reservations.value = []
-        void refresh().then(run)
+        void refresh()
+          .then(run)
+          .catch((error: unknown) => {
+            console.warn('mkdocseditor: could not send the files of this account', error)
+          })
         void fetchReservations()
       },
     )
@@ -335,6 +343,7 @@ export const useUploadsStore = defineStore('uploads', () => {
       .catch((error: unknown) => console.warn('mkdocseditor: could not clean up uploads', error))
       .then(refresh)
       .then(run)
+      .catch((error: unknown) => console.warn('mkdocseditor: could not send the new files', error))
     void fetchReservations()
   }
 
@@ -345,6 +354,13 @@ export const useUploadsStore = defineStore('uploads', () => {
     if (key === toldRegistration) return
     toldRegistration = key
     useNotifyStore().error(error, 'The server did not take the new files')
+  }
+
+  /** `run` for timers and listeners: a failure is logged, the next event tries again. */
+  function runSoon(): void {
+    run().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not send the new files', error)
+    })
   }
 
   /** Registers and sends what is waiting; a call while it runs makes it run once more. */
@@ -380,9 +396,14 @@ export const useUploadsStore = defineStore('uploads', () => {
         sent.value = {}
         await refresh()
         if (outcome === 'failed' || outcome === 'offline')
-          retryTimer = setTimeout(() => void run(), RETRY_MS)
+          retryTimer = setTimeout(runSoon, RETRY_MS)
         // another tab sends: once it is done, whatever is left goes from here
-        if (outcome === 'busy') void runnerFree().then(() => run())
+        if (outcome === 'busy')
+          void runnerFree()
+            .then(run)
+            .catch((error: unknown) => {
+              console.warn('mkdocseditor: could not send the files after another tab', error)
+            })
       } while (again)
     })().finally(() => (running = null))
     return running
@@ -509,7 +530,7 @@ export const useUploadsStore = defineStore('uploads', () => {
       created.push(pendingResource(record))
     }
     await refresh()
-    void run()
+    runSoon()
     return created
   }
 
@@ -597,7 +618,7 @@ export const useUploadsStore = defineStore('uploads', () => {
     }
     if (earlier) await cancel(earlier.reservationId)
     await refresh()
-    void run()
+    runSoon()
     return true
   }
 
@@ -646,14 +667,14 @@ export const useUploadsStore = defineStore('uploads', () => {
         useNotifyStore().push('This version is not in this browser any more.')
     } catch (error) {
       console.warn('mkdocseditor: could not use the own version in the pages', error)
-      useNotifyStore().error(
-        error,
-        'Could not use your version',
-        () => void useMine(reservationId, copyPages),
-      )
+      useNotifyStore().error(error, 'Could not use your version', () => {
+        useMine(reservationId, copyPages).catch((failure: unknown) => {
+          console.warn('mkdocseditor: could not read the new files', failure)
+        })
+      })
     }
     await refresh()
-    void run()
+    runSoon()
   }
 
   /**
@@ -683,7 +704,7 @@ export const useUploadsStore = defineStore('uploads', () => {
   async function retry(reservationId: string): Promise<void> {
     await retryUpload(reservationId)
     await refresh()
-    void run()
+    runSoon()
   }
 
   /** Gives a file up; its links stay in the pages. */
@@ -745,6 +766,7 @@ export const useUploadsStore = defineStore('uploads', () => {
     askCancel: (resource: ResourceModel) => void (cancelling.value = resource),
     start,
     run,
+    runSoon,
     stage,
     retry,
     cancel,

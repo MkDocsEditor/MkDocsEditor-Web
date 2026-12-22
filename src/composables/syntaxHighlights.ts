@@ -59,7 +59,15 @@ export function useSyntaxHighlights(pages: () => { id: string; text: string }[])
     clearTimeout(timer)
     if (todo.length === 0) return
     highlighter ??= import('@/editor/syntaxSpans')
-    const { syntaxSpans } = await highlighter
+    let syntaxSpans: Highlighter['syntaxSpans']
+    try {
+      ;({ syntaxSpans } = await highlighter)
+    } catch (error) {
+      // the excerpts stay plain text; the next results try again, which some browsers may only do after a reload
+      highlighter = null
+      console.warn('mkdocseditor: could not load the syntax highlighting', error)
+      return
+    }
     const next = (i: number) => {
       if (mine !== run || i >= todo.length) return
       const { id, text } = todo[i]!

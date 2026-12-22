@@ -82,6 +82,16 @@ export default defineConfigWithVueTs(
   vueTsConfigs.recommended,
 
   {
+    // These two need the types of the whole project. A promise nobody waits for loses its error.
+    name: 'app/promises',
+    files: ['**/*.{vue,ts,mts,tsx}'],
+    rules: {
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/no-misused-promises': 'error',
+    },
+  },
+
+  {
     ...pluginVitest.configs.recommended,
     files: ['src/**/__tests__/*', 'src/**/*.spec.ts'],
   },
