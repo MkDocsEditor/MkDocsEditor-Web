@@ -662,7 +662,7 @@
     "base": "eins\nzwete\ndrei\n",
     "server": "eins\nzweite\ndrei\n",
     "mine": "eins\ndrei\nzwete\n",
-    "result": "eins\nidrei\nzwete\n"
+    "result": "eins\nzweite\ndrei\nzwete\n"
   },
   {
     "name": "part: the next insert goes behind the one that is a part of the other one",
@@ -697,7 +697,7 @@
     "base": "x\nRegen 10\nRegen 11\nEnde gut\n",
     "server": "x\nRegen 1077\nRegen 11\nEnde gut\n",
     "mine": "x x\nRegen 10\nx\nRegen 11\nEnde\n",
-    "result": "x x\nRegen 10\nx\n77Regen 11\nEnde\n"
+    "result": "x x\nRegen 10\nx\nRegen 1077\nRegen 11\nEnde\n"
   },
   {
     "name": "order: what continues the word before goes first",
@@ -767,7 +767,7 @@
     "base": "x\n10 Regen\n11 Regen\nEnde gut\n",
     "server": "x\n1077 Regen\n11 Regen\nEnde gut\n",
     "mine": "x x\n10 Regen\nx\n11 Regen\nEnde\n",
-    "result": "x x\n10 Regen\nx\n7711 Regen\nEnde\n"
+    "result": "x x\n10 Regen\nx\n1077 Regen\n11 Regen\nEnde\n"
   },
   {
     "name": "order: inside a word, when both rules disagree about the other one: mine first",
@@ -781,6 +781,48 @@
     "base": "Milch 10\n\nBrot 11\nEnde\nalt\n",
     "server": "Milch 77\n\nBrot 11\nEnde\nalt\n",
     "mine": "\nMilch 10\nbald\nBrot 11\nEnde\n",
-    "result": "\nMilch 77\nbald\nBrot 11\nEnde\n"
+    "result": "Milch 77\n\nMilch 10\nbald\nBrot 11\nEnde\n"
+  },
+  {
+    "name": "moved: a line that others changed stays with their change",
+    "base": "Einkauf\nMilch 10\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch 77\nBrot holen\nEier\n",
+    "mine": "Einkauf\nBrot holen\nEier\nMilch 10\n",
+    "result": "Einkauf\nMilch 77\nBrot holen\nEier\nMilch 10\n"
+  },
+  {
+    "name": "moved: a line into which others put a word",
+    "base": "Einkauf\nMilch kaufen\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch bald kaufen\nBrot holen\nEier\n",
+    "mine": "Einkauf\nBrot holen\nEier\nMilch kaufen\n",
+    "result": "Einkauf\nMilch bald kaufen\nBrot holen\nEier\nMilch kaufen\n"
+  },
+  {
+    "name": "moved: a line of which others changed the first word",
+    "base": "Einkauf\nMilch kaufen\nBrot holen\nEier\n",
+    "server": "Einkauf\nSahne kaufen\nBrot holen\nEier\n",
+    "mine": "Einkauf\nBrot holen\nEier\nMilch kaufen\n",
+    "result": "Einkauf\nSahne kaufen\nBrot holen\nEier\nMilch kaufen\n"
+  },
+  {
+    "name": "moved: a line that others changed, with a new one in its place",
+    "base": "Einkauf\nMilch 10\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch 77\nBrot holen\nEier\n",
+    "mine": "Einkauf\nKaffee\nBrot holen\nEier\nMilch 10\n",
+    "result": "Einkauf\nKaffee\nMilch 77\nBrot holen\nEier\nMilch 10\n"
+  },
+  {
+    "name": "moved: two lines, with a new line of others between them",
+    "base": "Einkauf\nMilch 10\nMehl 3\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch 10\nTee\nMehl 3\nBrot holen\nEier\n",
+    "mine": "Einkauf\nBrot holen\nEier\nMilch 10\nMehl 3\n",
+    "result": "Einkauf\nTee\nBrot holen\nEier\nMilch 10\nMehl 3\n"
+  },
+  {
+    "name": "part: a letter that goes on with a word is no part of the next word",
+    "base": "die\nEnde\n",
+    "server": "Papier\nEnde\n",
+    "mine": "Anna die gestern\nEnde\n",
+    "result": "Anna Papier gestern\nEnde\n"
   }
 ]

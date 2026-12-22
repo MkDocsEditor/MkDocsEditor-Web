@@ -286,12 +286,10 @@ function onlyInserts(before: string, after: string): Diff[] | null {
 
 /**
  * Like `diffText`, for a merge, which has to tell the text that stayed from the text that changed:
- * a line that stayed is never part of a change, also when all around it is new. Only blank lines
- * between removed and new ones are compared together with those, as they may not be the same ones:
- * else a line next to them could count as removed and typed again. Takes as long as it needs for
- * the lines (seconds when no line of a huge page stayed). Changed lines are compared by characters,
- * each with the one in its place when there are as many as before; they count as changed as a whole
- * when that takes too long. When all words of a changed part, or of the whole text, are still there
+ * a line that stayed is never part of a change, also when all around it is new. Takes as long as it
+ * needs for the lines (seconds when no line of a huge page stayed). Changed lines are compared by
+ * characters, each with the one in its place when there are as many as before; they count as changed
+ * as a whole when that takes too long. When all words of a changed part, or of the whole text, are still there
  * in the same order, no word in it counts as removed (`onlyInserts`).
  */
 export function diffForMerge(before: string, after: string): TextChange[] {
@@ -324,32 +322,15 @@ export function diffForMerge(before: string, after: string): TextChange[] {
     removed = []
     added = []
   }
-  /** Changes with nothing but blank lines between them. */
-  let group: Diff[] = []
-  const compareGroup = () => {
-    const last = group.map(([op]) => op !== DIFF_EQUAL).lastIndexOf(true)
-    const isMixed = [DIFF_DELETE, DIFF_INSERT].every((kind) => group.some(([op]) => op === kind))
-    group.forEach(([op, text], i) => {
-      if (op === DIFF_EQUAL && (!isMixed || i > last)) {
-        compareLines()
-        diffs.push([op, text])
-        return
-      }
-      if (op !== DIFF_INSERT) removed = removed.concat(linesOf(text))
-      if (op !== DIFF_DELETE) added = added.concat(linesOf(text))
-    })
-    compareLines()
-    group = []
-  }
-  for (const diff of lines) {
-    const [op, text] = diff
-    if (op !== DIFF_EQUAL || (group.length > 0 && !text.trim())) group.push(diff)
+  for (const [op, text] of lines) {
+    if (op === DIFF_DELETE) removed = removed.concat(linesOf(text))
+    else if (op === DIFF_INSERT) added = added.concat(linesOf(text))
     else {
-      compareGroup()
-      diffs.push(diff)
+      compareLines()
+      diffs.push([op, text])
     }
   }
-  compareGroup()
+  compareLines()
   // a wrong one of several equal lines may count as the one that stayed
   const inserts = hasRemoved(diffs) ? onlyInserts(before, after) : null
   return changesOf(inserts ?? diffs, before, after)

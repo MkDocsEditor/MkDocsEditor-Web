@@ -79,6 +79,10 @@ function goesFirst(base: string, at: number, mine: string, theirs: string): bool
   return forTheirs > forMine
 }
 
+/** Whether `change` only puts lines between others. */
+const isNewLine = (base: string, { from, to, insert }: TextChange) =>
+  from === to && insert.endsWith('\n') && (from === 0 || base[from - 1] === '\n')
+
 /** What keeps two versions of the same words apart, `mine` right before `theirs`. */
 function separator(mine: string, theirs: string): string {
   if (!mine || !theirs || /\s$/.test(mine) || /^\s/.test(theirs)) return ''
@@ -301,13 +305,16 @@ interface Common {
  * inside an emoji: there, both have halves of others at their ends, which can be equal by chance.
  */
 function commonInsert(base: string, mine: Insert, theirs: Insert): Common | null {
-  const shorter = mine.insert.length < theirs.insert.length ? mine : theirs
+  const isMineShorter = mine.insert.length < theirs.insert.length
+  const shorter = isMineShorter ? mine : theirs
   // white space alone does not tell that it is the same text
   if (!shorter.insert.trim()) return null
   for (let at = Math.max(mine.from, theirs.from); at <= Math.min(mine.to, theirs.to); at++) {
     if (/^[\ud800-\udbff][\udc00-\udfff]$/.test(base.slice(Math.max(at - 1, 0), at + 1))) continue
     const own = rotated(mine.insert, at - mine.from)
     const part = rotated(theirs.insert, at - theirs.from)
+    // letters that go on with a word are no part of text next to it: "die" to "dier" and "die gern"
+    if (isMineShorter ? goesFirst(base, at, part, own) : goesFirst(base, at, own, part)) continue
     if (part.includes(own)) return { at, part, before: '', after: '' }
     const start = own.indexOf(part)
     if (start < 0) continue
@@ -385,8 +392,10 @@ function withoutKnown(
  *   break when one of them has one. So do several versions of others in one replacement.
  * - Only text of `synced` is removed. What others inserted into it stays, after the new text. But a
  *   word or less goes with the text on both sides of it that is only removed: a deleted line leaves
- *   no corrected typo behind. Not when the words around it are in the new text: then the line was
- *   moved, or the diff took a wrong one of several equal lines for the one that stayed.
+ *   no corrected typo behind. When the words around a change are in the new text, the line was
+ *   moved, or the diff took a wrong one of several equal lines for the one that stayed: then the
+ *   whole line stays with the change, as far as it was removed. A line that is there twice is
+ *   better than a part of it in another line.
  *
  * Known limits, as nothing tells who typed what `target` has: the same edit of two people in the
  * same place counts once. That is right for a line in a list, but when both add an "I" to the tally
@@ -448,11 +457,26 @@ export function rebaseChanges(
     /** The version that the next one comes to stand behind. */
     let version = { text: change.insert, mine: true }
     let position = change.from
+    /** The end of the last removed line that stays, as others changed it. */
+    let kept = 0
     for (; i < others.length && others[i]!.from < change.to; i++) {
       const other = others[i]!
+      if (other.from < kept) {
+        position = Math.max(position, other.to)
+        continue
+      }
       const enclosed = !change.insert && other.from > change.from && other.to < change.to
       const at = position + shifts[i]!
-      if (enclosed && isFragment(other.insert) && !isTypedAgain(other, change)) {
+      const isWithin = other.from >= change.from && other.to <= change.to
+      if (isWithin && !isNewLine(base, other) && isTypedAgain(other, change)) {
+        const start = Math.max(position, base.slice(0, other.from).lastIndexOf('\n') + 1)
+        if (insert && version.mine && !insert.endsWith('\n')) insert += '\n'
+        if (start > position) removed.push({ at, length: start - position, insert: '' })
+        kept = Math.min(change.to, base.indexOf('\n', other.to) + 1 || base.length)
+        position = kept
+        continue
+      }
+      if (enclosed && isFragment(other.insert)) {
         const length = other.from - position + other.insert.length
         removed.push({ at, length, insert: '' })
       } else {
