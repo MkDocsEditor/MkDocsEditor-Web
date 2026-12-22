@@ -11,11 +11,15 @@ import { WEB_PORT, webPort, WORKERS } from './e2e/ports'
  */
 export default defineConfig({
   testDir: './e2e',
-  fullyParallel: false,
+  // Tests of one file run on several workers, and in CI on several machines, in any order. So a test
+  // creates what it needs (`testName`) and relies on no other. Tests that do depend on each other
+  // need `test.describe.configure({ mode: 'serial' })`.
+  fullyParallel: true,
   workers: WORKERS,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',
+  // CI runs the tests in shards and merges their blob reports into one HTML report
+  reporter: process.env.CI ? [['github'], ['blob']] : 'list',
   globalSetup: './e2e/global-setup.ts',
   timeout: 60_000,
   use: {

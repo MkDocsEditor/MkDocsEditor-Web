@@ -55,7 +55,7 @@ test('the open folder and the open page have their own actions', async ({ page }
 
 test('a right click in the tree opens the actions of an entry', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === 'phone', 'the tree is a drawer there, without a mouse')
-  const base = testName('Baum', testInfo)
+  const base = testName('Rechtsklick', testInfo)
   await folderWithPage(base)
   await login(page)
 

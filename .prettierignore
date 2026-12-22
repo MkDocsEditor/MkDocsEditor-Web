@@ -3,6 +3,7 @@ coverage
 node_modules
 package-lock.json
 playwright-report
+blob-report
 test-results
 public
 .github/ISSUE_TEMPLATE

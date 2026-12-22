@@ -297,7 +297,8 @@ origin; the app server passes that on to the backend on port `17414`, as the rev
 in production. The extra backends are reached directly, as `http://localhost:<port>/api`, like a
 backend on a host of its own.
 
-Test files run in parallel. Every worker has its own backend, wiki and users, and its own port
+Tests run in parallel and in any order, also those of one file, so a test never relies on another
+one. Every worker has its own backend, wiki and users, and its own port
 of the app: the first worker uses the ports above, the next one `17415` and `4175`, and so on.
 
 | Variable           | Default            | Meaning                                                     |
@@ -309,7 +310,10 @@ of the app: the first worker uses the ports above, the next one `17415` and `417
 | `E2E_WEB_PORT`     | `4174`             | Port of the app under test of the first worker              |
 | `E2E_WORKERS`      | `4`                | How many workers run at once                                |
 
-CI runs the same tests against the backend's `master`.
+CI runs the same tests against the backend's `master`, split over four machines. The artifact
+`e2e-report` of a run has one report of all of them and the backend log of each. The shares are in
+`PWTEST_SHARD_WEIGHTS` in `.github/workflows/ci.yml`: when one shard takes much longer than the
+others, lower its number.
 
 ### Known issues
 

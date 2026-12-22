@@ -212,7 +212,7 @@ test('shows a 3D model that can be turned, and turned back', async ({ page }, te
 
 test('a link to a file in a page goes to the page of the file', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', 'the same on every screen')
-  const folder = await createFolder(testName('Verlinkt', testInfo))
+  const folder = await createFolder(testName('Verlinkte Datei', testInfo))
   const file = await uploadResource(folder.id, 'Liste.txt', 'Mehl\nZucker\n', 'text/plain')
   const doc = { id: await createDocument('Einkauf', { parent: folder.id }) }
   await login(page)
