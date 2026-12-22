@@ -92,6 +92,7 @@ export function memoryStore(): OfflineStore {
 
 const ACCOUNT_PREFIX = 'account:'
 const REFUSED_PREFIX = 'refused:'
+const TYPED_SUFFIX = '.typed'
 
 /**
  * Where a copy goes that was set aside: its actor was refused, or a new epoch could not take in
@@ -101,10 +102,18 @@ export function refusedCopyId(documentId: string, actorId: string): string {
   return `${REFUSED_PREFIX}${actorId}:${documentId}`
 }
 
-/** The actor and document of an id from `refusedCopyId`, or null for any other id. */
+/**
+ * Where a session keeps its edits while the record of the page cannot be read. "Kept copies" shows
+ * it too, but its key is its own: the session deletes it, and never a copy it set aside for good.
+ */
+export function typedCopyId(documentId: string, actorId: string): string {
+  return refusedCopyId(documentId, `${actorId}${TYPED_SUFFIX}`)
+}
+
+/** The actor (with the suffix of `typedCopyId`) and document of an id of a copy set aside, or null for any other id. */
 export function parseRefusedCopyId(id: string): { actorId: string; documentId: string } | null {
   if (!id.startsWith(REFUSED_PREFIX)) return null
-  // the actor id is hex, so the first colon ends it; the document id may have colons itself
+  // the actor id has no colon, so the first one ends it; the document id may have colons itself
   const rest = id.slice(REFUSED_PREFIX.length)
   const colon = rest.indexOf(':')
   return colon < 0 ? null : { actorId: rest.slice(0, colon), documentId: rest.slice(colon + 1) }

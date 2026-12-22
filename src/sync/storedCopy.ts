@@ -1,4 +1,10 @@
-import { movedSafely, moveKeptCopies, refusedCopyId } from './offlineStore'
+import {
+  movedSafely,
+  moveKeptCopies,
+  parseRefusedCopyId,
+  refusedCopyId,
+  typedCopyId,
+} from './offlineStore'
 import type { OfflineStore, StoredCopy } from './offlineStore'
 
 export interface StoredCopyOptions {
@@ -61,7 +67,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
   let unreadable = false
   /** Whether the last write outlives this tab; until there is one, it is expected to. */
   let lastDurable = true
-  /** Where edits go meanwhile (`refusedCopyId`), so that closing the tab does not lose them. */
+  /** Where edits go meanwhile (`typedCopyId`), so that closing the tab does not lose them. */
   let asideId: string | null = null
   let asideDurable = false
   /** The record a copy was moved from while the disk was full; it goes with the next write. */
@@ -97,7 +103,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
     const copy = options.snapshot()
     if (!copy) return
     if (options.unsynced?.() !== true) return dropLeftovers()
-    const id = refusedCopyId(options.documentId(), copy.actorId)
+    const id = typedCopyId(options.documentId(), copy.actorId)
     const before = asideId
     asideId = id
     asideDurable = await options.store.put({ ...copy, documentId: id, savedAt: Date.now() })
@@ -337,11 +343,23 @@ export function createStoredCopy(options: StoredCopyOptions) {
     ): Promise<boolean | null> {
       const copy = snapshot
       if (!copy) return null
-      return options.store.put({
+      // the same edits as in the copy beside the record: that one goes only once these are stored
+      const typed = asideId
+      const same =
+        typed !== null &&
+        parseRefusedCopyId(typed)?.actorId ===
+          parseRefusedCopyId(typedCopyId(storedId, copy.actorId))?.actorId
+      if (same) {
+        asideId = null
+        asideDurable = false
+      }
+      const durable = await options.store.put({
         ...copy,
         documentId: refusedCopyId(storedId, copy.actorId),
         savedAt: Date.now(),
       })
+      if (same && movedSafely(options.store, durable) && asideId !== typed) await remove(typed)
+      return durable
     },
     watchPage(): void {
       globalThis.addEventListener?.('pagehide', persistPending)

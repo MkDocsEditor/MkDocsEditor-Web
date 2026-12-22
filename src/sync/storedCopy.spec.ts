@@ -107,6 +107,9 @@ describe('createStoredCopy', () => {
       expect(await copy.moveTo('new', (await store.claim('new'))!)).toBe(false)
       expect(copy.isStoredAs('new')).toBe(true)
       expect(await memory.get('old')).toBeDefined()
+      // a write that is only in memory does not replace it either
+      await copy.persist()
+      expect(await memory.get('old')).toBeDefined()
       state.full = false
       await copy.persist()
       expect(await memory.get('old')).toBeUndefined()

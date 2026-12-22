@@ -8,7 +8,14 @@ import { loadAutomerge } from './automerge'
 import type { Automerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import { rebaseChanges } from './rebase'
-import { accountStore, keptCopies, memoryStore, refusedCopyId, unownedStore } from './offlineStore'
+import {
+  accountStore,
+  keptCopies,
+  memoryStore,
+  refusedCopyId,
+  typedCopyId,
+  unownedStore,
+} from './offlineStore'
 import type { OfflineStore } from './offlineStore'
 import type { DocumentSession, TextChange } from './session'
 import { applyChanges } from './session'
@@ -22,6 +29,7 @@ const timing = {
   flushMs: 1,
   presenceMs: 1,
   persistMs: 1,
+  reloadMs: 5,
   heartbeatMs: 50,
   // long enough for a busy machine: tests about these timeouts set short ones of their own
   timeoutMs: 30_000,
@@ -51,13 +59,14 @@ function client(
     onRenamed?: (id: string) => void
     timing?: Partial<typeof timing>
     features?: readonly string[]
+    automerge?: typeof Automerge
   } = {},
 ) {
   const session = createAutomergeSession({
     documentId: options.documentId ?? server.documentId,
     onRenamed: options.onRenamed,
     features: Promise.resolve(options.features ?? []),
-    automerge: A,
+    automerge: options.automerge ?? A,
     api: server.api(username),
     store,
     createSocket: server.socketFactory,
@@ -1742,6 +1751,74 @@ describe('Automerge session: a stored copy that cannot be used', () => {
     expect(await store.keptKeys()).toEqual([])
     expect(content((await store.get('doc-1'))!)).toBe('Text\nnicht verloren\n')
   })
+
+  for (const durable of [true, false]) {
+    it(`keeps the text stored beside it when the server refuses the actor (${durable ? 'stored' : 'the disk is full by then'})`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      await offlineEdit(server, store)
+      const { failing } = unreadableStore(store)
+      const second = client(server, 'anna', {
+        ...failing,
+        put: async (copy) => {
+          // a full disk takes only what is there already
+          if (!durable && !copy.documentId.includes('.typed:')) return false
+          await store.put(copy)
+          return true
+        },
+      })
+      await online(second)
+      server.offline = true
+      server.disconnectAll()
+      await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+      second.insert(0, 'offline ')
+      await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+      const typed = (await store.get((await store.keptKeys())[0]!))!
+      server.foreignActors.add(typed.actorId)
+      server.offline = false
+      await vi.waitFor(() => expect(second.session.getText()).toBe('Text\n'))
+      await online(second)
+      second.insert('end', 'x')
+      await vi.waitFor(() => expect(server.text).toBe('Text\nx'))
+      second.session.close()
+      await second.session.released
+      const keys = await store.keptKeys()
+      expect(keys).toEqual([
+        durable ? refusedCopyId('doc-1', typed.actorId) : typedCopyId('doc-1', typed.actorId),
+      ])
+      expect(content((await store.get(keys[0]!))!)).toBe('offline Text\n')
+    })
+  }
+
+  for (const when of ['at the start', 'when it gets the claim later']) {
+    it(`does not take one failure to load a copy for damage (${when})`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      const stored = await offlineEdit(server, store)
+      let blocked = when !== 'at the start'
+      let failures = 1
+      const gated = { ...store, claim: async (id: string) => (blocked ? null : store.claim(id)) }
+      const load = A.load
+      const flaky = {
+        ...A,
+        load: ((bytes: Uint8Array, options: never) => {
+          if (bytes.length === stored.bytes.length && failures-- > 0) throw new Error('no memory')
+          return load(bytes, options)
+        }) as typeof A.load,
+      } as typeof Automerge
+      const second = client(server, 'anna', gated, {
+        automerge: flaky,
+        timing: { retryClaimMs: 0 },
+      })
+      await online(second)
+      blocked = false
+      second.insert(0, 'neu ')
+      await vi.waitFor(() => expect(server.text).toBe('neu Text\nnicht verloren\n'))
+      expect(failures).toBeLessThan(1)
+      expect(await store.keptKeys()).toEqual([])
+      expect(second.session.status.value.message).toBeUndefined()
+    })
+  }
 
   it('says it also when it starts without the server', async () => {
     const server = new FakeSyncServer(A, 'Text\n')

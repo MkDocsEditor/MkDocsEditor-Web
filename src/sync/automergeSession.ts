@@ -120,6 +120,8 @@ const DEFAULT_TIMING = {
   flushMs: 50,
   presenceMs: 100,
   persistMs: 300,
+  /** A stored copy that Automerge cannot load is loaded again after this, before it counts as damaged. */
+  reloadMs: 1_000,
   authorshipRefetchMs: 3_000,
   backoffMs: [500, 1_000, 2_000, 5_000, 10_000, 15_000],
   /** The least wait after the server closed with `1013` (`rate-limited`). */
@@ -621,10 +623,28 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   /** `mergeStoredCopy` or `adoptLate` for a copy that came late, and may be damaged. */
   async function takeLate(existing: StoredCopy): Promise<boolean> {
     try {
-      return await (doc ? mergeStoredCopy(existing) : adoptLate(existing))
+      await loadTwice(() => void A.load<DocContent>(existing.bytes))
     } catch (error) {
       console.error('mkdocseditor: could not load the local copy', error)
-      return keepDamaged(existing)
+      return closed ? false : keepDamaged(existing)
+    }
+    if (closed) return false
+    // only the server can tell whose it is, and it answered for this session meanwhile
+    if (doc && copy.isUnowned) throw new Error('the copy without an owner came too late')
+    return doc ? mergeStoredCopy(existing) : adoptLate(existing)
+  }
+
+  /**
+   * Runs `load`, and once more after a pause when it fails: one failure (no memory, for example)
+   * does not mean that the bytes are damaged. The first step of `load` has to be the loading.
+   */
+  async function loadTwice(load: () => void): Promise<void> {
+    try {
+      load()
+    } catch (error) {
+      console.warn('mkdocseditor: could not load the local copy, trying again', error)
+      await new Promise((resolve) => setTimeout(resolve, timing.reloadMs))
+      if (!closed) load()
     }
   }
 
@@ -1052,9 +1072,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     let stored: StoredCopy | undefined
     try {
       stored = await copy.open(documentId)
-      if (stored && !closed) {
-        adoptStoredCopy(stored)
-        if (!isPlaceholderEpoch(epoch)) noteUnsent()
+      const found = stored
+      if (found && !closed) {
+        await loadTwice(() => adoptStoredCopy(found))
+        if (!closed && !isPlaceholderEpoch(epoch)) noteUnsent()
       } else if (!stored && !copy.claimed && !closed) {
         // another tab holds the copy: a page the server does not have yet is only there
         const other = await options.store.get(documentId)
