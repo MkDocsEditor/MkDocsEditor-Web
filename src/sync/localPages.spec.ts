@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
 import type { ReservationResult } from '@/api'
@@ -653,6 +653,42 @@ describe('pages created in this browser', () => {
       finalPath: 'Seiten/Seite.md',
     })
   })
+
+  for (const [answer, late] of [
+    ['a refusal', { state: 'rejected', reason: 'parent-missing', path: undefined }],
+    ['a refusal for now', { state: 'rejected', reason: 'quota', path: undefined }],
+    ['the refusal of the whole call', null],
+  ] as const) {
+    it(`ignores ${answer} that comes after the page got another path`, async () => {
+      const folder = await createLocalFolder('site')
+      await pageQueue().patch(folder.reservationId, { state: 'rejected', reason: 'blocked' })
+      const page = await createLocalPage('site/Seite.md', store)
+      let answerNow!: () => void
+      const waiting = new Promise<void>((resolve) => (answerNow = resolve))
+      let asked = false
+      const mock = createFetchMock({
+        'POST /reservations/': async () => {
+          asked = true
+          await waiting
+          return late
+            ? json({ results: [{ reservationId: page.reservationId, ...late }] })
+            : json({ message: 'Nope' }, 400)
+        },
+      })
+      setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+      const registering = registerPages('Firefox', store)
+      await vi.waitFor(() => expect(asked).toBe(true))
+      await renamePage(folder.reservationId, 'Seiten')
+      answerNow()
+      await registering
+      const record = (await pageQueue().get(page.reservationId))!
+      expect(record).toMatchObject({ state: 'staged', path: 'Seiten/Seite.md' })
+      expect(record.reason).toBeUndefined()
+      serve()
+      await registerPages('Firefox', store)
+      expect((await pageQueue().get(page.reservationId))!.finalPath).toBe('Seiten/Seite.md')
+    })
+  }
 
   it('applies an answer only to a copy that still has the placeholder', async () => {
     serve()

@@ -497,7 +497,7 @@ export async function registerPages(
       const reason = error.status === 403 ? 'not-allowed' : 'refused'
       for (const { record } of batch)
         await update(record.reservationId, (r) =>
-          r.state === 'staged' ? { state: 'rejected', reason, message: error.message } : null,
+          isAsSent(r, record) ? { state: 'rejected', reason, message: error.message } : null,
         )
       continue
     }
@@ -512,6 +512,14 @@ export async function registerPages(
       }
     }
   }
+}
+
+/**
+ * Whether a refusal of `sent` still concerns the item: after a rename (of the folder around it, for
+ * example) it goes again under the new path, and the late answer is about the old one.
+ */
+function isAsSent(now: StagedPage, sent: StagedPage): boolean {
+  return now.state === 'staged' && now.path === sent.path
 }
 
 async function apply(
@@ -554,12 +562,12 @@ async function apply(
   if (LATER_REASONS.includes(reason)) {
     // the server says that it does not have it
     await update(record.reservationId, (r) =>
-      r.state === 'staged' ? { reason, message, sent: undefined } : null,
+      isAsSent(r, record) ? { reason, message, sent: undefined } : null,
     )
     return
   }
   await update(record.reservationId, (r) =>
-    r.state === 'staged' ? { state: 'rejected', reason, message } : null,
+    isAsSent(r, record) ? { state: 'rejected', reason, message } : null,
   )
 }
 
