@@ -266,6 +266,13 @@
     "result": "eins zwei\nneu\nneu mehr\nvier\n"
   },
   {
+    "name": "part: the rest of an insert stays behind a line that both changed",
+    "base": " \n\n",
+    "server": "aaa\nb\n",
+    "mine": "\nb\n",
+    "result": "aaa\nb\n"
+  },
+  {
     "name": "both: both replaced the same word",
     "base": "Ich mag Birne.",
     "server": "Ich mag Banane.",

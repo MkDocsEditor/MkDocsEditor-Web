@@ -164,25 +164,26 @@ function withWhole(
   changes: readonly TextChange[],
   words: readonly Range[],
 ): TextChange[] {
-  const ranges: Range[] = []
+  const ranges: (Range & { changes: TextChange[] })[] = []
   let i = 0
-  for (const { from, to } of changes) {
-    const range = { from, to }
-    while (i < words.length && words[i]!.to < from) i++
-    for (let j = i; j < words.length && words[j]!.from <= to; j++) {
+  for (const change of changes) {
+    const range = { from: change.from, to: change.to, changes: [change] }
+    while (i < words.length && words[i]!.to < change.from) i++
+    for (let j = i; j < words.length && words[j]!.from <= change.to; j++) {
       range.from = Math.min(range.from, words[j]!.from)
       range.to = Math.max(range.to, words[j]!.to)
     }
     const last = ranges.at(-1)
-    if (last && range.from <= last.to) last.to = range.to
-    else ranges.push(range)
+    // an insert right behind removed text stays on its own: others may have changed that text
+    if (last && range.from < last.to) {
+      last.to = range.to
+      last.changes.push(change)
+    } else ranges.push(range)
   }
-  let next = 0
-  return ranges.map(({ from, to }) => {
+  return ranges.map(({ from, to, changes }) => {
     let insert = ''
     let position = from
-    for (; next < changes.length && changes[next]!.to <= to; next++) {
-      const change = changes[next]!
+    for (const change of changes) {
       insert += base.slice(position, change.from) + change.insert
       position = change.to
     }
