@@ -299,6 +299,46 @@ describe('text of which the server has a part', () => {
   })
 })
 
+describe('text that I only added', () => {
+  it.each([
+    ['blank lines', ['']],
+    ['equal lines', ['x', '---', '']],
+  ])('takes nothing of others with it, in random lists with %s', (_, fill) => {
+    const items = ['Milch', 'Brot kaufen', 'Haus streichen', 'Regen']
+    const words = ['bald', 'morgen', 'zusammen', ...fill]
+    for (let seed = 0; seed < 10_000; seed++) {
+      const random = randomNumbers(seed)
+      const page = Array.from({ length: 2 + random(5) }, (_, i) => [
+        ...(random(2) ? [fill[random(fill.length)]!] : []),
+        `${items[random(items.length)]} ${10 + i}`,
+      ]).flat()
+      page.push(...fill.slice(random(fill.length + 1)))
+      const mine = [...page]
+      for (let i = 1 + random(4); i > 0; i--) {
+        const word = words[random(words.length)]!
+        const at = random(mine.length)
+        const line = mine[at]!.split(' ')
+        if (random(2)) mine.splice(at, 0, word)
+        else {
+          line.splice(random(line.length + 1), 0, word)
+          mine[at] = line.join(' ').trim()
+        }
+      }
+      // the other one changes one number
+      const numbered = page.flatMap((line, i) => (/ 1\d$/.test(line) ? [i] : []))
+      const at = numbered[random(numbered.length)]!
+      const theirs = [...page]
+      theirs[at] = random(2) ? `${page[at]}77` : page[at]!.replace(/ 1\d$/, ' 77')
+      const [base, local, target] = [page, mine, theirs].map((lines) => `${lines.join('\n')}\n`)
+      const [before] = / \d+$/.exec(page[at]!)!
+      const [after] = / \d+$/.exec(theirs[at]!)!
+      // in one piece, in its line, and all else as I typed it
+      const wanted = local!.replace(new RegExp(`${before}\\b`), after)
+      expect(rebased(base!, local!, target!), `seed ${seed}: ${base}`).toBe(wanted)
+    }
+  })
+})
+
 describe('text that both changed', () => {
   it('keeps an insert of a word or less only outside of a deletion', () => {
     const base = 'erste Zeile\nzwete Zeile\ndritte Zeile\n'

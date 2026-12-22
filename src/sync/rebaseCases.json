@@ -635,5 +635,152 @@
     "server": "z😀",
     "mine": "😁yb😀",
     "result": "yz😀"
+  },
+  {
+    "name": "kept: text typed into a blank line, and a new blank line, around a line that others changed",
+    "base": "# Liste\nHaus streichen 10\n\nMilch 11\n\n",
+    "server": "# Liste\nHaus streichen 10\n\nMilch 77\n\n",
+    "mine": "# Liste\nHaus streichen 10\nbald\nMilch 11\n\n\n",
+    "result": "# Liste\nHaus streichen 10\nbald\nMilch 77\n\n\n"
+  },
+  {
+    "name": "kept: text typed around a line that others changed",
+    "base": "# Einkauf\n\nMilch 3\n\nBrot\n",
+    "server": "# Einkauf\n\nMilch 5\n\nBrot\n",
+    "mine": "# Einkauf\nfuer Samstag\nMilch 3 Liter\nvom Bauern\n\nBrot\n",
+    "result": "# Einkauf\nfuer Samstag\nMilch 5 Liter\nvom Bauern\n\nBrot\n"
+  },
+  {
+    "name": "kept: a line that others changed, with a new line between two equal ones",
+    "base": "x\nRegen 10\nRegen 11\n",
+    "server": "x\nRegen 1077\nRegen 11\n",
+    "mine": "x x\nRegen 10\nx\nRegen 11\n",
+    "result": "x x\nRegen 1077\nx\nRegen 11\n"
+  },
+  {
+    "name": "kept: a corrected letter in a line that was moved",
+    "base": "eins\nzwete\ndrei\n",
+    "server": "eins\nzweite\ndrei\n",
+    "mine": "eins\ndrei\nzwete\n",
+    "result": "eins\nidrei\nzwete\n"
+  },
+  {
+    "name": "part: the next insert goes behind the one that is a part of the other one",
+    "base": "\n",
+    "server": "\nb\nb\n",
+    "mine": "b\n\naa",
+    "result": "\nb\nb\naa"
+  },
+  {
+    "name": "part: inserts that only have a part in common both stay as a whole",
+    "base": "a\n",
+    "server": "a\none three\n",
+    "mine": "a\none two\n",
+    "result": "a\none two\none three\n"
+  },
+  {
+    "name": "kept: a changed number, with a new blank line before it",
+    "base": "# Liste\nBrot 1\n\n",
+    "server": "# Liste\nBrot 92\n\n",
+    "mine": "# Liste\n\nBrot 1\nLiter Liter\n",
+    "result": "# Liste\n\nBrot 92\nLiter Liter\n"
+  },
+  {
+    "name": "kept: a changed number, with words typed into its line and a new line",
+    "base": "Regen 10\nRegen 11\n",
+    "server": "Regen 77\nRegen 11\n",
+    "mine": "Regen nachher 10\nmorgen\nRegen 11\n",
+    "result": "Regen nachher 77\nmorgen\nRegen 11\n"
+  },
+  {
+    "name": "kept: a changed number, with text typed around it and something else deleted",
+    "base": "x\nRegen 10\nRegen 11\nEnde gut\n",
+    "server": "x\nRegen 1077\nRegen 11\nEnde gut\n",
+    "mine": "x x\nRegen 10\nx\nRegen 11\nEnde\n",
+    "result": "x x\nRegen 10\nx\n77Regen 11\nEnde\n"
+  },
+  {
+    "name": "order: what continues the word before goes first",
+    "base": "Garten 6",
+    "server": "Garten 65",
+    "mine": "Garten 6 Liter",
+    "result": "Garten 65 Liter"
+  },
+  {
+    "name": "order: what continues the word before goes first, typed here",
+    "base": "Garten 6",
+    "server": "Garten 6 Liter",
+    "mine": "Garten 65",
+    "result": "Garten 65 Liter"
+  },
+  {
+    "name": "order: what leads into the word after goes last",
+    "base": "6 Liter",
+    "server": "16 Liter",
+    "mine": "ca. 6 Liter",
+    "result": "ca. 16 Liter"
+  },
+  {
+    "name": "order: what leads into the word after goes last, typed here",
+    "base": "6 Liter",
+    "server": "ca. 6 Liter",
+    "mine": "16 Liter",
+    "result": "ca. 16 Liter"
+  },
+  {
+    "name": "order: both continue the word: mine first",
+    "base": "Garten 6",
+    "server": "Garten 65",
+    "mine": "Garten 67",
+    "result": "Garten 675"
+  },
+  {
+    "name": "order: neither continues the word: mine first",
+    "base": "Garten 6",
+    "server": "Garten 6!",
+    "mine": "Garten 6 Liter",
+    "result": "Garten 6 Liter!"
+  },
+  {
+    "name": "order: inside a word, when both rules disagree: mine first",
+    "base": "ab",
+    "server": "a-b",
+    "mine": "ax yb",
+    "result": "ax y-b"
+  },
+  {
+    "name": "kept: text typed around a line that others changed, and another line deleted",
+    "base": "# Liste\nHaus streichen 10\n\nMilch 11\n\nBrot\nalt\n",
+    "server": "# Liste\nHaus streichen 10\n\nMilch 77\n\nBrot\nalt\n",
+    "mine": "# Liste\nHaus streichen 10\nbald\nMilch 11\n\n\nBrot\n",
+    "result": "# Liste\nHaus streichen 10\nbald\nMilch 77\n\n\nBrot\n"
+  },
+  {
+    "name": "kept: words typed into a line that others changed, and another line deleted",
+    "base": "Regen 10\nBrot\nalt\n",
+    "server": "Regen 77\nBrot\nalt\n",
+    "mine": "Regen nachher 10\nmorgen\nBrot\n",
+    "result": "Regen nachher 77\nmorgen\nBrot\n"
+  },
+  {
+    "name": "kept: a changed number before a word, with text typed around it and something else deleted",
+    "base": "x\n10 Regen\n11 Regen\nEnde gut\n",
+    "server": "x\n1077 Regen\n11 Regen\nEnde gut\n",
+    "mine": "x x\n10 Regen\nx\n11 Regen\nEnde\n",
+    "result": "x x\n10 Regen\nx\n7711 Regen\nEnde\n"
+  },
+  {
+    "name": "order: inside a word, when both rules disagree about the other one: mine first",
+    "base": "ab",
+    "server": "axb",
+    "mine": "a-b",
+    "result": "a-xb"
+  },
+  {
+    "name": "kept: a changed number, with a word typed into the blank line below and a line deleted",
+    "base": "Milch 10\n\nBrot 11\nEnde\nalt\n",
+    "server": "Milch 77\n\nBrot 11\nEnde\nalt\n",
+    "mine": "\nMilch 10\nbald\nBrot 11\nEnde\n",
+    "result": "\nMilch 77\nbald\nBrot 11\nEnde\n"
   }
 ]

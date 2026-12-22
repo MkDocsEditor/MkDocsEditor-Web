@@ -30,6 +30,55 @@ interface Range {
 const isFragment = (text: string) =>
   text.length > 0 && text.length <= MAX_FRAGMENT && !/\s/.test(text)
 
+/** The most of a line on each side of a change that is searched for the next word. */
+const MAX_AROUND = 200
+
+/**
+ * The words of `range` in `base` with the word before them, and with the one after them, as pairs in
+ * the order of the text: as far as `within` and the line have them.
+ */
+function wordsAround(base: string, range: Range, within: Range): [string, string][] {
+  const before = base.slice(Math.max(within.from, range.from - MAX_AROUND), range.from)
+  const after = base.slice(range.to, Math.min(within.to, range.to + MAX_AROUND))
+  const last = before.slice(before.lastIndexOf('\n') + 1)
+  const [first = ''] = after.split('\n')
+  const start = endingWord(last)
+  const [rest = ''] = /^[\p{L}\p{Nd}\p{M}]*/u.exec(first) ?? []
+  const text = (last.slice(start) + base.slice(range.from, range.to) + rest).trim()
+  const previous = last.slice(0, start).match(WORDS)?.at(-1)
+  const next = first.slice(rest.length).match(WORDS)?.[0]
+  if (!text) return previous && next ? [[previous, next]] : []
+  if (!previous && !next) return [[text, '']]
+  const pairs: [string, string][] = []
+  if (previous) pairs.push([previous, text])
+  if (next) pairs.push([text, next])
+  return pairs
+}
+
+/** Whether `line` has `one`, and `other` somewhere after it. */
+function hasInOrder(line: string, [one, other]: readonly [string, string]): boolean {
+  const at = line.indexOf(one)
+  return at >= 0 && line.includes(other, at + one.length)
+}
+
+const STARTS_WITH_WORD = /^[\p{L}\p{Nd}\p{M}]/u
+const ENDS_WITH_WORD = /[\p{L}\p{Nd}\p{M}]$/u
+
+/**
+ * Whether `theirs` goes before `mine`, both inserted into `base` at `at`: only when it goes on with
+ * the word before that place and `mine` does not, or `mine` starts the word after it and `theirs`
+ * does not. "6 Liter" and "65" become "65 Liter".
+ */
+function goesFirst(base: string, at: number, mine: string, theirs: string): boolean {
+  const isAfterWord = ENDS_WITH_WORD.test(base.slice(Math.max(at - 2, 0), at))
+  const isBeforeWord = STARTS_WITH_WORD.test(base.slice(at, at + 2))
+  const continues = (text: string) => isAfterWord && STARTS_WITH_WORD.test(text)
+  const leadsOn = (text: string) => isBeforeWord && ENDS_WITH_WORD.test(text)
+  const forTheirs = Number(continues(theirs)) + Number(leadsOn(mine))
+  const forMine = Number(continues(mine)) + Number(leadsOn(theirs))
+  return forTheirs > forMine
+}
+
 /** What keeps two versions of the same words apart, `mine` right before `theirs`. */
 function separator(mine: string, theirs: string): string {
   if (!mine || !theirs || /\s$/.test(mine) || /^\s/.test(theirs)) return ''
@@ -245,8 +294,6 @@ interface Common {
   /** What is only in mine, around the part. */
   before: string
   after: string
-  /** Mine is a part of the other one, or the same. */
-  all: boolean
 }
 
 /**
@@ -261,11 +308,10 @@ function commonInsert(base: string, mine: Insert, theirs: Insert): Common | null
     if (/^[\ud800-\udbff][\udc00-\udfff]$/.test(base.slice(Math.max(at - 1, 0), at + 1))) continue
     const own = rotated(mine.insert, at - mine.from)
     const part = rotated(theirs.insert, at - theirs.from)
-    if (part.includes(own)) return { at, part, before: '', after: '', all: true }
+    if (part.includes(own)) return { at, part, before: '', after: '' }
     const start = own.indexOf(part)
     if (start < 0) continue
-    const after = own.slice(start + part.length)
-    return { at, part, before: own.slice(0, start), after, all: false }
+    return { at, part, before: own.slice(0, start), after: own.slice(start + part.length) }
   }
   return null
 }
@@ -306,10 +352,6 @@ function withoutKnown(
       const other = theirs[j]
       const common = other && !known.has(j) ? commonInsert(base, insert, other) : null
       if (!common) continue
-      if (common.all) {
-        first = j + 1
-        return
-      }
       const { at, before, part, after } = common
       result.others.push(...others.slice(next, j).map(shifted))
       next = j + 1
@@ -337,17 +379,21 @@ function withoutKnown(
  * - A change that `target` has as well counts once. So does new text of which `target` has a part in
  *   the same place, or the other way round, unless the shorter one is only white space.
  * - New text goes before what others inserted at the same place, and before what they put in the
- *   place of the text around it. What replaces text stays behind what they inserted before that.
+ *   place of the text around it. But of two inserts, one that continues the word before it goes
+ *   first, and one that continues in the word after it goes last (`goesFirst`). What replaces text stays behind what they inserted before that.
  * - When both replaced the same word, both versions of the word stay, apart by a space, or by a line
  *   break when one of them has one. So do several versions of others in one replacement.
  * - Only text of `synced` is removed. What others inserted into it stays, after the new text. But a
  *   word or less goes with the text on both sides of it that is only removed: a deleted line leaves
- *   no corrected typo behind.
+ *   no corrected typo behind. Not when the words around it are in the new text: then the line was
+ *   moved, or the diff took a wrong one of several equal lines for the one that stayed.
  *
  * Known limits, as nothing tells who typed what `target` has: the same edit of two people in the
  * same place counts once. That is right for a line in a list, but when both add an "I" to the tally
  * "III", it becomes "IIII". And a short insert that is a part of the other one's by chance is not
- * there on its own: "e" here and "hello" there become "hello".
+ * there on its own: "e" here and "hello" there become "hello". Two inserts in the same place that
+ * only have a part in common both stay as a whole: "one two" and "one three" become
+ * "one two one three".
  */
 export function rebaseChanges(
   synced: string,
@@ -375,6 +421,12 @@ export function rebaseChanges(
     shift += insert.length - length
   }
 
+  const typedLines = unsynced.flatMap(({ insert }) => insert.split('\n')).filter(Boolean)
+  const isTypedAgain = (range: Range, within: Range) =>
+    wordsAround(base, range, within).some((words) =>
+      typedLines.some((line) => hasInOrder(line, words)),
+    )
+
   let first = 0
   for (const change of withWhole(base, mine, words)) {
     // the first one that is not entirely before: only an insert right there is not when this is one
@@ -383,7 +435,11 @@ export function rebaseChanges(
       if (to > change.from || (from === change.from && change.from === change.to)) break
     }
     let i = first
-    const at = Math.min(change.from, others[i]?.from ?? change.from) + shifts[i]!
+    const other = others[i]
+    const isSamePlace =
+      change.from === change.to && other?.from === change.from && other.to === change.from
+    const isBehind = isSamePlace && goesFirst(base, change.from, change.insert, other.insert)
+    const at = Math.min(change.from, other?.from ?? change.from) + shifts[isBehind ? i + 1 : i]!
 
     const versions = words.some(({ from, to }) => from >= change.from && to <= change.to)
     let insert = change.insert
@@ -396,7 +452,7 @@ export function rebaseChanges(
       const other = others[i]!
       const enclosed = !change.insert && other.from > change.from && other.to < change.to
       const at = position + shifts[i]!
-      if (enclosed && isFragment(other.insert)) {
+      if (enclosed && isFragment(other.insert) && !isTypedAgain(other, change)) {
         const length = other.from - position + other.insert.length
         removed.push({ at, length, insert: '' })
       } else {
