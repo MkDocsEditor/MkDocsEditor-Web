@@ -26,11 +26,13 @@ import { openFile } from '@/composables/useOpenFile'
 import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
 import {
+  cachedResourceObjectUrl,
+  objectUrlBlob,
   resourceBlob,
   resourceObjectUrl,
   resourceVersion,
-  seedResourceUrl,
 } from '@/services/resourceUrls'
+import { openingKeepsBytes, previewOf } from '@/services/previewBytes'
 import { ModelError, isModel, isScad, loadModel, modelRevision } from '@/services/models'
 import { MAX_STL_BYTES, boundsOf, formatDimensions, sizeOf } from '@/services/stl'
 import type { Mesh } from '@/services/stl'
@@ -167,17 +169,18 @@ watch(
     // another browser has the bytes of a file it still uploads: nothing to show yet
     if (item.pending?.uploader) return
     try {
-      if (showsModel.value && !scad.value) {
-        // the model is all there is to show
-      } else if (kind.value === 'text') {
-        const blob = await transfers.track(`Loading “${item.name}”`, (t) =>
-          resourceBlob(item, t.progress),
+      const preview = previewOf(item)
+      if (preview === 'text') {
+        // kept for a replace offline, which names the version it replaces; a large one is not
+        const kept = openingKeepsBytes(item) || cachedResourceObjectUrl(item) !== undefined
+        const blob = await transfers.track(`Loading “${item.name}”`, async (t) =>
+          kept
+            ? objectUrlBlob(await resourceObjectUrl(item, t.progress))
+            : resourceBlob(item, t.progress),
         )
         const text = await blob.slice(0, MAX_TEXT).text()
-        // kept for a replace offline, which names the version it replaces
-        seedResourceUrl(item, blob)
         if (current()) previewText.value = text
-      } else if (['image', 'pdf', 'video', 'audio'].includes(kind.value)) {
+      } else if (preview === 'url') {
         const url = await transfers.track(`Loading “${item.name}”`, (t) =>
           resourceObjectUrl(item, t.progress),
         )

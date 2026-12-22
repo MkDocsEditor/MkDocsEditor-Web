@@ -89,15 +89,19 @@ export function cachedResourceObjectUrl(resource: ResourceRef): Promise<string> 
   return cache.get(resource.id)?.get(versionOf(resource))
 }
 
+/** The bytes behind an object URL. */
+export async function objectUrlBlob(url: string): Promise<Blob> {
+  return (await fetch(url)).blob()
+}
+
 /** Whether the bytes of a resource are in this tab, in the version it has now. */
 export function isResourceLoaded(resource: ResourceRef): boolean {
   return loaded.has(`${resource.id} ${versionOf(resource)}`)
 }
 
 /**
- * Keeps bytes that are here already: of a file that just arrived on the server, from where they
- * were staged (the preview switches to the server's file without downloading it again and without a
- * flicker), or of a file that was loaded to show it as text.
+ * Keeps bytes that are here already, of a file that just arrived on the server: the preview
+ * switches from the staged file to the server's without downloading it again and without a flicker.
  */
 export function seedResourceUrl(resource: ResourceRef, blob: Blob): void {
   let versions = cache.get(resource.id)

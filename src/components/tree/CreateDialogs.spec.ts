@@ -2,10 +2,12 @@ import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, setApiClient } from '@/api'
+import type { ResourceModel } from '@/api'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { useLiveStore } from '@/stores/live'
 import { useLocalPagesStore } from '@/stores/localPages'
 import { useTreeStore } from '@/stores/tree'
+import { useUploadsStore } from '@/stores/uploads'
 import * as automerge from '@/sync/automerge'
 import { localCopies } from '@/sync/localCopies'
 import { memoryPageQueue, pageQueue, setPageQueue } from '@/sync/pageQueue'
@@ -111,5 +113,64 @@ describe('CreateDialogs', () => {
       expect(await pageQueue().get(id)).toMatchObject({ path: 'Seiten', state: 'staged' }),
     )
     wrapper.unmount()
+  })
+
+  describe('replacing a file', () => {
+    /** Opens the picker for apfel.png; `choose` picks a file in it, `change` is a new version. */
+    async function picker() {
+      const tree = sampleTree()
+      const mock = createFetchMock({ 'GET /section/': () => json(tree) })
+      setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
+      const { wrapper } = await mountWithPlugins(CreateDialogs)
+      await useTreeStore().load()
+      const actions = useItemActionsStore()
+      const replace = vi.spyOn(useUploadsStore(), 'replace').mockResolvedValue(true)
+      const apfel = () => useTreeStore().get('r-apfel') as ResourceModel
+      actions.chooseReplacement(apfel())
+      const file = new File(['neu'], 'apfel.png')
+      return {
+        wrapper,
+        replace,
+        file,
+        apfel,
+        choose: async () => {
+          const input = wrapper.get('[data-testid="replace-file-input"]')
+          Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+          await input.trigger('change')
+          await flushPromises()
+        },
+        change: async (filesize: number) => {
+          tree.subsections[0]!.subsections[0]!.resources.find((r) => r.id === 'r-apfel')!.filesize =
+            filesize
+          await useTreeStore().load()
+        },
+      }
+    }
+
+    it('replaces the version that was there when the picker opened', async () => {
+      const { wrapper, replace, file, apfel, choose } = await picker()
+      await choose()
+      expect(replace).toHaveBeenCalledExactlyOnceWith(apfel(), file)
+      wrapper.unmount()
+    })
+
+    it('asks again when a new version arrived meanwhile, each time', async () => {
+      const { wrapper, replace, file, apfel, choose, change } = await picker()
+      await change(4711)
+      await choose()
+      await vi.waitFor(() => expect(document.body.textContent).toContain('“apfel.png” has changed'))
+      expect(replace).not.toHaveBeenCalled()
+      // and again, while the question is open
+      await change(4712)
+      inDialog('[data-testid="confirm-button"]')!.click()
+      await flushPromises()
+      expect(replace).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(inDialog('[data-testid="confirm-button"]')).toBeTruthy())
+      inDialog('[data-testid="confirm-button"]')!.click()
+      await flushPromises()
+      expect(apfel().filesize).toBe(4712)
+      expect(replace).toHaveBeenCalledExactlyOnceWith(apfel(), file)
+      wrapper.unmount()
+    })
   })
 })
