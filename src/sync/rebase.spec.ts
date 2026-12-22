@@ -16,6 +16,13 @@ function contains(text: string, part: string): boolean {
   return i === wanted.length
 }
 
+/** `lines` with `added` at `at`, in place of `count` of them. */
+const put = (lines: string[], at: number, count: number, ...added: string[]) => [
+  ...lines.slice(0, at),
+  ...added,
+  ...lines.slice(at + count),
+]
+
 /** Numbers from 0 up to `limit`, the same ones for the same seed. */
 function randomNumbers(seed: number): (limit: number) => number {
   let state = seed + 1
@@ -340,13 +347,54 @@ describe('text that I only added', () => {
 })
 
 describe('text that both changed', () => {
-  it('keeps an insert of a word or less only outside of a deletion', () => {
+  it('keeps a deleted line only when others put more than a word into it', () => {
     const base = 'erste Zeile\nzwete Zeile\ndritte Zeile\n'
     const local = 'erste Zeile\ndritte Zeile\n'
     expect(rebased(base, local, 'erste Zeile\nzweite Zeile\ndritte Zeile\n')).toBe(local)
-    expect(rebased(base, local, 'erste Zeile\nzwete und eine halbe Zeile\ndritte Zeile\n')).toBe(
-      'erste Zeile\nund eine halbe dritte Zeile\n',
-    )
+    const longer = 'erste Zeile\nzwete und eine halbe Zeile\ndritte Zeile\n'
+    expect(rebased(base, local, longer)).toBe(longer)
+  })
+
+  it('leaves the lines alone that nobody touched, next to deleted, replaced and moved ones', () => {
+    for (let seed = 0; seed < 20_000; seed++) {
+      const random = randomNumbers(seed)
+      const names = ['Milch', 'Brot', 'Eier', 'Tee', 'Kaffee', 'Butter', 'Mehl', 'Salz']
+      const list = names
+        .slice(0, 4 + random(5))
+        .map((name) => name + ['', ' 10', ' holen'][random(3)])
+      const from = random(list.length)
+      const count = 1 + random(2)
+      const touched = list.slice(from, from + count)
+      const rest = put(list, from, count)
+      const edit = random(4)
+      const mine = [
+        rest,
+        put(rest, from, 0, 'Saft'),
+        put(rest, from, 0, 'alles erledigt'),
+        put(rest, random(rest.length + 1), 0, ...touched),
+      ][edit]!
+      const at = from + random(touched.length)
+      const line = list[at]!
+      const kind = random(7)
+      const theirs = [
+        put(list, at, 1, `${line}77`),
+        put(list, at, 1, `${line} 3 Liter`),
+        put(list, at, 1, 'Obst'),
+        put(list, at, 1, 'Obst und Nudeln'),
+        put(list, at + random(2), 0, 'Obst'),
+        put(list, at, 1, `${line} 3 Liter`, 'Obst'),
+        put(list, at, 1),
+      ][kind]!
+      const text = (lines: string[]) => lines.map((x) => `${x}\n`).join('')
+      const result = rebased(text(list), text(mine), text(theirs))
+      const lines = result.split('\n')
+      // letters of a line that I replaced can stand next to a new one of others
+      const added = [0, 3].includes(edit) && [4, 5].includes(kind) ? ['Obst'] : []
+      expect(
+        [...rest, ...added].filter((x) => !lines.includes(x)),
+        `seed ${seed}: ${JSON.stringify([list, mine, theirs, result])}`,
+      ).toEqual([])
+    }
   })
 
   it('never loses what someone typed, in random overlapping edits', () => {

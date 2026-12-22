@@ -395,7 +395,9 @@ function withoutKnown(
  *   no corrected typo behind. When the words around a change are in the new text, the line was
  *   moved, or the diff took a wrong one of several equal lines for the one that stayed: then the
  *   whole line stays with the change, as far as it was removed. A line that is there twice is
- *   better than a part of it in another line.
+ *   better than a part of it in another line. A deleted line also stays when others put more than a
+ *   word into it.
+ * - Text for a line that others deleted, and text before a new line of others, ends with a line break.
  *
  * Known limits, as nothing tells who typed what `target` has: the same edit of two people in the
  * same place counts once. That is right for a line in a list, but when both add an "I" to the tally
@@ -436,8 +438,38 @@ export function rebaseChanges(
       typedLines.some((line) => hasInOrder(line, words)),
     )
 
+  const lineOf = ({ from, to }: Range) => ({
+    from: from > 0 ? base.lastIndexOf('\n', from - 1) + 1 : 0,
+    to: base.indexOf('\n', to) + 1 || base.length,
+  })
+  const contains = (outer: Range, inner: Range) => inner.from >= outer.from && inner.to <= outer.to
+  const isFullLine = ({ from, to }: Range) =>
+    base[to - 1] === '\n' && base.slice(from, to).trim() !== ''
+  /** Whether others put more than a word into `line`, the one of `others[index]`. */
+  const gotWords = (line: Range, index: number) => {
+    let at = index
+    while (at > 0 && others[at - 1]!.from >= line.from) at--
+    for (; at < others.length && others[at]!.from < line.to; at++) {
+      const put = others[at]!
+      if (contains(line, put) && put.insert && !isFragment(put.insert) && !isNewLine(base, put)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** Whether `other` removes whole lines, with the line break of the one that has `at`. */
+  const removesLineAt = (at: number, other: TextChange | undefined) =>
+    !!other &&
+    !other.insert &&
+    other.from <= at &&
+    at < other.to &&
+    base[other.to - 1] === '\n' &&
+    (other.from === 0 || base[other.from - 1] === '\n')
+
   let first = 0
-  for (const change of withWhole(base, mine, words)) {
+  const changes = withWhole(base, mine, words)
+  for (const [index, change] of changes.entries()) {
     // the first one that is not entirely before: only an insert right there is not when this is one
     for (; first < others.length; first++) {
       const { from, to } = others[first]!
@@ -465,14 +497,21 @@ export function rebaseChanges(
         position = Math.max(position, other.to)
         continue
       }
-      const enclosed = !change.insert && other.from > change.from && other.to < change.to
+      const line = lineOf(other)
+      const isLineGone = !change.insert && contains(change, line) && isFullLine(line)
+      const enclosed =
+        !change.insert && (isLineGone || other.from > change.from) && other.to < change.to
       const at = position + shifts[i]!
-      const isWithin = other.from >= change.from && other.to <= change.to
-      if (isWithin && !isNewLine(base, other) && isTypedAgain(other, change)) {
-        const start = Math.max(position, base.slice(0, other.from).lastIndexOf('\n') + 1)
+      const isNew = isNewLine(base, other)
+      if (
+        contains(change, other) &&
+        !isNew &&
+        (isTypedAgain(other, change) || (isLineGone && gotWords(line, i)))
+      ) {
+        const start = Math.max(position, line.from)
         if (insert && version.mine && !insert.endsWith('\n')) insert += '\n'
         if (start > position) removed.push({ at, length: start - position, insert: '' })
-        kept = Math.min(change.to, base.indexOf('\n', other.to) + 1 || base.length)
+        kept = Math.min(change.to, line.to)
         position = kept
         continue
       }
@@ -481,7 +520,8 @@ export function rebaseChanges(
         removed.push({ at, length, insert: '' })
       } else {
         const between = versions ? separator(version.text, other.insert) : ''
-        if (version.mine) insert += between
+        if (version.mine)
+          insert += between || (isNew && insert && !insert.endsWith('\n') ? '\n' : '')
         if (other.from > position) {
           const length = other.from - position
           removed.push({ at, length, insert: version.mine ? '' : between })
@@ -494,6 +534,15 @@ export function rebaseChanges(
       removed.push({ at: position + shifts[i]!, length: change.to - position, insert: '' })
     }
 
+    // text for a line that others removed does not run into the next line
+    if (
+      insert &&
+      !insert.endsWith('\n') &&
+      others.slice(Math.max(i - 1, 0), i + 1).some((other) => removesLineAt(change.to, other))
+    ) {
+      const next = changes[index + 1]
+      if (!next || base.slice(change.to, next.from).includes('\n')) insert += '\n'
+    }
     const length = removed[0]?.at === at ? removed.shift()!.length : 0
     if (length > 0 || insert) push(at, length, insert)
     for (const rest of removed) push(rest.at, rest.length, rest.insert)

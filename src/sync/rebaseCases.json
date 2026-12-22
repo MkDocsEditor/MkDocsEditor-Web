@@ -824,5 +824,166 @@
     "server": "Papier\nEnde\n",
     "mine": "Anna die gestern\nEnde\n",
     "result": "Anna Papier gestern\nEnde\n"
+  },
+  {
+    "name": "lines: I delete it, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add a line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nObst\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nObst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft 77\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others add words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft fuer Anna\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others add a line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nObst\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft\nObst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I move it, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\nMilch 10\n",
+    "result": "Butter\nMilch 77\nBrot\nEier\nMilch 10\n"
+  },
+  {
+    "name": "lines: I move it, others add words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\nMilch 10\n",
+    "result": "Butter\nMilch 10 fuer Anna\nBrot\nEier\nMilch 10\n"
+  },
+  {
+    "name": "lines: I move it, others add a line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nObst\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\nMilch 10\n",
+    "result": "Butter\nObst\nBrot\nEier\nMilch 10\n"
+  },
+  {
+    "name": "lines: I move it, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\nMilch 10\n",
+    "result": "Butter\nBrot\nEier\nMilch 10\n"
+  },
+  {
+    "name": "lines: I add one below, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10\nTee\nBrot\nEier\n",
+    "result": "Butter\nMilch 77\nTee\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I add one below, others add words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10\nTee\nBrot\nEier\n",
+    "result": "Butter\nMilch 10 fuer Anna\nTee\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I add one below, others add a line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nObst\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10\nTee\nBrot\nEier\n",
+    "result": "Butter\nMilch 10\nTee\nObst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I add one below, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10\nTee\nBrot\nEier\n",
+    "result": "Butter\nTee\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I add words, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10 bald holen\nBrot\nEier\n",
+    "result": "Butter\n bald holen\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I change a word, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nHafermilch 10\nBrot\nEier\n",
+    "result": "Butter\nHafermilch\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others change the first word",
+    "base": "Einkauf\nMilch\nBrot\nEier\n",
+    "server": "Einkauf\nHafermilch\nBrot\nEier\n",
+    "mine": "Einkauf\nBrot\nEier\n",
+    "result": "Einkauf\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add words and a line below",
+    "base": "Einkauf\nMilch\nBrot\nEier\n",
+    "server": "Einkauf\nMilch 3 Liter\nButter\nBrot\nEier\n",
+    "mine": "Einkauf\nBrot\nEier\n",
+    "result": "Einkauf\nMilch 3 Liter\nButter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add words and a line above",
+    "base": "Einkauf\nMilch\nBrot\nEier\n",
+    "server": "Einkauf\nButter\nMilch 3 Liter\nBrot\nEier\n",
+    "mine": "Einkauf\nBrot\nEier\n",
+    "result": "Einkauf\nButter\nMilch 3 Liter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add a sentence",
+    "base": "Termine\n- Arzt am Montag\n- Schule\n",
+    "server": "Termine\n- Arzt am Montag um 10 Uhr, Karte mitnehmen\n- Schule\n",
+    "mine": "Termine\n- Schule\n",
+    "result": "Termine\n- Arzt am Montag um 10 Uhr, Karte mitnehmen\n- Schule\n"
+  },
+  {
+    "name": "lines: I replace two, others add one between them",
+    "base": "Einkauf\nMilch kaufen\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch kaufen\nButter holen\nBrot holen\nEier\n",
+    "mine": "Einkauf\nalles erledigt\nEier\n",
+    "result": "Einkauf\nalles erledigt\nButter holen\n\nEier\n"
   }
 ]
