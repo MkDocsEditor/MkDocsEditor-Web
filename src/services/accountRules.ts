@@ -1,5 +1,7 @@
 /** Form checks matching the backend's rules (`docs/auth.md` sections 2 and 3). */
 
+import { ROLES } from '@/api/authTypes'
+
 /** Vuetify sets fields to null on form reset. */
 export type Rule = (value: string | null) => true | string
 
@@ -46,3 +48,14 @@ const ROLE_LABELS: Record<string, string> = {
 export function roleLabel(role: string | null | undefined): string {
   return (role && ROLE_LABELS[role]) || role || '–'
 }
+
+/** The roles to choose from. */
+export const ROLE_CHOICES = ROLES.map((value) => ({ value, title: roleLabel(value) }))
+
+/** How long an invite is valid, in hours. */
+export const INVITE_EXPIRY_CHOICES = [
+  { value: 24, title: '1 day' },
+  { value: 72, title: '3 days' },
+  { value: 168, title: '7 days' },
+  { value: 720, title: '30 days' },
+]

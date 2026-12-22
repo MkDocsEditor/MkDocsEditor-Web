@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { expect, test } from './fixtures'
-import { git, MAIN_WIKI } from './backend'
+import { agentToken } from './agentTools'
 import {
   backendRequest,
   createDocument,
@@ -14,6 +14,7 @@ import {
   userPage,
 } from './helpers'
 import { BACKEND_URL, USERS } from './ports'
+import { git, MAIN_WIKI } from './backend'
 
 test('shows the versions of a page and restores an old one', async ({ page }, testInfo) => {
   const name = testName('Verlauf', testInfo)
@@ -117,14 +118,7 @@ async function lastSeen(id: string): Promise<string | null> {
 
 test('shows what changed since the last visit, once', async ({ browser }, testInfo) => {
   const agent = testName('Agent', testInfo)
-  const created = await backendRequest(
-    'POST',
-    '/account/tokens/',
-    { name: agent, scope: 'write', expiresInDays: 1 },
-    USERS.bob,
-  )
-  expect(created.ok, await created.clone().text()).toBe(true)
-  const { token } = (await created.json()) as { token: string }
+  const token = await agentToken(agent, USERS.bob)
   const id = await createDocument(testName('Besuch', testInfo))
   const edit = (old: string, text: string) =>
     fetch(`${BACKEND_URL}/document/${id}/edits/`, {

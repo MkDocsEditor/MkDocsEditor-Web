@@ -1,5 +1,6 @@
 import { Annotation, Facet, Prec, StateEffect, StateField } from '@codemirror/state'
 import type {
+  ChangeDesc,
   ChangeSet,
   EditorSelection,
   EditorState,
@@ -87,20 +88,21 @@ const HIDDEN = 'mask-image: linear-gradient(transparent, transparent)'
 /** Typed inserts up to this long fade a character each, like keys one after the other. */
 const TYPED_CHARS = 3
 
+/** The ranges after a change, without the ones it deleted. */
+function mapTagged(ranges: readonly TaggedRange[], mapping: ChangeDesc): TaggedRange[] {
+  return ranges
+    .map((r) => ({ ...r, from: mapping.mapPos(r.from, 1), to: mapping.mapPos(r.to, -1) }))
+    .filter((r) => r.to > r.from)
+}
+
 /** Lets text fade in: add it in the transaction that inserts it. */
 export const animateText = StateEffect.define<readonly TaggedRange[]>({
-  map: (ranges, mapping) =>
-    ranges
-      .map((r) => ({ ...r, from: mapping.mapPos(r.from, 1), to: mapping.mapPos(r.to, -1) }))
-      .filter((r) => r.to > r.from),
+  map: mapTagged,
 })
 
 /** Lets the pieces of a reveal fade in, each in full. */
 const revealPiece = StateEffect.define<readonly TaggedRange[]>({
-  map: (ranges, mapping) =>
-    ranges
-      .map((r) => ({ ...r, from: mapping.mapPos(r.from, 1), to: mapping.mapPos(r.to, -1) }))
-      .filter((r) => r.to > r.from),
+  map: mapTagged,
 })
 
 /** Shows the text of a writer at once (ends its fades). */
@@ -505,10 +507,7 @@ interface Revealing {
 
 /** Reveals text of a live agent change; add it in the transaction that inserts it. */
 export const revealText = StateEffect.define<readonly TaggedRange[]>({
-  map: (ranges, mapping) =>
-    ranges
-      .map((r) => ({ ...r, from: mapping.mapPos(r.from, 1), to: mapping.mapPos(r.to, -1) }))
-      .filter((r) => r.to > r.from),
+  map: mapTagged,
 })
 
 /** Shows the rest of an agent's reveal at once. */

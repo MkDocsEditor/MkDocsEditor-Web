@@ -28,12 +28,17 @@ export async function login(page: Page, user: User = E2E_USER): Promise<void> {
  */
 export async function skipPasskeyStep(page: Page): Promise<void> {
   const title = page.getByTestId('dashboard-title')
+  await skipWelcome(page, () => expect(title).toBeVisible({ timeout: 1000 }))
+}
+
+/** Skips the steps of the welcome page until `arrived` passes. */
+export async function skipWelcome(page: Page, arrived: () => Promise<void>): Promise<void> {
   const later = page.getByTestId('passkey-step-later')
   const notNow = page.getByTestId('android-hint-dismiss')
   await expect(async () => {
     if (await later.isVisible()) await later.click()
     if (await notNow.isVisible()) await notNow.click()
-    await expect(title).toBeVisible({ timeout: 1000 })
+    await arrived()
   }).toPass({ timeout: 15_000 })
 }
 
@@ -112,6 +117,14 @@ export async function backendRequest(
   return response
 }
 
+/** What the backend can do, as it says itself; older ones lack some of it. */
+export async function serverFeatures(): Promise<string[]> {
+  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
+    features?: string[]
+  }
+  return info.features ?? []
+}
+
 /**
  * A name that is unique per browser project and attempt, so a retry does not collide with what
  * the failed attempt left in the shared test wiki.
@@ -137,6 +150,21 @@ export async function createDocument(
   const doc = (await response.json()) as { id: string }
   if (!frontMatter) await emptyPage(doc.id)
   return doc.id
+}
+
+export type Item = { id: string; name: string }
+
+/** Creates a folder or an empty page in the folder `parent` over REST. */
+export async function createItem(
+  kind: 'section' | 'document',
+  parent: string,
+  name: string,
+): Promise<Item> {
+  const response = await backendRequest('POST', `/${kind}/`, { parent, name })
+  expect(response.ok).toBe(true)
+  const item = (await response.json()) as Item
+  if (kind === 'document') await emptyPage(item.id)
+  return item
 }
 
 /**

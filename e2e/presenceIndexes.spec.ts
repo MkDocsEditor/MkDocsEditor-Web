@@ -1,44 +1,16 @@
 import { expect, test } from './fixtures'
-import { backendRequest, createDocument, openEditor, testName, typeAt, userPage } from './helpers'
-import { BACKEND_URL, USERS } from './ports'
-
-/** Calls a tool of the MCP server with an app token; the text of its answer. */
-async function callTool(token: string, name: string, args: Record<string, unknown>) {
-  const answer = await fetch(`${BACKEND_URL}/mcp`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name, arguments: args },
-    }),
-  })
-  expect(answer.ok, await answer.clone().text()).toBe(true)
-  return answer.text()
-}
+import { agentToken, callTool } from './agentTools'
+import { createDocument, openEditor, serverFeatures, testName, typeAt, userPage } from './helpers'
+import { USERS } from './ports'
 
 test('an agent sees where a person is in the page', async ({ browser }, testInfo) => {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
   test.skip(
-    !info.features?.includes('presence-indexes'),
+    !(await serverFeatures()).includes('presence-indexes'),
     'the backend takes no positions as indexes yet',
   )
 
   const user = USERS.alice
-  const created = await backendRequest(
-    'POST',
-    '/account/tokens/',
-    { name: testName('Where agent', testInfo), scope: 'read', expiresInDays: 1 },
-    user,
-  )
-  const { token } = (await created.json()) as { token: string }
+  const token = await agentToken(testName('Where agent', testInfo), user, 'read')
   const id = await createDocument(testName('Where page', testInfo))
   const page = await userPage(browser, user, testInfo.project.use)
   await openEditor(page, id)

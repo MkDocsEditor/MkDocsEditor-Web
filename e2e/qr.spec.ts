@@ -1,12 +1,16 @@
 import { expect, test } from './fixtures'
-import { backendRequest, createDocument, editorText, login, openEditor, testName } from './helpers'
-import { BACKEND_URL } from './ports'
+import {
+  backendRequest,
+  createDocument,
+  editorText,
+  login,
+  openEditor,
+  serverFeatures,
+  testName,
+} from './helpers'
 
 async function hasQrCodes(): Promise<boolean> {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  return info.features?.includes('qr-codes') === true
+  return (await serverFeatures()).includes('qr-codes')
 }
 
 test('a QR code opens its page, also after a rename, and can move to another page', async ({

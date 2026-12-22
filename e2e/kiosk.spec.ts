@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 
 import { expect, test } from './fixtures'
+import { backendRequest, serverFeatures } from './helpers'
 import {
   confirmIfAsked,
   createAccount,
@@ -8,14 +9,9 @@ import {
   settingsSection,
   uniqueUsername,
 } from './accounts'
-import { backendRequest } from './helpers'
-import { BACKEND_URL } from './ports'
 
 async function requireKioskSwitch(): Promise<void> {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  test.skip(!info.features?.includes('kiosk-switch'), 'the backend has no kiosk switch')
+  test.skip(!(await serverFeatures()).includes('kiosk-switch'), 'the backend has no kiosk switch')
 }
 
 /** Draws a pattern with the mouse, from dot to dot. */

@@ -1,8 +1,15 @@
 import type { Locator } from '@playwright/test'
 
 import { expect, test } from './fixtures'
-import { backendRequest, createDocument, login, testName, userPage } from './helpers'
-import { BACKEND_URL, USERS } from './ports'
+import {
+  backendRequest,
+  createDocument,
+  login,
+  serverFeatures,
+  testName,
+  userPage,
+} from './helpers'
+import { USERS } from './ports'
 
 /** Waits until the overlay of `locator` has finished its transition, for a screenshot. */
 async function settled(locator: Locator): Promise<void> {
@@ -15,19 +22,12 @@ async function settled(locator: Locator): Promise<void> {
   })
 }
 
-async function features(): Promise<string[]> {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  return info.features ?? []
-}
-
 test('a folder shows its changes in What’s going on only to the accounts chosen', async ({
   page,
   browser,
   isMobile,
 }, testInfo) => {
-  test.skip(!(await features()).includes('feed-audience'), 'the backend has no feed audience')
+  test.skip(!(await serverFeatures()).includes('feed-audience'), 'the backend has no feed audience')
   const root = ((await (await backendRequest('GET', '/section/')).json()) as { id: string }).id
   const name = testName('Nur für Bob', testInfo)
   const created = await backendRequest('POST', '/section/', { parent: root, name })
@@ -120,7 +120,7 @@ test('a page shows its changes to nobody, by its own setting, and inherits again
   isMobile,
 }, testInfo) => {
   test.skip(
-    !(await features()).includes('feed-audience-documents'),
+    !(await serverFeatures()).includes('feed-audience-documents'),
     'the backend has no page audiences',
   )
   const pageName = testName('Überraschung', testInfo)

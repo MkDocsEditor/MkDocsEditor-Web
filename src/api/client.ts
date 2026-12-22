@@ -428,11 +428,16 @@ export class ApiClient {
     audience: 'everyone' | string[],
     init?: RequestInitOptions,
   ): Promise<FeedAudiences> {
+    return this.putFeedAudience(urlPath`/section/${sectionId}/feed-audience`, audience, init)
+  }
+
+  private putFeedAudience(
+    path: string,
+    audience: 'everyone' | string[],
+    init?: RequestInitOptions,
+  ): Promise<FeedAudiences> {
     const json = audience === 'everyone' ? { everyone: true } : { accountIds: audience }
-    return this.json<FeedAudiences>('PUT', urlPath`/section/${sectionId}/feed-audience`, {
-      ...init,
-      json,
-    })
+    return this.json<FeedAudiences>('PUT', path, { ...init, json })
   }
 
   /** Removes the setting of a folder: it shows its changes like the folder above it. */
@@ -449,11 +454,7 @@ export class ApiClient {
     audience: 'everyone' | string[],
     init?: RequestInitOptions,
   ): Promise<FeedAudiences> {
-    const json = audience === 'everyone' ? { everyone: true } : { accountIds: audience }
-    return this.json<FeedAudiences>('PUT', urlPath`/document/${documentId}/feed-audience`, {
-      ...init,
-      json,
-    })
+    return this.putFeedAudience(urlPath`/document/${documentId}/feed-audience`, audience, init)
   }
 
   /** Removes the setting of a page: it shows its changes like its folder. */

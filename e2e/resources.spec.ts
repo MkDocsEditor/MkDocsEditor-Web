@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 
 import { expect, test } from './fixtures'
+import { asciiStl } from '../src/test/stlCube'
 import {
   backendRequest,
   createDocument,
@@ -168,23 +169,6 @@ test('the keyboard reaches the button to copy an SVG in a page', async ({ page }
   await expect(button).toBeHidden()
 })
 
-/** A cube of 20 mm, as an ASCII STL. */
-function cubeStl(): string {
-  const c = (x: number, y: number, z: number) => `vertex ${x * 20} ${y * 20} ${z * 20}`
-  const quads = [
-    [c(0, 0, 0), c(0, 1, 0), c(1, 1, 0), c(1, 0, 0)],
-    [c(0, 0, 1), c(1, 0, 1), c(1, 1, 1), c(0, 1, 1)],
-    [c(0, 0, 0), c(1, 0, 0), c(1, 0, 1), c(0, 0, 1)],
-    [c(0, 1, 0), c(0, 1, 1), c(1, 1, 1), c(1, 1, 0)],
-    [c(0, 0, 0), c(0, 0, 1), c(0, 1, 1), c(0, 1, 0)],
-    [c(1, 0, 0), c(1, 1, 0), c(1, 1, 1), c(1, 0, 1)],
-  ]
-  const facet = (corners: string[]) =>
-    `facet normal 0 0 0\nouter loop\n${corners.join('\n')}\nendloop\nendfacet`
-  const facets = quads.flatMap(([p, q, r, s]) => [facet([p!, q!, r!]), facet([p!, r!, s!])])
-  return `solid cube\n${facets.join('\n')}\nendsolid cube\n`
-}
-
 /**
  * The share of the pixels of the PNG `a` that differ from those of `b`, or, without `b`, from
  * its top left pixel (the background).
@@ -212,7 +196,7 @@ async function changed(page: Page, a: Buffer, b?: Buffer): Promise<number> {
 
 test('shows a 3D model that can be turned, and turned back', async ({ page }, testInfo) => {
   const folder = await createFolder(testName('Modell', testInfo))
-  const file = await uploadResource(folder.id, 'Würfel.stl', cubeStl())
+  const file = await uploadResource(folder.id, 'Würfel.stl', Buffer.from(asciiStl()))
   await login(page)
   await page.goto(`/resource/${file.id}`)
   await expect(page.getByTestId('stl-dimensions')).toContainText('20 × 20 × 20 mm · 12 triangles')

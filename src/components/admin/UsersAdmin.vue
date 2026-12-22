@@ -11,7 +11,6 @@ import {
 import { computed, onMounted, ref } from 'vue'
 
 import { useAuthApi } from '@/api'
-import { ROLES } from '@/api/authTypes'
 import type { AdminUser, CreatedLink, LinkInfo, Role } from '@/api'
 import AppDialog from '@/components/common/AppDialog.vue'
 import LinkResultDialog from '@/components/admin/LinkResultDialog.vue'
@@ -20,7 +19,7 @@ import LinkStatusChip from '@/components/admin/LinkStatusChip.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import { useLoad } from '@/composables/useLoad'
-import { roleLabel } from '@/services/accountRules'
+import { ROLE_CHOICES, roleLabel } from '@/services/accountRules'
 import { formatTime } from '@/services/time'
 import { useAuthStore } from '@/stores/auth'
 import { useNotifyStore } from '@/stores/notify'
@@ -42,7 +41,6 @@ const resetSecondFactors = ref(false)
 const createdReset = ref<CreatedLink | null>(null)
 const confirm = ref<{ title: string; text: string; action: () => Promise<unknown> } | null>(null)
 
-const roleItems = ROLES.map((value) => ({ value, title: roleLabel(value) }))
 const expiryItems = [
   { value: 15, title: '15 minutes' },
   { value: 60, title: '1 hour' },
@@ -238,7 +236,7 @@ onMounted(load)
             <div class="d-flex align-center ga-1">
               <v-select
                 :model-value="user.role"
-                :items="roleItems"
+                :items="ROLE_CHOICES"
                 label="Role"
                 hide-details
                 class="role-select"

@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures'
-import { createDocument, openEditor, testName, userPage } from './helpers'
-import { BACKEND_URL, USERS } from './ports'
+import { createDocument, openEditor, serverFeatures, testName, userPage } from './helpers'
+import { USERS } from './ports'
 
 /** A red pixel. The server crops and scales it to its 256 × 256 JPEG. */
 const PIXEL = Buffer.from(
@@ -9,10 +9,7 @@ const PIXEL = Buffer.from(
 )
 
 test.beforeEach(async () => {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  test.skip(!info.features?.includes('avatars'), 'the backend has no avatars')
+  test.skip(!(await serverFeatures()).includes('avatars'), 'the backend has no avatars')
 })
 
 test('a profile picture shows wherever its user does', async ({ browser }, testInfo) => {

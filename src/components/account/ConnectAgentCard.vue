@@ -3,9 +3,9 @@ import { mdiRobotOutline } from '@mdi/js'
 import { computed, onMounted, ref } from 'vue'
 
 import { useAuthApi } from '@/api'
-import type { AppTokenScope, CreatedAppToken } from '@/api'
 import CopyField from '@/components/auth/CopyField.vue'
 import CodeSnippet from '@/components/common/CodeSnippet.vue'
+import { useCreateAppToken } from '@/composables/useCreateAppToken'
 import { getConfig } from '@/config'
 import {
   claudeCommand,
@@ -17,8 +17,6 @@ import {
   mcpUrl,
 } from '@/services/agentSnippets'
 import { EXPIRY_CHOICES, SCOPE_CHOICES, tokenNameRule } from '@/services/appTokens'
-import { useNotifyStore } from '@/stores/notify'
-import { ReauthCancelled, useReauthStore } from '@/stores/reauth'
 
 /**
  * "Connect an AI agent": creates an app token and shows how to give it to Claude Code, other
@@ -27,17 +25,14 @@ import { ReauthCancelled, useReauthStore } from '@/stores/reauth'
 const emit = defineEmits<{ created: [] }>()
 
 const api = useAuthApi()
-const notify = useNotifyStore()
-const reauth = useReauthStore()
 
 const backendUrl = getConfig().backendUrl
 const url = mcpUrl(backendUrl)
 
-const name = ref(defaultAgentName(navigator.userAgent))
-const scope = ref<AppTokenScope>('write')
-const expiresInDays = ref<number | null>(90)
-const busy = ref(false)
-const created = ref<CreatedAppToken | null>(null)
+const { name, scope, expiresInDays, busy, created, create } = useCreateAppToken(
+  () => emit('created'),
+  defaultAgentName(navigator.userAgent),
+)
 const tab = ref('claude')
 /** False: the backend has no MCP server yet; null: unknown. */
 const mcpLive = ref<boolean | null>(null)
@@ -45,26 +40,6 @@ const mcpLive = ref<boolean | null>(null)
 const oauth = ref(false)
 
 const token = computed(() => created.value?.token ?? '')
-
-async function create(): Promise<void> {
-  const trimmed = name.value.trim()
-  if (tokenNameRule(trimmed) !== true) return
-  busy.value = true
-  try {
-    created.value = await reauth.run(() =>
-      api.createAppToken({
-        name: trimmed,
-        scope: scope.value,
-        ...(expiresInDays.value ? { expiresInDays: expiresInDays.value } : {}),
-      }),
-    )
-    emit('created')
-  } catch (e) {
-    if (!(e instanceof ReauthCancelled)) notify.error(e)
-  } finally {
-    busy.value = false
-  }
-}
 
 function reset(): void {
   created.value = null
