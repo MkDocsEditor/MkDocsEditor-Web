@@ -627,6 +627,10 @@ export async function pageActorChanged(page: RebasedPage): Promise<void> {
  * Names the actors that linked to files of `records` in stored edits after these were added: a
  * page's session has another one after each reload, and a link can be cut and pasted. With
  * `restage`, a file that gets one is registered again; its upload goes on where the server is.
+ *
+ * Only in the pages a file already names. A link that is cut from one of them and pasted into
+ * another page keeps the name asked for: it looks the same as one to the file that has that name
+ * on the server, which the server would then change to the wrong file.
  */
 async function nameNewActors(records: StagedUpload[], restage: boolean): Promise<void> {
   const files = records.filter(isOpenCreate)
@@ -984,7 +988,8 @@ function outcomeOf(error: unknown): RunOutcome {
 
 /**
  * Try again: a rejected file is registered anew. A file whose registration belongs to another
- * account, or whose bytes differ from what the server has under it, gets a new reservation id.
+ * account, or whose bytes differ from what the server has under it, gets a new reservation id. One
+ * whose own page is gone goes with the other pages that link to it, when there are any.
  */
 export async function retryUpload(reservationId: string): Promise<void> {
   const queue = uploadQueue()
@@ -1005,6 +1010,10 @@ export async function retryUpload(reservationId: string): Promise<void> {
             reason: undefined,
             message: undefined,
             dismissed: undefined,
+            // the pages it was added to are gone, but others link to it
+            ...(r.reason === 'page-deleted' && r.linked?.length
+              ? { documents: r.linked, linked: undefined }
+              : {}),
           }
         : null,
     )

@@ -21,13 +21,15 @@ import {
   renamePage,
   renew,
   retryPage,
+  reviveRestored,
   setPageContext,
   waitsForPage,
 } from './localPages'
 import { memoryStore, refusedCopyId } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
-import { forgetRebased } from './renamedItems'
-import { pageActorChanged, reopenGate, uploadGate } from './uploads'
+import { localCopies } from './localCopies'
+import { dueItems, forgetRebased, rememberRenamed } from './renamedItems'
+import { pageActorChanged, registerUntilAnswered, reopenGate, uploadGate } from './uploads'
 import { isPlaceholderEpoch, memoryPageQueue, pageQueue, setPageQueue } from './pageQueue'
 import { memoryUploadQueue, setUploadQueue, uploadQueue } from './uploadQueue'
 import type { StagedUpload } from './uploadQueue'
@@ -210,6 +212,139 @@ describe('pages created in this browser', () => {
     await registerPages('Firefox', store)
     expect((await pageQueue().get(record!.reservationId))!.state).toBe('done')
   })
+
+  it('leaves a file refused whose own page is gone when a page that links to it gets a new id', async () => {
+    const page = await createLocalPage('Garten/Seite.md', store)
+    await uploadQueue().put({
+      reservationId: 'file-1',
+      type: 'resource',
+      path: 'Garten/bild.png',
+      sha256: 'a'.repeat(64),
+      size: 1,
+      mimeType: 'image/png',
+      mode: 'create',
+      documents: [{ id: 'weg', actorId: 'a1' }],
+      linked: [{ id: page.reservationId, actorId: 'a2' }],
+      owner: page.owner,
+      state: 'rejected',
+      reason: 'page-deleted',
+      createdAt: 0,
+      updatedAt: 0,
+    })
+    const to = (await renew(page.reservationId, store))!
+    expect(await uploadQueue().get('file-1')).toMatchObject({
+      state: 'rejected',
+      documents: [{ id: 'weg' }],
+      linked: [{ id: to }],
+    })
+  })
+
+  it('names a page created again for the renamed files it links to', async () => {
+    let deleted = true
+    serve(() =>
+      deleted ? { state: 'rejected', reason: 'page-deleted', path: undefined, id: undefined } : {},
+    )
+    const page = await createLocalPage('Garten/Seite.md', store)
+    const copy = (await store.get(page.reservationId))!
+    const text = '![](bild.png) [weg](anderes.png)'
+    await store.put({ ...copy, bytes: A.save(A.from({ content: text })), typedAt: Date.now() })
+    // the server heard of the file and the links to it while the page was gone
+    const file = { type: 'resource' as const, owner: page.owner, sha256: 'a'.repeat(64), size: 1 }
+    rememberRenamed({
+      ...file,
+      reservationId: 'file-1',
+      path: 'Garten/bild.png',
+      doneAt: Date.now() + 60_000,
+    })
+    // no link to it
+    rememberRenamed({
+      ...file,
+      reservationId: 'file-2',
+      path: 'Garten/ohne-link.png',
+      doneAt: Date.now() + 60_000,
+    })
+    // the link was typed after the file got its new name
+    rememberRenamed({
+      ...file,
+      reservationId: 'file-3',
+      path: 'Garten/anderes.png',
+      doneAt: Date.now() - 1_000,
+    })
+    await registerPages('Firefox', store)
+    await retryPage(page.reservationId, store)
+    deleted = false
+    expect(dueItems()).toEqual([])
+
+    await registerPages('Firefox', store)
+    const [record] = await pageQueue().all()
+    expect(record!.reservationId).not.toBe(page.reservationId)
+    expect(dueItems().map((item) => [item.reservationId, item.due])).toEqual([
+      [
+        'file-1',
+        [
+          {
+            id: record!.reservationId,
+            actorId: copy.actorId,
+            path: 'Garten/Seite.md',
+            destination: 'bild.png',
+          },
+        ],
+      ],
+    ])
+  })
+
+  describe.each(['created again', 'restored under its id'])(
+    'a page %s that waited with a link to a renamed file',
+    (way) => {
+      it.each([
+        ['goes to the server when nothing was typed since', false],
+        ['stays as it is when something was typed after the file got its name', true],
+      ])('%s', async (_, typedLater) => {
+        const store = localCopies().store
+        const doneAt = Date.now() - 1_000
+        let deleted = true
+        const calls = serve((item) =>
+          deleted && item.type === 'document'
+            ? { state: 'rejected', reason: 'page-deleted', path: undefined, id: undefined }
+            : {},
+        )
+        const page = await createLocalPage('Garten/Seite.md', store)
+        const copy = (await store.get(page.reservationId))!
+        const typed = { typedAt: doneAt - 1_000, actorTypedAt: doneAt - 1_000 }
+        await store.put({ ...copy, ...typed, bytes: A.save(A.from({ content: '![](bild.png)' })) })
+        await registerPages('Firefox', store)
+        rememberRenamed(
+          {
+            reservationId: 'file-1',
+            type: 'resource',
+            path: 'Garten/bild.png',
+            sha256: 'a'.repeat(64),
+            size: 1,
+            owner: page.owner,
+            doneAt,
+          },
+          way === 'created again' ? [] : [{ id: page.reservationId, actorId: copy.actorId }],
+        )
+        deleted = false
+        if (way === 'created again') await retryPage(page.reservationId, store)
+        else await reviveRestored(page.reservationId)
+        await registerPages('Firefox', store)
+        const id = (await pageQueue().all())[0]!.reservationId
+        expect(id === page.reservationId).toBe(way !== 'created again')
+        expect(dueItems()[0]!.due).toMatchObject([{ id }])
+
+        const now = (await store.get(id))!
+        if (typedLater) await store.put({ ...now, typedAt: undefined, actorTypedAt: Date.now() })
+        await registerUntilAnswered()
+        const files = calls.flat().filter((item) => item.type === 'resource')
+        expect(files.map((item) => item.documents!.map((d) => d.id))).toEqual(
+          typedLater ? [] : [[id]],
+        )
+        expect(dueItems()).toEqual([])
+        await store.delete(id)
+      })
+    },
+  )
 
   it('waits with the renew of an open page for its session', async () => {
     const page = await createLocalPage('Seite.md', store)

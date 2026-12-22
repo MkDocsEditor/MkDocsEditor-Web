@@ -10,12 +10,12 @@ import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { deleteQueue } from '@/sync/deletes'
 import { uploadQueue } from '@/sync/uploadQueue'
-import { currentOwner } from '@/sync/uploads'
+import { currentOwner, sha256Hex } from '@/sync/uploads'
 import { createFetchMock, json, reservationsRoute } from '@/test/fetchMock'
 import type { RecordedRequest } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 
-import { clearResourceUrls, isResourceLoaded } from '@/services/resourceUrls'
+import { clearResourceUrls, isResourceLoaded, seedResourceUrl } from '@/services/resourceUrls'
 import { useDeletesStore } from './deletes'
 import { useUploadsStore } from './uploads'
 
@@ -517,6 +517,99 @@ describe('uploads store', () => {
     expect(uploads.stagedReplace('r-apfel')).toBeUndefined()
     // the tree shows it now, so the question is about that version
     expect((store.get('r-apfel') as ResourceModel).filesize).toBe(4711)
+  })
+
+  it('asks for the tree again when one was loading before the download', async () => {
+    let tree = sampleTree()
+    let release: (() => void) | undefined
+    let loads = 0
+    backend({
+      'GET /section/': async () => {
+        const answer = tree
+        loads += 1
+        // the second load has its answer before the file changes, and it arrives after that
+        if (loads === 2) await new Promise<void>((resolve) => (release = resolve))
+        return json(answer)
+      },
+      'GET /resource/r-apfel/content/': async () => {
+        tree = structuredClone(tree)
+        const kuchen = tree.subsections[0]!.subsections[0]!
+        kuchen.resources.find((r) => r.id === 'r-apfel')!.filesize = 4711
+        setTimeout(() => release!(), 20)
+        // the download ends in a later millisecond than the load began
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        return new Response('neu')
+      },
+    })
+    const store = useTreeStore()
+    await store.load()
+    const seen = store.get('r-apfel') as ResourceModel
+    void store.load()
+    expect(await useUploadsStore().replace(seen, png('apfel.png', 5))).toBe('changed')
+    expect(loads).toBe(3)
+  })
+
+  it.each(['is lost', 'hangs'])(
+    'says that the connection was lost when it %s after the download for a replace',
+    async (what) => {
+      let gone = false
+      backend({
+        'GET /section/': () => {
+          if (!gone) return json(sampleTree())
+          return what === 'hangs'
+            ? new Promise<Response>(() => undefined)
+            : Promise.reject(new TypeError('offline'))
+        },
+        'GET /resource/r-apfel/content/': () => {
+          gone = true
+          return new Response('alt')
+        },
+      })
+      const store = useTreeStore()
+      await store.load()
+      const uploads = useUploadsStore()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const replaced = uploads.replace(store.get('r-apfel') as ResourceModel, png('apfel.png', 5))
+        await vi.advanceTimersByTimeAsync(11_000)
+        expect(await replaced).toBe('failed')
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(useNotifyStore().queue.at(-1)?.text).toContain('The connection to the server was lost')
+      expect(uploads.stagedReplace('r-apfel')).toBeUndefined()
+    },
+  )
+
+  it('keeps the version it replaces while its hash is not known', async () => {
+    const blobs: Blob[] = []
+    URL.createObjectURL = vi.fn((blob: Blob) => `blob:${blobs.push(blob) - 1}`)
+    URL.revokeObjectURL = vi.fn()
+    clearResourceUrls()
+    vi.stubGlobal('fetch', (url: string) =>
+      Promise.resolve({ blob: () => Promise.resolve(blobs[Number(url.slice('blob:'.length))]) }),
+    )
+    const store = useTreeStore()
+    const apfel = () => store.get('r-apfel') as ResourceModel
+    backend({
+      'POST /reservations/': () => Promise.reject(new TypeError('offline')),
+      // asked first: newer versions load meanwhile
+      'GET /server-info/': () => {
+        for (const text of ['neuer', 'am neuesten'])
+          seedResourceUrl({ ...apfel(), filesize: text.length }, new Blob([text]))
+        return json({ maxUploadBytes: 1000 })
+      },
+    })
+    await store.load()
+    const seen = apfel()
+    seedResourceUrl(seen, new Blob(['gesehen']))
+    const uploads = useUploadsStore()
+    expect(await uploads.replace(seen, png('apfel.png', 5))).toBe('staged')
+    expect(uploads.stagedReplace('r-apfel')!.base!.sha256).toBe(
+      await sha256Hex(new Blob(['gesehen'])),
+    )
+    clearResourceUrls()
+    vi.unstubAllGlobals()
   })
 
   it('says why a file cannot be replaced offline when its version is not here', async () => {

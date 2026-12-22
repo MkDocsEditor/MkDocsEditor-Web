@@ -533,6 +533,7 @@ describe('uploads', () => {
         bytes: A.save(doc),
         serverHeads: synced === null ? [] : serverHeads,
         savedAt,
+        typedAt: 1,
       })
     }
 
@@ -821,7 +822,32 @@ describe('uploads', () => {
         reason: 'page-deleted',
       })
       expect(items).toHaveLength(1)
+
+      // but trying again uses the page that links to it
+      await retryUpload('r-1')
+      expect(await runUploads()).toBe('finished')
+      expect(items[1]!.documents).toEqual([{ id: 'd-2', actorId: 'b-2', ...link }])
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
     })
+
+    it.each([
+      ['page-deleted', true, 'b-2'],
+      ['page-deleted', false, 'a-1'],
+      ['blocked', true, 'a-1'],
+    ])(
+      'names after a refusal (%s, linked: %s) the pages of %s',
+      async (reason, linked, actorId) => {
+        server(['d-1', 'd-2'])
+        await stage('r-1', bytes(10), [own])
+        if (linked) await pageActorChanged(linking('d-2'))
+        await uploadQueue().patch('r-1', { state: 'rejected', reason })
+        await retryUpload('r-1')
+        const record = (await uploadQueue().get('r-1'))!
+        expect(record).toMatchObject({ state: 'staged', documents: [{ actorId }] })
+        // the page that links to it is there once
+        expect(record.linked?.length ?? 0).toBe(linked && reason === 'blocked' ? 1 : 0)
+      },
+    )
   })
 
   describe('a file that is done under another name', () => {
@@ -982,6 +1008,26 @@ describe('uploads', () => {
       await cleanUpUploads()
       expect(await uploadQueue().get('r-1')).toBeUndefined()
       expect(dueItems()).toMatchObject([{ reservationId: 'r-1', due: [...documents, ...linked] }])
+    })
+
+    it('has its links noted before anything else happens after it was done', async () => {
+      fakeServer({
+        register: () =>
+          json({
+            results: [{ reservationId: 'r-1', state: 'done', path: 'Kitchen/x.jpg', id: 'r-1' }],
+          }),
+      })
+      await stage('r-1', bytes(10), documents)
+      const linked = [{ id: 'd-2', actorId: 'b-2', path: 'Garden/index.md' }]
+      await uploadQueue().patch('r-1', { linked })
+      let noted: ReturnType<typeof dueItems> | undefined
+      const blob = vi.spyOn(uploadQueue(), 'blob').mockImplementation(() => {
+        noted = dueItems()
+        return Promise.resolve(undefined)
+      })
+      await registerStaged()
+      blob.mockRestore()
+      expect(noted).toMatchObject([{ reservationId: 'r-1', due: linked }])
     })
 
     it('is found by the rebase of another tab right after it was done', async () => {

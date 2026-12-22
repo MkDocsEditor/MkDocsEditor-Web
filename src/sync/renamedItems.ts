@@ -17,6 +17,8 @@ import { linkedPath } from '@/services/treeIndex'
 import { accountKey } from './account'
 import { unsentAuthors } from './automerge'
 import type { AutomergeApi, DocContent } from './automerge'
+import { localCopies } from './localCopies'
+import { typedCopyId } from './offlineStore'
 import type { StoredCopy } from './offlineStore'
 import { refusedForGood } from './refusals'
 import { sameOwner } from './uploadQueue'
@@ -220,9 +222,42 @@ function settle(sent: RenamedItem): void {
   write({ ...now, due: due && due.length > 0 ? due : undefined })
 }
 
+/**
+ * Whether the user typed in a due page after `doneAt`: its links can mean something else since then
+ * (`typedBefore`), however long ago it was noted. Not known counts as later. Rejects when the copy
+ * cannot be read now.
+ */
+async function typedLater(page: ReservationDocument, doneAt: number): Promise<boolean> {
+  const { store } = localCopies()
+  for (const key of [page.id, typedCopyId(page.id, page.actorId)]) {
+    const copy = await store.get(key, true)
+    if (copy && !((copy.actorTypedAt ?? copy.typedAt ?? Infinity) <= doneAt)) return true
+  }
+  return false
+}
+
+/** The due pages of an item that can go now; those with later edits are not due any more. */
+async function sendable(item: RenamedItem): Promise<RenamedItem> {
+  const due: ReservationDocument[] = []
+  const later: ReservationDocument[] = []
+  for (const page of item.due ?? []) {
+    try {
+      ;((await typedLater(page, item.doneAt)) ? later : due).push(page)
+    } catch (error) {
+      console.warn(`mkdocseditor: could not read when ${page.id} was edited, trying later`, error)
+    }
+  }
+  if (later.length > 0) settle({ ...item, due: later })
+  return { ...item, due }
+}
+
 /** Registers the due items again. Rejects when the server could not be asked. */
 export async function sendDue(device: string, requestSignal: () => AbortSignal): Promise<void> {
-  const items = dueItems()
+  const items: RenamedItem[] = []
+  for (const item of dueItems()) {
+    const ready = await sendable(item)
+    if (ready.due?.length) items.push(ready)
+  }
   for (let i = 0; i < items.length; i += BATCH) {
     const batch = items.slice(i, i + BATCH)
     let results: ReservationResult[]

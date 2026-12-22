@@ -421,6 +421,35 @@ describe('Automerge session', () => {
     expect(server.text).toBe('start\nLAST\nmore\nEARLIER\n')
   })
 
+  it('stores when its actor typed last, also once the server has all', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const first = client(server, 'anna', store)
+    await online(first)
+    const before = Date.now()
+    first.insert(0, 'x')
+    await vi.waitFor(() => expect(first.session.status.value.unsynced).toBe(false))
+    first.session.close()
+    await first.session.released
+    const copy = (await store.get('doc-1'))!
+    expect(copy.typedAt).toBeUndefined()
+    expect(copy.actorTypedAt).toBeGreaterThanOrEqual(before)
+
+    const reopened = async () => {
+      const next = client(server, 'anna', store)
+      await online(next)
+      server.externalEdit((t) => `${t}!`)
+      await vi.waitFor(async () => expect(content((await store.get('doc-1'))!)).toBe(server.text))
+      next.session.close()
+      await next.session.released
+      return (await store.get('doc-1'))!.actorTypedAt
+    }
+    expect(await reopened()).toBe(copy.actorTypedAt)
+    // a record of an older version does not say it
+    await store.put({ ...copy, actorTypedAt: undefined })
+    expect(await reopened()).toBe(Infinity)
+  })
+
   it('leaves a caret in text that stayed at its text when the server starts a new epoch', async () => {
     const server = new FakeSyncServer(A, 'Der erste Satz.\nIn der Mitte.\nDas Ende.\n')
     const anna = client(server, 'anna')
@@ -2596,6 +2625,62 @@ describe('Automerge session: stored copy and other tabs', () => {
     expect(changed[0]).toMatchObject({ text: 'xNeu\n', typedAt: undefined })
   })
 
+  it('tells of the later edits its actor has synced when it takes over older ones', async () => {
+    const server = new FakeSyncServer(A, 'Zeile 1\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: 1_000 })
+    server.restartWithNewEpoch('von Git\nZeile 1\n')
+    server.offline = false
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Git'))
+    await online(second)
+    const before = Date.now()
+    second.insert(0, 'x')
+    await vi.waitFor(() => expect(server.text).toBe('xvon Git\nZeile 1\n'))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    free()
+    // the session asks for the copy when it stores something
+    second.session.setLocalSelections([])
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Tab 1'))
+    expect(changed.at(-1)!.typedAt).toBeGreaterThanOrEqual(before)
+    // of the unsynced edits, only the older one is left
+    await vi.waitFor(() => expect(server.text).toBe('xvon Git\nZeile 1\nvon Tab 1\n'))
+  })
+
+  it('tells only of the edits since the new epoch when it takes over older ones', async () => {
+    const server = new FakeSyncServer(A, 'Zeile 1\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: 1_000 })
+    server.offline = false
+    await online(second)
+    second.insert(0, 'x')
+    await vi.waitFor(() => expect(server.text).toBe('xZeile 1\n'))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    // what it typed belongs to the actor of the epoch before
+    server.restartWithNewEpoch('von Git\nxZeile 1\n')
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Git'))
+    await online(second)
+    free()
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Tab 1'))
+    expect(changed.at(-1)!.typedAt).toBe(1_000)
+  })
+
+  it('does not know the time of the edits when the other tab did not know that of its own', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n')
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: undefined })
+    second.insert(0, 'x')
+    free()
+    await vi.waitFor(() => expect(second.session.getText()).toBe('xText\nvon Tab 1\n'))
+    // later than any other time
+    await vi.waitFor(async () => expect((await store.get('doc-1'))!.typedAt).toBe(Infinity))
+  })
+
   for (const durable of [true, false]) {
     it(`sets such a copy without server heads aside (${durable ? 'stored' : 'only in memory, so it also stays'})`, async () => {
       const server = new FakeSyncServer(A, 'Text\n')
@@ -2909,6 +2994,16 @@ describe('Automerge session: a stored copy that cannot be used', () => {
     expect(third.session.status.value.keptVersion).toBeUndefined()
     server.offline = false
     await vi.waitFor(() => expect(server.text).toBe('offline Text\nnicht verloren\n'))
+  })
+
+  it('does not know the time of its edits either when only that of the text beside them is known', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await typedBeside(server, store)
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: undefined })
+    const third = client(server, 'anna', store)
+    await vi.waitFor(() => expect(third.mirror).toBe('offline Text\nnicht verloren\n'))
+    await vi.waitFor(async () => expect((await store.get('doc-1'))!.typedAt).toBe(Infinity))
   })
 
   for (const when of ['before', 'after']) {

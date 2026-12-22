@@ -56,6 +56,8 @@ import {
 
 /** After a failed run, the next one starts this much later (and on `online`). */
 const RETRY_MS = 60_000
+/** How long a replace waits for the tree, to see whether the file has a newer version. */
+const TREE_TIMEOUT_MS = 10_000
 /** The largest file added offline, when the server's limit is not known: its default. */
 const OFFLINE_MAX_BYTES = 64 * 1024 * 1024
 /** Where the server's last known upload limit is kept, per server, for adding files offline. */
@@ -567,18 +569,41 @@ export const useUploadsStore = defineStore('uploads', () => {
         console.warn('mkdocseditor: the loaded version of a file is gone, it is downloaded', error)
       }
     }
+    let bytes: Blob
     try {
-      const bytes = await resourceBlob(resource)
-      // a load that ran already may have asked before the download: once more then
-      const downloadedAt = Date.now()
-      for (let i = 0; i < 2 && (tree.loadedFrom ?? 0) < downloadedAt; i++) await tree.load()
-      const now = tree.get(resource.id)
-      const changed = now?.type === 'resource' && resourceVersion(now) !== resourceVersion(resource)
-      return changed ? null : bytes
+      bytes = await resourceBlob(resource)
     } catch (error) {
       if (!(error instanceof ApiError && error.isNetworkError)) throw error
       console.warn('mkdocseditor: could not download the version of a file to replace', error)
       throw new MessageError(replaceNeedsFile(resource))
+    }
+    await loadTreeSince(Date.now())
+    const now = tree.get(resource.id)
+    const changed = now?.type === 'resource' && resourceVersion(now) !== resourceVersion(resource)
+    return changed ? null : bytes
+  }
+
+  /** Loads the tree as the server has it after `since`. Rejects when that takes too long. */
+  async function loadTreeSince(since: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new ApiError('The server did not answer in time', 0)),
+        TREE_TIMEOUT_MS,
+      )
+    })
+    const load = async () => {
+      // a load that ran already may have asked before: once more then
+      for (let i = 0; i < 2 && (tree.loadedFrom ?? 0) < since; i++) await tree.load()
+    }
+    try {
+      await Promise.race([load(), late])
+    } catch (error) {
+      if (!(error instanceof ApiError && error.isNetworkError)) throw error
+      console.warn('mkdocseditor: could not check for a newer version of a file', error)
+      throw new MessageError('The connection to the server was lost. Try again.')
+    } finally {
+      clearTimeout(timer)
     }
   }
 

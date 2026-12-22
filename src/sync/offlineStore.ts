@@ -31,6 +31,11 @@ export interface StoredCopy {
   path?: string
   /** When the user typed the newest unsynced edit; missing when there is none, or not known. */
   typedAt?: number
+  /**
+   * When the user typed the newest edit of `actorId`, also when the server has it already; missing
+   * in records of older versions.
+   */
+  actorTypedAt?: number
   /** For display and debugging. */
   savedAt: number
 }
