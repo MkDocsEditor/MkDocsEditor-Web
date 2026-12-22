@@ -106,6 +106,10 @@ const DEFAULT_TIMING = {
   connectTimeoutMs: 10_000,
   /** A wake-up or a keystroke starts a new connection attempt at most this often. */
   retryNowMs: 2_000,
+  /** The same for a network that is back: often enough not to wait, also when it comes and goes. */
+  onlineRetryMs: 500,
+  /** An attempt that takes this long hangs: a keystroke replaces it. */
+  slowAttemptMs: 5_000,
   /** How often a tab without the stored copy tries again to claim it, while there are changes. */
   retryClaimMs: 5_000,
   flushMs: 50,

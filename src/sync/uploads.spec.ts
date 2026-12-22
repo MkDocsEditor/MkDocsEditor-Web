@@ -49,15 +49,18 @@ interface FakeServer {
 function fakeServer(
   options: {
     register?: Handler
+    /** Waited for before a registration is answered; the server has it by then. */
+    beforeAnswer?: (request: RecordedRequest) => Promise<void>
     put?: (request: RecordedRequest, id: string) => Response | undefined
   } = {},
 ) {
   const server: FakeServer = { received: new Map(), ranges: [], registered: [] }
-  const register: Handler = (request) => {
+  const register: Handler = async (request) => {
     const body = JSON.parse(String(request.body)) as {
       items: { reservationId: string; path: string; documents?: unknown[] }[]
     }
     server.registered.push(body.items)
+    await options.beforeAnswer?.(request)
     return json({
       results: body.items.map((item) => ({
         reservationId: item.reservationId,
@@ -265,20 +268,155 @@ describe('uploads', () => {
       expect((await ownUploads())[0]!.state).toBe('registered')
     })
 
-    it('opens after its time without an answer, then stays open until the network changes', async () => {
-      let answer: (response: Response) => void = () => undefined
-      const { mock } = fakeServer({
-        register: () => new Promise<Response>((resolve) => (answer = resolve)),
+    describe('with a slow or changing network', () => {
+      afterEach(() => vi.useRealTimers())
+
+      /** A staged file, and a clock that only the test moves on. */
+      async function stageWithClock(): Promise<void> {
+        await stage()
+        vi.useFakeTimers()
+      }
+      const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+      const online = () => globalThis.dispatchEvent(new Event('online'))
+      /** Whether `promise` is settled. */
+      function settled(promise: Promise<unknown>): () => boolean {
+        let done = false
+        void promise.catch(() => undefined).then(() => (done = true))
+        return () => done
+      }
+      const state = async () => (await ownUploads())[0]!.state
+
+      /** A server that gets a registration, and whose answer never arrives while `hangs()`. */
+      const hanging = (hangs: () => boolean) =>
+        fakeServer({
+          beforeAnswer: (request) => (hangs() ? answerAfter(request, Infinity) : Promise.resolve()),
+        })
+      const answerAfter = (request: RecordedRequest, ms: number) =>
+        new Promise<void>((resolve, reject) => {
+          if (ms < Infinity) setTimeout(resolve, ms)
+          request.signal!.addEventListener('abort', () => reject(new Error('aborted')))
+        })
+
+      it('opens after its time without an answer, then stays open until the network changes', async () => {
+        let answer: (response: Response) => void = () => undefined
+        const { mock } = fakeServer({
+          register: () => new Promise<Response>((resolve) => (answer = resolve)),
+        })
+        await stageWithClock()
+        const first = settled(uploadGate(20))
+        await pass(19)
+        expect(first()).toBe(false)
+        await pass(1)
+        expect(first()).toBe(true)
+        // the registration still hangs: further connects do not wait for it
+        const second = settled(uploadGate(20))
+        await pass(0)
+        expect(second()).toBe(true)
+        expect(mock.requests).toHaveLength(1)
+        expect(await state()).toBe('staged')
+        answer(json({ message: 'late' }, 500))
+        await expect(registerStaged()).rejects.toThrow('late')
       })
-      await stage()
-      await uploadGate(20)
-      expect(mock.requests).toHaveLength(1)
-      // the registration still hangs: further connects do not wait for it
-      await uploadGate(20)
-      expect(mock.requests).toHaveLength(1)
-      expect((await ownUploads())[0]!.state).toBe('staged')
-      answer(json({ message: 'late' }, 500))
-      await expect(registerStaged()).rejects.toThrow('late')
+
+      it.each([
+        ['at once when it ran for a while', 510, 0],
+        ['in a moment when it just started', 100, 400],
+      ])(
+        'repeats a registration from before the network was back, %s',
+        async (_when, ran, after) => {
+          let lost = true
+          const { server, mock } = hanging(() => lost)
+          await stageWithClock()
+          const before = settled(uploadGate(10_000))
+          await pass(ran)
+          expect(mock.requests).toHaveLength(1)
+          lost = false
+          online()
+          // every connect waits until the server has the file
+          const gate = settled(uploadGate(10_000))
+          await pass(Math.max(after - 1, 0))
+          expect([before(), gate()]).toEqual([after === 0, after === 0])
+          await pass(1)
+          expect([before(), gate()]).toEqual([true, true])
+          expect(mock.requests).toHaveLength(2)
+          expect(server.registered[1]).toEqual(server.registered[0])
+          expect(await state()).toBe('registered')
+        },
+      )
+
+      it('repeats a registration soon, also when the clock was set back', async () => {
+        let lost = true
+        hanging(() => lost)
+        await stageWithClock()
+        const gate = settled(uploadGate(10_000))
+        await pass(1_000)
+        vi.setSystemTime(Date.now() - 3_600_000)
+        lost = false
+        online()
+        await pass(500)
+        expect(gate()).toBe(true)
+        expect(await state()).toBe('registered')
+      })
+
+      it('a registration asked for once the network is back is a new one', async () => {
+        let lost = true
+        const { mock } = hanging(() => lost)
+        await stageWithClock()
+        const before = registerStaged()
+        const failure = before.catch((error: unknown) => error)
+        await pass(510)
+        expect(mock.requests).toHaveLength(1)
+        lost = false
+        online()
+        await registerStaged()
+        expect(String(await failure)).toContain('The network changed')
+        expect(await state()).toBe('registered')
+      })
+
+      it('a gate that gave up after the network was back does not open the next one', async () => {
+        let lost = true
+        const { mock } = hanging(() => lost)
+        await stageWithClock()
+        const before = settled(uploadGate(100))
+        await pass(50)
+        expect(mock.requests).toHaveLength(1)
+        online()
+        await pass(50)
+        expect(before()).toBe(true)
+        lost = false
+        const next = settled(uploadGate(10_000))
+        await pass(0)
+        expect(next()).toBe(false)
+        await pass(400)
+        expect(next()).toBe(true)
+        expect(await state()).toBe('registered')
+      })
+
+      it('a registration without an answer ends after 30 s', async () => {
+        hanging(() => true)
+        await stageWithClock()
+        const failure = registerStaged().catch((error: unknown) => error)
+        const done = settled(failure)
+        await pass(29_999)
+        expect(done()).toBe(false)
+        await pass(1)
+        expect(done()).toBe(true)
+        expect(await failure).toMatchObject({ name: 'TimeoutError' })
+      })
+
+      it('a slow registration gets its answer although the network comes and goes', async () => {
+        const { server } = fakeServer({ beforeAnswer: (request) => answerAfter(request, 3_000) })
+        await stageWithClock()
+        const gate = settled(uploadGate(10_000))
+        for (let i = 0; i < 100; i++) {
+          online()
+          await pass(50)
+        }
+        expect(gate()).toBe(true)
+        expect(await state()).toBe('registered')
+        // three were ended after 500 ms each, the fourth ran
+        expect(server.registered).toHaveLength(4)
+      })
     })
 
     it('stays open after an error until a file is staged', async () => {

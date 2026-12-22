@@ -4,14 +4,27 @@ import { expect, test } from './fixtures'
 import { createDocument, editorText, openEditor, testName, typeAt, userPage } from './helpers'
 import { USERS } from './ports'
 
+/** How long an insert of others grows (appearance.ts). */
+const GROW_MS = 120
+
+interface Growth {
+  duration: number
+  /** When the recording started; the growth starts after it and by `now`. */
+  recordedFrom: number
+  start: number
+  now: number
+  lefts: number[]
+}
+
 /**
  * Records where "Ende" is drawn at the start, in the middle and at the end of every growth of
  * inserted text. The growth is a Web Animation, set to these times by hand: which frames a busy
- * machine draws while it runs (120 ms) does not matter.
+ * machine draws while it runs does not matter.
  */
 async function recordGrowths(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const growths: number[][] = []
+    const growths: Growth[] = []
+    const recordedFrom = performance.now()
     const left = () => {
       const line = document.querySelector('.cm-line')!
       const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
@@ -32,14 +45,14 @@ async function recordGrowths(page: Page): Promise<void> {
       if (this.matches('[data-grow]'))
         // once the editor has set its start time, and before anything is painted
         queueMicrotask(() => {
-          const start = animation.startTime
+          const start = Number(animation.startTime)
           const duration = Number(animation.effect!.getComputedTiming().duration)
-          growths.push(
-            [0, duration / 4, duration].map((time) => {
-              animation.currentTime = time
-              return left()
-            }),
-          )
+          const now = performance.now()
+          const lefts = [0, duration / 4, duration].map((time) => {
+            animation.currentTime = time
+            return left()
+          })
+          growths.push({ duration, recordedFrom, now, start, lefts })
           animation.startTime = start
         })
       return animation
@@ -73,9 +86,13 @@ test('text after an insert of others moves smoothly to its place', async ({
   const moved = (await place()) - before
   expect(moved).toBeGreaterThan(20)
 
-  const growths = await bob.evaluate(() => (window as unknown as { growths: number[][] }).growths)
+  const growths = await bob.evaluate(() => (window as unknown as { growths: Growth[] }).growths)
   expect(growths).toHaveLength(1)
-  const [first, middle, last] = growths[0]!
+  const { duration, recordedFrom, now, start, lefts } = growths[0]!
+  expect(duration).toBe(GROW_MS)
+  expect(start).toBeGreaterThan(recordedFrom)
+  expect(start).toBeLessThanOrEqual(now)
+  const [first, middle, last] = lefts
   // it starts where it was, and moves to its new place instead of jumping there
   expect(last! - first!).toBeGreaterThan(moved * 0.9)
   expect(middle!).toBeGreaterThan(first! + 2)
