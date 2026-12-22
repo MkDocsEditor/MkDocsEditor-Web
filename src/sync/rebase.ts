@@ -1,4 +1,4 @@
-import { diffForMerge } from './session'
+import { applyChanges, changesOf, diffForMerge, onlyInserts } from './session'
 import type { TextChange } from './session'
 
 /** The most an insert by others can be to go with the text around it that a change removes. */
@@ -391,6 +391,32 @@ function insertsOf(base: string, changes: readonly TextChange[]): (Insert | null
   })
 }
 
+/**
+ * The changes from `target` to `mine` when `mine` only adds words to it and has nothing of what is
+ * gone there: the server has an earlier version of my text, and nothing can get lost.
+ */
+function onTop(base: string, mine: string, target: string): TextChange[] | null {
+  const count = (text: string) => {
+    const counts = new Map<string, number>()
+    for (const [word] of text.matchAll(WORDS)) counts.set(word, (counts.get(word) ?? 0) + 1)
+    return counts
+  }
+  const there = count(target)
+  const own = count(mine)
+  let isWordGone = false
+  for (const [word, n] of count(base)) {
+    const left = there.get(word) ?? 0
+    if (left >= n) continue
+    // it is gone there, and still here
+    if ((own.get(word) ?? 0) > left) return null
+    isWordGone = true
+  }
+  // others only took marks or white space away, like the ** around a word, or an indent
+  if (!isWordGone && !onlyInserts(base, target)) return null
+  const diffs = onlyInserts(target, mine)
+  return diffs && changesOf(diffs, target, mine)
+}
+
 /** What an insert of mine and one of others in the same place have in common, if anything. */
 interface Common {
   at: number
@@ -483,6 +509,8 @@ function withoutKnown(
  * `target`, a text that others changed from the same `synced`. The changes from there to `target`
  * tell where each one goes. The Android app has the same rules (`TextRebase.kt`):
  *
+ * - When my text has all of `target` in it, in order, and no word that is gone there, my text is the
+ *   result: the server has an earlier version of it (`onTop`).
  * - A change that `target` has as well counts once. So does new text of which `target` has a part in
  *   the same place, or the other way round, unless the shorter one is only white space.
  * - New text goes before what others inserted at the same place, and before what they put in the
@@ -506,7 +534,8 @@ function withoutKnown(
  * "III", it becomes "IIII". And a short insert that is a part of the other one's by chance is not
  * there on its own: "e" here and "hello" there become "hello". Two inserts in the same place that
  * only have a part in common both stay as a whole: "one two" and "one three" become
- * "one two one three".
+ * "one two one three". And a line that I cut can be lost when the server got only that, and I pasted
+ * it one place away: that looks like others had deleted the line next to it.
  */
 export function rebaseChanges(
   synced: string,
@@ -514,6 +543,8 @@ export function rebaseChanges(
   target: string,
 ): TextChange[] {
   if (unsynced.length === 0) return []
+  const done = onTop(synced, applyChanges(synced, unsynced), target)
+  if (done) return done
   const {
     base,
     mine: missing,
@@ -662,7 +693,16 @@ export function rebaseChanges(
       } else {
         const between = versions ? separator(version.text, other.insert) : ''
         if (version.mine)
-          insert += between || (isNew && insert && !insert.endsWith('\n') ? '\n' : '')
+          insert +=
+            between ||
+            (isNew && insert && !insert.endsWith('\n')
+              ? '\n'
+              : other.from > change.from &&
+                  !ENDS_WITH_WORD.test(base.slice(Math.max(other.from - 2, 0), other.from)) &&
+                  ENDS_WITH_WORD.test(insert) &&
+                  STARTS_WITH_WORD.test(other.insert)
+                ? ' '
+                : '')
         if (other.from > position) {
           const length = other.from - position
           removed.push({ at, length, insert: version.mine ? '' : between })

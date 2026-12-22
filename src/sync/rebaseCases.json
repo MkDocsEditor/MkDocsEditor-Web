@@ -151,14 +151,14 @@
     "base": "eins\nzwei",
     "server": "eins\n\nzwei",
     "mine": "eins\n\nneu\nzwei",
-    "result": "eins\n\nneu\n\nzwei"
+    "result": "eins\n\nneu\nzwei"
   },
   {
     "name": "part: not when a word was replaced",
     "base": "Rot und Blau",
     "server": "Rot und Grün",
     "mine": "Rot und Grün gelb",
-    "result": "Rot und Grün gelb Grün"
+    "result": "Rot und Grün gelb"
   },
   {
     "name": "part: not when the server deleted there",
@@ -515,7 +515,7 @@
     "base": "b.",
     "server": "7",
     "mine": "7 .",
-    "result": "7 7"
+    "result": "7 ."
   },
   {
     "name": "random: line break stays with the replacement",
@@ -1055,5 +1055,33 @@
     "server": "Haus\ngestern Brot\nheute\n",
     "mine": "Haus\nheute\n",
     "result": "Haus\ngestern Brot\nheute\n"
+  },
+  {
+    "name": "own: I deleted a paragraph, which the server got, and added a blank line",
+    "base": "Anna bucht das Haus.\n\nAm Freitag gibt es Fisch.\n\nDer Hund kommt mit.\n",
+    "server": "Anna bucht das Haus.\n\nDer Hund kommt mit.\n",
+    "mine": "\nAnna bucht das Haus.\n\nDer Hund kommt mit.\n",
+    "result": "\nAnna bucht das Haus.\n\nDer Hund kommt mit.\n"
+  },
+  {
+    "name": "own: I add words, others only take an indent away",
+    "base": "- Zaun\n  - Farbe\n- Auto\n",
+    "server": "- Zaun\n- Farbe\n- Auto\n",
+    "mine": "- Zaun\n  - Farbe\n- Auto waschen\n",
+    "result": "- Zaun\n- Farbe\n- Auto waschen\n"
+  },
+  {
+    "name": "own: I add words, others only take marks away",
+    "base": "ein **Wort** da\n",
+    "server": "ein Wort da\n",
+    "mine": "ein **Wort** da neu\n",
+    "result": "ein Wort da neu\n"
+  },
+  {
+    "name": "word: I rewrite a sentence, others put a word into it",
+    "base": "Am Freitag gibt es Fisch.\n",
+    "server": "Am Freitag gibt es zusammen Fisch.\n",
+    "mine": "Oma kommt am Sonntag.\n",
+    "result": "Oma kommt am Sonntag zusammen .\n"
   }
 ]

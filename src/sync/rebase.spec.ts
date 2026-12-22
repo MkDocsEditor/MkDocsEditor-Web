@@ -306,6 +306,42 @@ describe('text of which the server has a part', () => {
   })
 })
 
+describe('a paragraph that I deleted, and the server got only that', () => {
+  it('leaves all that I wrote after it as it is', () => {
+    const sentences = [
+      'Wir fahren im Sommer an die See.',
+      'Das Haus liegt direkt am Strand.',
+      'Der Hund kommt mit.',
+      'Anna bucht das Haus.',
+      'Wir brauchen Sonnencreme!',
+      'Haben wir genug Handtücher?',
+      'Am Freitag gibt es Fisch.',
+      'Oma kommt am Sonntag.',
+    ]
+    for (let seed = 0; seed < 10_000; seed++) {
+      const random = randomNumbers(seed)
+      const pool = [...sentences]
+      const paragraphs = Array.from({ length: 3 + random(2) }, () =>
+        Array.from({ length: 1 + random(2) }, () => pool.splice(random(pool.length), 1)[0]!).join(
+          ' ',
+        ),
+      )
+      const rest = put(paragraphs, random(paragraphs.length), 1)
+      const at = random(rest.length)
+      const line = rest[at]!
+      const words = line.split(' ')
+      const mine = [
+        put(rest, at, 1, `\n${line}`),
+        put(rest, at, 0, 'Bitte noch Brot kaufen.'),
+        put(rest, at, 1, put(words, random(words.length + 1), 0, 'noch').join(' ')),
+        put(rest, at, 1, `${line} Bitte noch Brot kaufen.`),
+      ][random(4)]!
+      const [base, target, local] = [paragraphs, rest, mine].map((x) => `${x.join('\n\n')}\n`)
+      expect(rebased(base!, local!, target!), `seed ${seed}: ${base}`).toBe(local)
+    }
+  })
+})
+
 describe('text that I only added', () => {
   it.each([
     ['blank lines', ['']],

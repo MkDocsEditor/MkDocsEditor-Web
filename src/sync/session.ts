@@ -253,7 +253,7 @@ const hasRemoved = (diffs: readonly Diff[]) => diffs.some(([op]) => op === DIFF_
  * The diff of two texts when all words of `before` are in `after`, in the same order: then text was
  * only added, and no word counts as removed. Null when that is not so, or too much was added.
  */
-function onlyInserts(before: string, after: string): Diff[] | null {
+export function onlyInserts(before: string, after: string): Diff[] | null {
   const tokens = (text: string) => text.match(/[\p{L}\p{Nd}\p{M}]+|[^\p{L}\p{Nd}\p{M}]/gu) ?? []
   const old = tokens(before)
   const now = tokens(after)
@@ -338,7 +338,7 @@ export function diffForMerge(before: string, after: string): TextChange[] {
 
 const linesOf = (text: string): string[] => text.split(/(?<=\n)/)
 
-function changesOf(diffs: readonly Diff[], before: string, after: string): TextChange[] {
+export function changesOf(diffs: readonly Diff[], before: string, after: string): TextChange[] {
   // the parts that differ, by where they are in both texts
   const hunks: { fromA: number; toA: number; fromB: number; toB: number }[] = []
   let a = 0

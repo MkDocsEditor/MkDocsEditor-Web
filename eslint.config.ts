@@ -121,6 +121,7 @@ const LARGE_FILES = {
   // TODO: just above their sizes once the open branches that change them are merged
   'src/sync/automergeSession.ts': 1200,
   'src/sync/uploads.ts': 1050,
+  'src/sync/rebase.ts': 600,
   'src/sync/localPages.ts': 800,
   'src/stores/uploads.ts': 720,
   'src/sync/automergeSession.spec.ts': 3000,
