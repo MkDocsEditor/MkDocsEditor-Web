@@ -976,7 +976,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
               // what the other tab wrote meanwhile
               const other = await options.store.get(documentId)
               if (closed) return finish(false)
-              if (other) mergeStoredCopy(other)
+              if (other) await mergeStoredCopy(other)
               // asks for the copy again in a while
               copy.schedule()
             }

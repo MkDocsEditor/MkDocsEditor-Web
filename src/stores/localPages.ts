@@ -178,6 +178,20 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     return records.value.find((r) => r.reservationId === id || r.finalId === id)
   }
 
+  /** `run` for timers and listeners: a failure is logged, the next event tries again. */
+  function runSoon(): void {
+    run().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not register the new pages', error)
+    })
+  }
+
+  /** `refresh` for listeners: a failure is logged, the next change tries again. */
+  function refreshSoon(): void {
+    refresh().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not read the new pages', error)
+    })
+  }
+
   /** Registers what is staged; a call while it runs makes it run once more. */
   function run(): Promise<void> {
     if (running) {
@@ -205,10 +219,10 @@ export const useLocalPagesStore = defineStore('localPages', () => {
           again = true
         else if (left.length > 0) {
           clearTimeout(retryTimer)
-          retryTimer = setTimeout(() => void run(), RETRY_MS)
+          retryTimer = setTimeout(runSoon, RETRY_MS)
         }
         // files that waited for these pages go now
-        void useUploadsStore().run()
+        useUploadsStore().runSoon()
       } while (again)
     })().finally(() => (running = null))
     return running
@@ -233,7 +247,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
   function start(): void {
     if (started) return
     started = true
-    pageQueue().onChange(() => void refresh())
+    pageQueue().onChange(refreshSoon)
     setPageContext({
       pathOf: (id) => tree.path(id) || undefined,
       connectionLost: () => useLiveStore().connectionLost,
@@ -249,19 +263,19 @@ export const useLocalPagesStore = defineStore('localPages', () => {
       renewed: (oldId, newId) => {
         usePagesStore().moved(oldId, newId)
         // an open page gets its new id from its session, maybe long after the registration
-        if (!running) void run()
+        if (!running) runSoon()
       },
     })
     window.addEventListener('online', () => {
-      void run()
+      runSoon()
       sendLaterText(true)
     })
     // the live connection is back, or another account signed in
     watch(
       () => [useLiveStore().connectionLost, useAuthStore().user?.id] as const,
       ([lost]) => {
-        if (lost) return void refresh()
-        void run()
+        if (lost) return refreshSoon()
+        runSoon()
         sendLaterText(true)
       },
     )
@@ -271,6 +285,9 @@ export const useLocalPagesStore = defineStore('localPages', () => {
       .catch((error: unknown) => console.warn('mkdocseditor: could not clean up new pages', error))
       .then(refresh)
       .then(run)
+      .catch((error: unknown) => {
+        console.warn('mkdocseditor: could not register the new pages', error)
+      })
   }
 
   /**
@@ -292,7 +309,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     usePagesStore().edited(created.reservationId, newPageText(path))
     reopenGate()
     await refresh()
-    void run()
+    runSoon()
     return created.reservationId
   }
 
@@ -302,7 +319,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     const created = await createLocalFolder(path)
     reopenGate()
     await refresh()
-    void run()
+    runSoon()
     return created.reservationId
   }
 
@@ -311,7 +328,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     await retryPage(id)
     reopenGate()
     await refresh()
-    void run()
+    runSoon()
   }
 
   /** Whether another name can help a refused page or folder. */
@@ -324,7 +341,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     await renamePage(id, name)
     reopenGate()
     await refresh()
-    void run()
+    runSoon()
     // files in a renamed folder
     await useUploadsStore().refresh()
   }

@@ -8,12 +8,14 @@ import type { Reservation, ResourceModel } from '@/api'
 import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
+import { deleteQueue } from '@/sync/deletes'
 import { uploadQueue } from '@/sync/uploadQueue'
 import { currentOwner } from '@/sync/uploads'
 import { createFetchMock, json, reservationsRoute } from '@/test/fetchMock'
 import type { RecordedRequest } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 
+import { useDeletesStore } from './deletes'
 import { useUploadsStore } from './uploads'
 
 const done: ResourceModel = {
@@ -488,5 +490,14 @@ describe('uploads store', () => {
     useLiveStore().connectionLost = true
     const [created] = await useUploadsStore().stage('s-kuchen', [png('Garten.png')])
     expect(created!.name).toBe('Garten-r100.png')
+  })
+
+  it('logs when the queues cannot be read, instead of losing the error', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    vi.spyOn(uploadQueue(), 'all').mockRejectedValue(new Error('no database'))
+    vi.spyOn(deleteQueue(), 'all').mockRejectedValue(new Error('no database'))
+    useUploadsStore().runSoon()
+    useDeletesStore().runSoon()
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2))
   })
 })
