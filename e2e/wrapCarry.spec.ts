@@ -1,6 +1,13 @@
 import { expect, test } from './fixtures'
 import { agentToken, callTool } from './agentTools'
-import { createDocument, openEditor, serverFeatures, testName, userPage } from './helpers'
+import {
+  caretRests,
+  createDocument,
+  openEditor,
+  serverFeatures,
+  testName,
+  userPage,
+} from './helpers'
 import { USERS } from './ports'
 
 interface Frame {
@@ -66,7 +73,9 @@ test('the cursor of an agent goes over a wrap like that of somebody who types', 
   await callTool(token, 'edit_document', { document: id, edits, live: true })
   await expect(page.locator('.cm-unrevealed')).toBeVisible()
   await expect(page.locator('.cm-unrevealed')).toHaveCount(0, { timeout: 10_000 })
-  await page.waitForTimeout(500)
+  // the last text has faded in and grown, and the cursor rests at its end
+  await expect(page.locator('[data-appear], [data-grow]')).toHaveCount(0)
+  await caretRests(page)
   const frames = await page.evaluate(() => {
     const w = window as unknown as { frames: Frame[]; stop: boolean }
     w.stop = true
