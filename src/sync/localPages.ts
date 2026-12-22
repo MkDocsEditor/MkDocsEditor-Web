@@ -38,7 +38,7 @@ import {
   tabAlive,
   uploadQueue,
 } from './uploadQueue'
-import type { UploadOwner } from './uploadQueue'
+import type { StagedUpload, UploadOwner } from './uploadQueue'
 import { moveView } from './viewMemory'
 
 /** The longest text of a page the server adopts, in UTF-8 bytes. */
@@ -518,7 +518,10 @@ export async function registerPages(
  * Whether a refusal of `sent` still concerns the item: after a rename (of the folder around it, for
  * example) it goes again under the new path, and the late answer is about the old one.
  */
-function isAsSent(now: StagedPage, sent: StagedPage): boolean {
+export function isAsSent(
+  now: Pick<StagedPage | StagedUpload, 'state' | 'path'>,
+  sent: Pick<StagedPage | StagedUpload, 'path'>,
+): boolean {
   return now.state === 'staged' && now.path === sent.path
 }
 

@@ -9,7 +9,7 @@ import { getConfig } from '@/config'
 
 import { accountKey } from './account'
 import { queueDelete } from './deletes'
-import { ownPages, registerPages, stagedPages, waitsForPage } from './localPages'
+import { isAsSent, ownPages, registerPages, stagedPages, waitsForPage } from './localPages'
 import {
   RetiredGoneError,
   TAB_ID,
@@ -321,14 +321,14 @@ async function apply(record: StagedUpload, result: ReservationResult): Promise<v
     if (result.reason === 'invalid')
       console.error('mkdocseditor: the server refused a malformed upload', result)
     await update(record.reservationId, (r) =>
-      r.state === 'cancelled'
-        ? null
-        : {
+      isAsSent(r, record)
+        ? {
             ...final,
             state: 'rejected',
             reason: result.reason ?? 'rejected',
             message: result.reason === 'invalid' && result.field ? result.field : result.message,
-          },
+          }
+        : null,
     )
   }
 }

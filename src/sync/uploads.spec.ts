@@ -8,6 +8,8 @@ import type { RecordedRequest } from '@/test/fetchMock'
 import { installLocks } from '@/test/locks'
 
 import { deleteQueue, memoryDeleteQueue, setDeleteQueue } from './deletes'
+import { createLocalFolder, renamePage } from './localPages'
+import { memoryPageQueue, pageQueue, setPageQueue } from './pageQueue'
 import { TAB_ID, setUploadQueue, uploadQueue } from './uploadQueue'
 import type { StagedUpload } from './uploadQueue'
 import {
@@ -141,7 +143,10 @@ describe('uploads', () => {
     setActivePinia(createPinia())
     reopenGate()
   })
-  afterEach(() => setUploadQueue(null))
+  afterEach(() => {
+    setUploadQueue(null)
+    setPageQueue(null)
+  })
 
   it('registers a staged file with its page, sends it and drops it only when done', async () => {
     const { server } = fakeServer()
@@ -432,6 +437,38 @@ describe('uploads', () => {
       await uploadGate()
       expect(mock.requests).toHaveLength(3)
     })
+  })
+
+  it('ignores a refusal that comes after the folder of the file got another name', async () => {
+    setPageQueue(memoryPageQueue())
+    const folder = await createLocalFolder('site')
+    await pageQueue().patch(folder.reservationId, { state: 'rejected', reason: 'blocked' })
+    await stageFile({
+      reservationId: 'r-1',
+      blob: bytes(10),
+      path: 'site/photo.jpg',
+      mimeType: 'image/jpeg',
+    })
+    let answerNow!: () => void
+    const waiting = new Promise<void>((resolve) => (answerNow = resolve))
+    let asked = false
+    fakeServer({
+      register: async () => {
+        asked = true
+        await waiting
+        return json({
+          results: [{ reservationId: 'r-1', state: 'rejected', reason: 'blocked', path: '' }],
+        })
+      },
+    })
+    const registering = registerStaged()
+    await vi.waitFor(() => expect(asked).toBe(true))
+    await renamePage(folder.reservationId, 'Seiten')
+    answerNow()
+    await registering
+    const [record] = await ownUploads()
+    expect(record).toMatchObject({ state: 'staged', path: 'Seiten/photo.jpg' })
+    expect(record!.reason).toBeUndefined()
   })
 
   it('registers the files of a page again when its session has a new actor', async () => {
