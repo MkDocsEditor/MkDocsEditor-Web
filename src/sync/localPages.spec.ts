@@ -163,6 +163,7 @@ describe('pages created in this browser', () => {
       mimeType: 'image/png',
       mode: 'create',
       documents: [{ id: oldId, actorId: 'a1' }],
+      linked: [{ id: oldId, actorId: 'a2' }],
       owner: page.owner,
       state: 'staged',
       createdAt: 0,
@@ -181,7 +182,10 @@ describe('pages created in this browser', () => {
     expect(moved.epoch).toBe(`local:${to}`)
     expect(await pageQueue().get(oldId)).toBeUndefined()
     expect((await pageQueue().get(to))!.state).toBe('staged')
-    expect((await uploadQueue().get('file-1'))!.documents[0]!.id).toBe(to)
+    expect(await uploadQueue().get('file-1')).toMatchObject({
+      documents: [{ id: to }],
+      linked: [{ id: to, actorId: 'a2' }],
+    })
     expect(recallView(to, 100)).not.toBeNull()
 
     await registerPages('Firefox', store)
@@ -350,6 +354,7 @@ describe('pages created in this browser', () => {
           actorId: 'a-2',
           text: '[Beete](Beete.md)',
           paths: ['Garten/Plan.md', 'Archiv/Plan.md'],
+          typedAt: 1,
         })
       if (order === 'before') await rebase()
       await registerPages('Firefox', store)

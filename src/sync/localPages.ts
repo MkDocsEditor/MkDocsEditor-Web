@@ -28,6 +28,7 @@ import type { OfflineStore, StoredCopy } from './offlineStore'
 import { isPlaceholderEpoch, landedElsewhere, pageQueue, placeholderEpoch } from './pageQueue'
 import type { PageChange, StagedPage } from './pageQueue'
 import { toBase64 } from './protocol'
+import { refusedForGood } from './refusals'
 import { linksOf, rememberRenamed } from './renamedItems'
 import {
   TAB_ID,
@@ -428,20 +429,6 @@ function batches(prepared: readonly Prepared[]): Prepared[][] {
 }
 
 /**
- * Whether an error of a whole call lasts: the server understood it and refuses. A server that
- * cannot be reached or is busy, and a session that ended, are asked again later. So is a 404,
- * which the server never answers here: it comes from a proxy while the server restarts.
- */
-export function refusedForGood(error: unknown): error is ApiError {
-  return (
-    error instanceof ApiError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    ![401, 404, 408, 429].includes(error.status)
-  )
-}
-
-/**
  * Registers the staged pages and folders of the current account, folders first, and stores the
  * answers. Pages that wait for a new id are moved there first, where this tab can. Items of a
  * call the server refuses for good are rejected with a notice; rejects when it could not be asked.
@@ -556,6 +543,7 @@ async function apply(
         type: done.type,
         path: done.path,
         owner: done.owner,
+        doneAt: done.doneAt ?? Date.now(),
       })
     if (done.type === 'document') await applyStoredAnswer(done, store)
     for (const listener of listeners) listener.done?.(done)

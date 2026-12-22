@@ -226,6 +226,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let keptVersion = 0
   /** The path the page had when the oldest edits the server does not have were made. */
   let editedAt: string | undefined
+  /** When the user typed the newest of them; undefined when there are none, or it is not known. */
+  let typedAt: number | undefined
   let flushTimer: ReturnType<typeof setTimeout> | null = null
   let resolveReady!: () => void
   let rejectReady!: (error: unknown) => void
@@ -249,6 +251,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           readOnly: readOnly && !localReadOnly,
           serverHeadsUnusable: headsUnusable || undefined,
           path: editedAt,
+          typedAt,
         }
       : null
 
@@ -344,6 +347,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   function updateUnsynced(): void {
     const unsynced = doc ? !sameHeads(A.getHeads(doc), serverHeads) : false
     if (unsynced !== status.value.unsynced) setStatus({ unsynced })
+    if (!unsynced) typedAt = undefined
     if (adopting && !unsynced && status.value.connection === 'online') {
       adopting = false
       options.localPages?.synced(documentId).catch((error: unknown) => {
@@ -547,7 +551,9 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       return rebaseStoredCopy(existing)
     }
     const before = text()
-    doc = A.merge(doc, A.load<DocContent>(existing.bytes, { actor: existing.actorId }))
+    const other = A.load<DocContent>(existing.bytes, { actor: existing.actorId })
+    if (!sameHeads(A.getHeads(other), existing.serverHeads)) joinTypedAt(existing)
+    doc = A.merge(doc, other)
     // What the server had when that copy was written is not unsynced here either: a rebase onto a
     // new epoch would insert it a second time.
     if (!existing.serverHeadsUnusable && !headsUnusable && A.hasHeads(doc, existing.serverHeads)) {
@@ -606,6 +612,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     const before = text()
     const rebased = rebaseChanges(base, diffText(base, old.content), before)
     if (rebased.length > 0) {
+      joinTypedAt(existing)
       doc = A.change(doc!, (d) => {
         for (const c of rebased) A.splice(d, ['content'], c.from, c.to - c.from, c.insert)
       })
@@ -618,6 +625,12 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     return true
   }
 
+  /** Unsynced edits of another copy come in: the later time counts, one not known as the latest. */
+  function joinTypedAt(other: StoredCopy): void {
+    const own = typedAt ?? (status.value.unsynced ? Infinity : 0)
+    typedAt = Math.max(own, other.typedAt ?? Infinity)
+  }
+
   /** The unsynced edits belong to a new actor now; `path`: where the page was when they were made. */
   function actorChanged(path: string | undefined): void {
     options.onActorChanged?.({
@@ -625,6 +638,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       actorId,
       text: text(),
       paths: [path, options.pathOf?.(documentId)],
+      typedAt,
     })
   }
 
@@ -720,6 +734,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     epoch = stored.epoch
     serverHeads = stored.serverHeads
     editedAt = stored.path
+    typedAt = stored.typedAt
     headsUnusable = stored.serverHeadsUnusable === true
     readOnly = stored.readOnly ?? false
     setStatus({ readOnly })
@@ -1165,6 +1180,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       if (!doc || changes.length === 0) return
       if (readOnly || status.value.connection === 'closed') return
       if (editedAt === undefined || !status.value.unsynced) editedAt = options.pathOf?.(documentId)
+      typedAt = Date.now()
       doc = A.change(doc, (d) => {
         for (const c of changes) A.splice(d, ['content'], c.from, c.to - c.from, c.insert)
       })

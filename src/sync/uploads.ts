@@ -9,16 +9,9 @@ import { getConfig } from '@/config'
 
 import { accountKey } from './account'
 import { queueDelete } from './deletes'
-import { dropDue, dueItems, linksOf, noteRebased, rememberRenamed, sendDue } from './renamedItems'
+import { dueItems, linksOf, noteRebased, rememberRenamed, sendDue } from './renamedItems'
 import type { RebasedPage } from './renamedItems'
-import {
-  isAsSent,
-  ownPages,
-  refusedForGood,
-  registerPages,
-  stagedPages,
-  waitsForPage,
-} from './localPages'
+import { isAsSent, ownPages, registerPages, stagedPages, waitsForPage } from './localPages'
 import {
   RetiredGoneError,
   TAB_ID,
@@ -181,6 +174,12 @@ export async function cleanUpUploads(): Promise<void> {
   for (const record of await queue.all()) {
     // another account's records stay for that account: its notices and copy deletes are its own
     if (record.state !== 'done' || !sameOwner(record.owner, owner)) continue
+    // which of its pages the server heard of is not known: once more does no harm
+    if (isRenamed(record))
+      rememberRenamed(
+        renamedOf(record),
+        [...record.documents, ...(record.linked ?? [])].map(documentOf),
+      )
     if (record.thenDelete) {
       await queueCopyDelete(record)
       await queue.patch(record.reservationId, { thenDelete: undefined })
@@ -279,6 +278,17 @@ export function onReplaced(listener: (record: StagedUpload) => void): () => void
   return () => replaceListeners.delete(listener)
 }
 
+/** Whether the server created a finished file under another name than asked. */
+function isRenamed(r: StagedUpload): boolean {
+  return r.state === 'done' && r.mode === 'create' && !!r.finalPath && r.finalPath !== r.path
+}
+
+/** What stays of a renamed file (`renamedItems.ts`); marking it done was its last change. */
+function renamedOf(r: StagedUpload): Parameters<typeof rememberRenamed>[0] {
+  const { reservationId, type, path, sha256, size, mimeType, owner, updatedAt: doneAt } = r
+  return { reservationId, type, path, sha256, size, mimeType, owner, doneAt }
+}
+
 /** The pages of `now` that the server did not hear of with `sent`, or with another actor. */
 function unheard(
   now: Pick<StagedUpload, 'documents'>,
@@ -305,15 +315,14 @@ async function finish(record: StagedUpload, resource: ResourceModel | null): Pro
   // it all the same, and its tombstone has nothing left to cancel
   const afterCancel = !marked || marked.state === 'cancelled'
   const done = { ...(marked ?? record), ...final, state: 'done' as const }
-  const blob = afterCancel ? undefined : await stagedBlob(record)
-  if (!afterCancel && done.mode === 'create' && done.finalPath && done.finalPath !== done.path) {
-    const { reservationId, type, path, sha256, size, mimeType, owner } = done
-    // a page got a new actor while the file was on its way: the server knows the one before
+  // right after the mark: a tab that closes in between leaves it to `cleanUpUploads`. A page may
+  // have got a new actor while the file was on its way: the server knows the one before
+  if (!afterCancel && isRenamed(done))
     rememberRenamed(
-      { reservationId, type, path, sha256, size, mimeType, owner },
+      renamedOf(done),
       [...unheard(done, record), ...(done.linked ?? [])].map(documentOf),
     )
-  }
+  const blob = afterCancel ? undefined : await stagedBlob(record)
   // the copy of an earlier replace goes, also when this one kept both again: it has the same
   // bytes. Queued before the record goes, so a closed tab does not lose it.
   if (!afterCancel && done.mode === 'replace' && done.thenDelete) {
@@ -437,14 +446,7 @@ export function registerStaged(): Promise<void> {
         if (result?.reservationId === record.reservationId) await apply(record, result)
       }
     }
-    try {
-      await sendDue(deviceLabel(), requestSignal)
-    } catch (error) {
-      // else every later registration would fail with it
-      if (!refusedForGood(error)) throw error
-      console.warn('mkdocseditor: the server refused to correct links to renamed items', error)
-      dropDue()
-    }
+    await sendDue(deviceLabel(), requestSignal)
     gateBypass.delete(key)
   })().finally(() => {
     if (!abort.signal.aborted) endedInRow.delete(key)
@@ -570,6 +572,7 @@ export async function uploadGate(timeoutMs = GATE_TIMEOUT_MS): Promise<void> {
  */
 export async function pageActorChanged(page: RebasedPage): Promise<void> {
   const { id, actorId } = page
+  const owner = currentOwner()
   const links = linksOf(page.text, page.paths)
   let again = false
   for (const record of await ownUploads()) {
@@ -589,7 +592,10 @@ export async function pageActorChanged(page: RebasedPage): Promise<void> {
     })
     again ||= changed?.state === 'staged'
   }
-  noteRebased(page)
+  // one that another tab just marked done, and has not noted yet
+  for (const record of await uploadQueue().all())
+    if (sameOwner(record.owner, owner) && isRenamed(record)) rememberRenamed(renamedOf(record))
+  noteRebased(page, owner)
   if (!again && dueItems().length === 0) return
   // one that runs already may have read the items before: it names the actor before this one
   await registering.get(ownerKey(currentOwner()))?.result.catch((error: unknown) => {

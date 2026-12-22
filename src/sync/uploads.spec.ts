@@ -10,7 +10,7 @@ import { installLocks } from '@/test/locks'
 import { deleteQueue, memoryDeleteQueue, setDeleteQueue } from './deletes'
 import { createLocalFolder, createLocalPage, renamePage } from './localPages'
 import { memoryPageQueue, pageQueue, setPageQueue } from './pageQueue'
-import { forgetRebased } from './renamedItems'
+import { dueItems, forgetRebased } from './renamedItems'
 import { TAB_ID, setUploadQueue, uploadQueue } from './uploadQueue'
 import type { StagedUpload } from './uploadQueue'
 import {
@@ -586,6 +586,7 @@ describe('uploads', () => {
       actorId: 'a-2',
       text: 'Mine: ![](photo.jpg)',
       paths: ['Kitchen/index.md'],
+      typedAt: 1,
     }
     const named = { id: 'd-1', actorId: 'a-2', path: 'Kitchen/index.md', destination: 'photo.jpg' }
 
@@ -677,6 +678,80 @@ describe('uploads', () => {
       expect(calls).toEqual([['r-1'], ['r-1']])
     })
 
+    it('is registered for the newest actor when a registration with the one before runs', async () => {
+      const seen: (string | undefined)[][] = []
+      let changed: Promise<void> | undefined
+      fakeServer({
+        register: async (request) => {
+          const { items } = JSON.parse(String(request.body)) as { items: ReservationItem[] }
+          seen.push(items[0]!.documents!.map((d) => d.actorId))
+          if (seen.length === 2) {
+            changed = pageActorChanged({ ...rebasedPage, actorId: 'a-3' })
+            await vi.waitUntil(() => JSON.stringify(localStorage).includes('a-3'))
+          }
+          return json({
+            results: [{ reservationId: 'r-1', state: 'done', path: 'Kitchen/x.jpg', id: 'r-1' }],
+          })
+        },
+      })
+      await stage('r-1', bytes(10), documents)
+      await registerStaged()
+      await pageActorChanged(rebasedPage)
+      await changed
+      expect(seen).toEqual([['a-1'], ['a-2'], ['a-3']])
+    })
+
+    it('is registered again when the page changed while the answer was on its way', async () => {
+      const seen: (string | undefined)[][] = []
+      fakeServer({
+        register: async (request) => {
+          const { items } = JSON.parse(String(request.body)) as { items: ReservationItem[] }
+          seen.push(items[0]!.documents!.map((d) => d.actorId))
+          // another tab: this one only sees the record
+          if (seen.length === 1)
+            await uploadQueue().patch('r-1', { documents: [{ ...documents[0]!, actorId: 'a-2' }] })
+          return json({
+            results: [{ reservationId: 'r-1', state: 'done', path: 'Kitchen/x.jpg', id: 'r-1' }],
+          })
+        },
+      })
+      await stage('r-1', bytes(10), documents)
+      await registerStaged()
+      expect(seen).toEqual([['a-1'], ['a-2']])
+    })
+
+    /** The record as a tab leaves it that closes right after it marked the file as done. */
+    async function markedDone() {
+      await stage('r-1', bytes(10), documents)
+      const linked = [{ id: 'd-2', actorId: 'b-2', path: 'Garden/index.md' }]
+      await uploadQueue().patch('r-1', {
+        state: 'done',
+        finalPath: 'Kitchen/photo-2.jpg',
+        linked,
+      })
+      return linked
+    }
+
+    it('keeps its links when the tab closed right after it was done', async () => {
+      const linked = await markedDone()
+      await cleanUpUploads()
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
+      expect(dueItems()).toMatchObject([{ reservationId: 'r-1', due: [...documents, ...linked] }])
+    })
+
+    it('is found by the rebase of another tab right after it was done', async () => {
+      const { server } = fakeServer({
+        register: (request) => {
+          const { items } = JSON.parse(String(request.body)) as { items: ReservationItem[] }
+          server.registered.push(items)
+          return json({ results: [{ reservationId: 'r-1', state: 'done', id: 'r-1' }] })
+        },
+      })
+      await markedDone()
+      await pageActorChanged(rebasedPage)
+      expect(server.registered.map((items) => items[0]!.documents)).toEqual([[named]])
+    })
+
     it('is given up again when the server had forgotten it', async () => {
       const { mock } = await sent({ state: 'registered', path: 'Kitchen/photo.jpg', id: 'r-1' })
       await pageActorChanged(rebasedPage)
@@ -722,6 +797,18 @@ describe('uploads', () => {
     expect(items[1]![0]!.documents).toMatchObject([{ id: 'd-1', actorId: 'a-2' }])
   })
 
+  it('keeps a refused file refused, and names the new actor when it is tried again', async () => {
+    const { server } = fakeServer()
+    await stage('r-1', bytes(10), [{ id: 'd-1', actorId: 'a-1', path: 'Kitchen/index.md' }])
+    await uploadQueue().patch('r-1', { state: 'rejected', reason: 'quota' })
+    await pageActorChanged({ id: 'd-1', actorId: 'a-2', text: '', paths: [] })
+    expect(server.registered).toEqual([])
+    expect((await uploadQueue().get('r-1'))!.state).toBe('rejected')
+    await retryUpload('r-1')
+    await registerStaged()
+    expect(server.registered[0]![0]!.documents).toMatchObject([{ id: 'd-1', actorId: 'a-2' }])
+  })
+
   it('tries again later when the server fails on the new actor, without a message', async () => {
     const calls: string[] = []
     fakeServer({
@@ -736,7 +823,13 @@ describe('uploads', () => {
     })
     await stage('r-1', bytes(10), [{ id: 'd-1', actorId: 'a-1', path: 'Kitchen/index.md' }])
     await registerStaged()
-    const page = { id: 'd-1', actorId: 'a-2', text: '![](photo.jpg)', paths: ['Kitchen/index.md'] }
+    const page = {
+      id: 'd-1',
+      actorId: 'a-2',
+      text: '![](photo.jpg)',
+      paths: ['Kitchen/index.md'],
+      typedAt: 1,
+    }
     await expect(pageActorChanged(page)).rejects.toThrow('broken')
     const registrationFailed = vi.fn()
     calls.splice(1)

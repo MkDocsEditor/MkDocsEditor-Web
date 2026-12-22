@@ -9,12 +9,13 @@
  * `localStorage`, so that tabs do not overwrite each other's.
  */
 import { useApi } from '@/api'
-import type { ReservationDocument, ReservationItem } from '@/api'
+import type { ReservationDocument, ReservationItem, ReservationResult } from '@/api'
 import { getConfig } from '@/config'
 import { findReferences } from '@/markdown/references'
 import { linkedPath } from '@/services/treeIndex'
 
 import { accountKey } from './account'
+import { refusedForGood } from './refusals'
 import { sameOwner } from './uploadQueue'
 import type { UploadOwner } from './uploadQueue'
 
@@ -33,6 +34,7 @@ export interface RenamedItem extends Pick<
 > {
   type: 'resource' | 'document'
   owner: UploadOwner
+  /** When this browser heard that it is done, by its own clock. */
   doneAt: number
   /** Pages with a new actor the server has not heard of yet. */
   due?: ReservationDocument[]
@@ -45,10 +47,15 @@ export interface RebasedPage {
   text: string
   /** The path it had when its unsynced text was typed, and the one it has now. */
   paths: readonly (string | undefined)[]
+  /** When the user typed the newest unsynced edit; undefined when that is not known. */
+  typedAt?: number
 }
 
-/** The pages rebased in this tab: an item may be done, and renamed, only after that. */
-const rebased = new Map<string, RebasedPage>()
+/**
+ * The pages rebased in this tab, per account, and when: an item may be done, and renamed, only
+ * after that.
+ */
+const rebased = new Map<string, { page: RebasedPage; owner: UploadOwner; at: number }>()
 
 /** The links of a page by the path they lead to, read from each of `paths`, the first one first. */
 export function linksOf(
@@ -86,9 +93,12 @@ function read(key: string): RenamedItem | null {
   }
 }
 
-/** The items of the current account; older ones are dropped, of every account. */
-function ownItems(): RenamedItem[] {
-  const owner = { server: getConfig().backendUrl, account: accountKey() }
+function currentOwner(): UploadOwner {
+  return { server: getConfig().backendUrl, account: accountKey() }
+}
+
+/** The items of an account; older ones are dropped, of every account. */
+function ownItems(owner = currentOwner()): RenamedItem[] {
   const items: RenamedItem[] = []
   try {
     for (const key of Object.keys(localStorage)) {
@@ -118,22 +128,40 @@ function linkFrom(page: RebasedPage, item: Pick<RenamedItem, 'path'>): Reservati
 }
 
 /**
+ * Whether the unsynced links of a page to the requested path of `item` are certainly from before it
+ * got another name. Typed later, a link to that path means whatever has the name now, and the
+ * server would change it to `item` all the same. It corrects all links of an actor together, so
+ * one later edit is enough to leave them alone: a link with the old name is better than a correct
+ * one made wrong. (If the clock was set back in between, this can be wrong.)
+ */
+function typedBefore(page: RebasedPage, item: Pick<RenamedItem, 'doneAt'>): boolean {
+  return page.typedAt !== undefined && page.typedAt <= item.doneAt
+}
+
+/**
  * The server created `item` under another name than asked. `documents`: pages whose actor changed
- * while it was registered or sent, which the server has not heard of.
+ * while it was registered or sent, which the server has not heard of. They join the ones an
+ * earlier call noted, maybe in another tab.
  */
 export function rememberRenamed(
-  item: Omit<RenamedItem, 'doneAt' | 'due'>,
+  item: Omit<RenamedItem, 'due'>,
   documents: readonly ReservationDocument[] = [],
 ): void {
-  const missed = [...documents, ...[...rebased.values()].flatMap((page) => linkFrom(page, item))]
-  const entry: RenamedItem = { ...item, doneAt: Date.now() }
+  const entry = read(PREFIX + item.reservationId) ?? item
+  const missed = [...documents]
+  for (const { page, owner, at } of rebased.values())
+    // what linked to it before it was done means it
+    if (sameOwner(owner, item.owner) && (at <= entry.doneAt || typedBefore(page, entry)))
+      missed.push(...linkFrom(page, item))
   write(missed.length > 0 ? withDue(entry, missed) : entry)
 }
 
-/** A page has a new actor: the renamed items it links to are due (`sendDue`). */
-export function noteRebased(page: RebasedPage): void {
-  rebased.set(page.id, page)
-  for (const item of ownItems()) {
+/** A page of `owner` has a new actor: the renamed items it links to are due (`sendDue`). */
+export function noteRebased(page: RebasedPage, owner: UploadOwner): void {
+  const key = JSON.stringify([owner.server, owner.account, page.id])
+  rebased.set(key, { page, owner, at: Date.now() })
+  for (const item of ownItems(owner)) {
+    if (!typedBefore(page, item)) continue
     const documents = linkFrom(page, item)
     if (documents.length > 0) write(withDue(item, documents))
   }
@@ -144,9 +172,14 @@ export function dueItems(): RenamedItem[] {
   return ownItems().filter((item) => item.due !== undefined)
 }
 
-/** The server does not take the due items: it does not hear of them again. */
-export function dropDue(): void {
-  for (const item of dueItems()) write({ ...item, due: undefined })
+/** The server heard of the due pages of `sent`, or refuses them; what came in meanwhile stays due. */
+function settle(sent: RenamedItem): void {
+  const now = read(PREFIX + sent.reservationId)
+  if (!now) return
+  const due = now.due?.filter(
+    (d) => !sent.due?.some((s) => s.id === d.id && s.actorId === d.actorId),
+  )
+  write({ ...now, due: due && due.length > 0 ? due : undefined })
 }
 
 /** Registers the due items again. Rejects when the server could not be asked. */
@@ -154,36 +187,48 @@ export async function sendDue(device: string, requestSignal: () => AbortSignal):
   const items = dueItems()
   for (let i = 0; i < items.length; i += BATCH) {
     const batch = items.slice(i, i + BATCH)
-    const results = await useApi().registerReservations(
-      batch.map(({ reservationId, type, path, sha256, size, mimeType, due }) => ({
-        reservationId,
-        type,
-        path,
-        ...(type === 'resource' ? { sha256, size, mimeType, mode: 'create' as const } : {}),
-        documents: due,
-      })),
-      device,
-      requestSignal(),
-    )
+    let results: ReservationResult[]
+    try {
+      results = await useApi().registerReservations(
+        batch.map(({ reservationId, type, path, sha256, size, mimeType, due }) => ({
+          reservationId,
+          type,
+          path,
+          ...(type === 'resource' ? { sha256, size, mimeType, mode: 'create' as const } : {}),
+          documents: due,
+        })),
+        device,
+        requestSignal(),
+      )
+    } catch (error) {
+      if (!refusedForGood(error)) throw error
+      // else every later registration would fail with them
+      console.warn('mkdocseditor: the server refused to correct links to renamed items', error)
+      batch.forEach(settle)
+      continue
+    }
     for (const [index, item] of batch.entries()) {
       const result = results[index]
       if (result?.reservationId !== item.reservationId) continue
-      if (result.state === 'done') {
-        // what came in meanwhile stays due
-        const now = read(PREFIX + item.reservationId)
-        if (!now) continue
-        const due = now.due?.filter(
-          (d) => !item.due?.some((s) => s.id === d.id && s.actorId === d.actorId),
-        )
-        write({ ...now, due: due && due.length > 0 ? due : undefined })
-        continue
-      }
-      // the server does not know it any more: nothing to correct, and nothing to send
-      console.warn('mkdocseditor: the server lost the registration of a file or page', result)
-      localStorage.removeItem(PREFIX + item.reservationId)
-      if (result.state === 'registered') await useApi().cancelReservation(item.reservationId)
+      if (result.state === 'done') settle(item)
+      else await forget(item, result)
     }
   }
+}
+
+/** The server does not know the item any more: nothing to correct, and nothing to send. */
+async function forget(item: RenamedItem, result: ReservationResult): Promise<void> {
+  console.warn('mkdocseditor: the server lost the registration of a file or page', result)
+  // it reserved the name anew. The entry only goes once that is undone: a failure tries again
+  if (result.state === 'registered') {
+    try {
+      await useApi().cancelReservation(item.reservationId)
+    } catch (error) {
+      if (!refusedForGood(error)) throw error
+      console.warn('mkdocseditor: the server keeps the registration of a renamed file', error)
+    }
+  }
+  localStorage.removeItem(PREFIX + item.reservationId)
 }
 
 /** Forgets the pages rebased in this tab: for tests. */

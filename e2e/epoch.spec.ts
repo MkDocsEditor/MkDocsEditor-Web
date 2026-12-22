@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -67,6 +68,25 @@ async function epochBackend(name: string) {
           rmSync(path.join(stateDir, entry), { recursive: true, force: true })
       }
       appendFileSync(changed, appended)
+      backend = await startBackend(bin, config, workDir, port)
+    },
+    /**
+     * Only the page `index.md` gets a new epoch, with `appended` in its file: its state is gone.
+     * The server still knows the other pages, and which names it gave to new items.
+     */
+    async loseStateOfPage(appended: string) {
+      await backend.stop()
+      const documents = path.join(wiki, '.mkdocseditor', 'documents')
+      const states = readdirSync(documents).filter((entry) => entry.endsWith('.json'))
+      const state = states.find((entry) => {
+        const { path: page } = JSON.parse(readFileSync(path.join(documents, entry), 'utf8')) as {
+          path: string
+        }
+        return page === 'index.md'
+      })!
+      for (const entry of readdirSync(documents))
+        if (entry.startsWith(path.basename(state, '.json'))) rmSync(path.join(documents, entry))
+      appendFileSync(file, appended)
       backend = await startBackend(bin, config, workDir, port)
     },
     stop: () => backend.stop(),
@@ -335,6 +355,71 @@ test('links to what was added offline lead to its new name, also in a new epoch'
     await expect.poll(server.content, { timeout: 30_000 }).toContain(`(${picture}-2.png)`)
     await expect.poll(() => editorText(page)).toBe(await server.content())
     expect(readFileSync(path.join(docs, 'Beete.md'), 'utf8')).toBe('Von Bob.\n')
+  } finally {
+    await server.stop()
+  }
+})
+
+/**
+ * "Beete" got another name when it arrived, as someone else had taken its name. A link typed later,
+ * offline, means the page of the other one: it has to stay, also when a new epoch gives the text a
+ * new actor.
+ */
+test('a link typed after a page got another name stays, also in a new epoch', async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000)
+  const server = await epochBackend(`epoch-later-${testInfo.project.name}`)
+  try {
+    const context = await clientOf(browser, testInfo, server.port)
+    const page = await context.newPage()
+    await login(page, USERS.alice)
+    const openIndex = async () => {
+      await page.locator(`main a[href="/document/${server.docId}"]`).first().click()
+      await page.getByRole('button', { name: 'Edit', exact: true }).click()
+      await expect(page.locator('.cm-content')).toBeVisible({ timeout: 30_000 })
+    }
+    await openFiles(page)
+    await openIndex()
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await context.setOffline(true)
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', /Offline/, {
+      timeout: 20_000,
+    })
+    await page.goBack()
+    await page.getByTestId('create-fab').click()
+    await page.getByTestId('create-document').click()
+    await page.getByTestId('name-input').locator('input').fill('Beete')
+    await page.getByTestId('name-confirm').click()
+    await expect(page).toHaveURL(/\/document\/[0-9a-f-]{36}/)
+    await expect(page.locator('.cm-content')).toBeVisible({ timeout: 30_000 })
+    const docs = path.dirname(server.file)
+    writeFileSync(path.join(docs, 'Beete.md'), 'Von Bob.\n')
+    await context.setOffline(false)
+    await expect
+      .poll(() => existsSync(path.join(docs, 'Beete-2.md')), { timeout: 30_000 })
+      .toBe(true)
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved', {
+      timeout: 30_000,
+    })
+
+    await page.goBack()
+    await openIndex()
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await context.setOffline(true)
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', /Offline/, {
+      timeout: 20_000,
+    })
+    await typeAt(page, 'end', '[Bobs](Beete.md) ')
+    await expect.poll(() => storedCopyText(page, server.docId)).toContain('[Bobs](Beete.md)')
+    await server.loseStateOfPage('\nVon Git.\n')
+    await context.setOffline(false)
+
+    await expect.poll(server.content, { timeout: 40_000 }).toContain('Von Git.')
+    await expect.poll(server.content, { timeout: 30_000 }).toContain('[Bobs](Beete')
+    // the server would correct it within this time
+    await page.waitForTimeout(5_000)
+    expect(await server.content()).toContain('[Bobs](Beete.md)')
   } finally {
     await server.stop()
   }
