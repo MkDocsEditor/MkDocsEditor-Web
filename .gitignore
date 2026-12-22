@@ -11,6 +11,7 @@ coverage
 !.vscode/extensions.json
 test-results/
 playwright-report/
+blob-report/
 e2e/.tmp/
 # runtime config for local development, see public/config.example.json
 public/config.json

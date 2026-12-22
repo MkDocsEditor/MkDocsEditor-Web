@@ -143,9 +143,15 @@ jobs:
           grep -q '"package_name":"org.example.app"' /tmp/assetlinks.json
           docker rm -f web
 
-  e2e:
-    name: e2e
+  # The end-to-end tests, split over four machines. Each builds the backend and the app itself: that
+  # takes less time than waiting for a job that builds them for all.
+  e2e-shard:
+    name: e2e-shard (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,21 +170,69 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - run: npm ci
-      # headless tests only use the headless shell, so the full browser is not needed
-      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      # headless tests only use the headless shell, so the full browser is not needed; the runner
+      # image has the libraries it needs (--with-deps would only add fonts)
+      - run: npx playwright install --only-shell chromium
       # the backend renders .scad files with OpenSCAD (3D model tests)
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openscad
-      - run: npm run test:e2e
+      - run: npm run test:e2e -- --shard="$SHARD/4"
         env:
-          E2E_BACKEND_LOG: ${{ runner.temp }}/backend.log
-      - name: Upload report and backend log
-        if: failure()
+          SHARD: ${{ matrix.shard }}
+          # Playwright splits by the number of tests; the weights even out how long they take
+          PWTEST_SHARD_WEIGHTS: '19:19:30:32'
+          E2E_BACKEND_LOG: backend-${{ matrix.shard }}.log
+      - name: Upload the blob report and the backend log
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-shard-${{ matrix.shard }}
+          path: |
+            blob-report/
+            backend-*.log
+          # for a second attempt of a failed shard
+          overwrite: true
+          retention-days: 7
+
+  e2e-report:
+    name: e2e-report
+    needs: e2e-shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: e2e-shard-*
+          merge-multiple: true
+          path: e2e-shards
+      - run: npx playwright merge-reports --reporter html e2e-shards/blob-report
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-report
           path: |
             playwright-report/
-            test-results/
-            ${{ runner.temp }}/backend.log
+            e2e-shards/backend-*.log
+          overwrite: true
           retention-days: 7
+
+  # The check the ruleset of master requires. It always runs, because GitHub counts a skipped check
+  # as passed, and it passes only when every shard did.
+  e2e:
+    name: e2e
+    needs: e2e-shard
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "shards: $RESULT"
+          test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.e2e-shard.result }}
