@@ -17,6 +17,8 @@ npm run test:e2e    # needs Go and git; CI runs it too, split over four machines
 - After a change in `src/markdown/`, also run `npm run build:preview && npm run check:preview`: the Android app loads the
   renderer as one script, without modules or network. An import of anything else of the app breaks it.
 - Fix a finding of the linter. Where a rule is wrong, switch it off for that line only, with the reason in the comment.
+- Files, blocks of components and functions have a largest size (`app/size` in `eslint.config.ts`). When one is reached,
+  move a part out instead of raising the number, and lower the number when a file shrinks.
 - Dependencies have exact versions.
 
 ## The rest of the system

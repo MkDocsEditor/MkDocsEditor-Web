@@ -106,6 +106,29 @@ const layers = [
   rules,
 }))
 
+/** Lines of code: what explains the code does not count. */
+const maxLines = (max: number): Linter.RulesRecord => ({
+  'max-lines': ['error', { max, skipBlankLines: true, skipComments: true }],
+})
+
+/**
+ * The files above the limit for all, each with a limit just above its size. Lower the number when
+ * a part moves out, and remove the file once it is below the limit for all.
+ */
+const LARGE_FILES = {
+  'src/editor/appearance.ts': 920,
+  'src/editor/cursorGlide.ts': 680,
+  // TODO: just above their sizes once the open branches that change them are merged
+  'src/sync/automergeSession.ts': 1200,
+  'src/sync/uploads.ts': 1050,
+  'src/sync/localPages.ts': 800,
+  'src/stores/uploads.ts': 720,
+  'src/sync/automergeSession.spec.ts': 3000,
+  'src/sync/uploads.spec.ts': 1750,
+  'src/sync/localPages.spec.ts': 800,
+  'src/sync/localPageSession.spec.ts': 750,
+}
+
 export default defineConfigWithVueTs(
   {
     name: 'app/files-to-lint',
@@ -268,6 +291,48 @@ export default defineConfigWithVueTs(
   },
 
   ...layers,
+
+  // The size of files, blocks and functions: just above the largest of today.
+  { name: 'app/size', files: ['src/**/*.ts'], rules: maxLines(550) },
+  {
+    name: 'app/size-tests',
+    files: ['src/**/*.spec.ts', 'e2e/**/*.ts'],
+    rules: maxLines(670),
+  },
+  ...Object.entries(LARGE_FILES).map(([file, max]) => ({
+    name: `app/size-${file}`,
+    files: [file],
+    rules: maxLines(max),
+  })),
+  {
+    name: 'app/size-components',
+    files: ['src/**/*.vue'],
+    rules: {
+      'vue/max-lines-per-block': [
+        'error',
+        { script: 320, template: 250, style: 90, skipBlankLines: true },
+      ],
+    },
+  },
+  {
+    name: 'app/size-large-components',
+    files: ['src/views/DocumentView.vue', 'src/markdown/MarkdownPreview.vue'],
+    rules: {
+      'vue/max-lines-per-block': [
+        'error',
+        { script: 630, template: 340, style: 90, skipBlankLines: true },
+      ],
+    },
+  },
+  {
+    name: 'app/size-functions',
+    files: ['src/**/*.{vue,ts}'],
+    // one function around all tests of a file; and files of the open branches
+    ignores: ['**/*.spec.ts', 'src/sync/**', 'src/stores/uploads.ts', 'src/stores/localPages.ts'],
+    rules: {
+      'max-lines-per-function': ['error', { max: 230, skipBlankLines: true, skipComments: true }],
+    },
+  },
 
   {
     // The design system: see "Design" in the README.
