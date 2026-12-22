@@ -333,8 +333,15 @@ async function apply(record: StagedUpload, result: ReservationResult): Promise<v
   }
 }
 
+interface Registration {
+  result: Promise<void>
+  /** Ends its requests. */
+  abort: AbortController
+  startedAt: number
+}
+
 /** Registrations running now, per owner: whoever comes first runs it, the others wait for it. */
-const registering = new Map<string, Promise<void>>()
+const registering = new Map<string, Registration>()
 
 /**
  * Registers every staged page, folder and file of the current owner (`POST /reservations/`, at
@@ -344,39 +351,45 @@ const registering = new Map<string, Promise<void>>()
 export function registerStaged(): Promise<void> {
   const owner = currentOwner()
   const key = ownerKey(owner)
-  let running = registering.get(key)
-  if (!running) {
-    running = (async () => {
-      // pages and folders first: files may link from them, and the server looks for them
-      await registerPages(deviceLabel())
-      const pages = await ownPages()
-      const staged: StagedUpload[] = []
-      for (const record of await ownUploads()) {
-        if (record.state !== 'staged') continue
-        // it links from a page of this browser the server does not have yet
-        if (waitsForPage(record, pages)) continue
-        // the server refuses the whole call for an empty file (records of older versions)
-        if (record.size <= 0)
-          await update(record.reservationId, { state: 'rejected', reason: 'empty' })
-        else staged.push(record)
+  const current = registering.get(key)
+  if (current && !current.abort.signal.aborted) return current.result
+  const abort = new AbortController()
+  const requestSignal = () =>
+    AbortSignal.any([abort.signal, AbortSignal.timeout(REGISTER_TIMEOUT_MS)])
+  const result = (async () => {
+    // one that was ended first stores the answers it has; its callers log why it failed
+    await current?.result.catch(() => undefined)
+    // pages and folders first: files may link from them, and the server looks for them
+    await registerPages(deviceLabel(), undefined, requestSignal)
+    const pages = await ownPages()
+    const staged: StagedUpload[] = []
+    for (const record of await ownUploads()) {
+      if (record.state !== 'staged') continue
+      // it links from a page of this browser the server does not have yet
+      if (waitsForPage(record, pages)) continue
+      // the server refuses the whole call for an empty file (records of older versions)
+      if (record.size <= 0)
+        await update(record.reservationId, { state: 'rejected', reason: 'empty' })
+      else staged.push(record)
+    }
+    for (let i = 0; i < staged.length; i += REGISTER_BATCH) {
+      const batch = staged.slice(i, i + REGISTER_BATCH)
+      const results = await useApi().registerReservations(
+        batch.map(itemOf),
+        deviceLabel(),
+        requestSignal(),
+      )
+      for (const [index, record] of batch.entries()) {
+        const result = results[index]
+        if (result?.reservationId === record.reservationId) await apply(record, result)
       }
-      for (let i = 0; i < staged.length; i += REGISTER_BATCH) {
-        const batch = staged.slice(i, i + REGISTER_BATCH)
-        const results = await useApi().registerReservations(
-          batch.map(itemOf),
-          deviceLabel(),
-          AbortSignal.timeout(REGISTER_TIMEOUT_MS),
-        )
-        for (const [index, record] of batch.entries()) {
-          const result = results[index]
-          if (result?.reservationId === record.reservationId) await apply(record, result)
-        }
-      }
-      gateBypass.delete(key)
-    })().finally(() => registering.delete(key))
-    registering.set(key, running)
-  }
-  return running
+    }
+    gateBypass.delete(key)
+  })().finally(() => {
+    if (registering.get(key)?.abort === abort) registering.delete(key)
+  })
+  registering.set(key, { result, abort, startedAt: Date.now() })
+  return result
 }
 
 /**
@@ -385,12 +398,51 @@ export function registerStaged(): Promise<void> {
  */
 const gateBypass = new Set<string>()
 
+/** Counts how often the gate was reopened: a failure from before does not open it again. */
+let gateRound = 0
+
 /** The network came back, or another account signed in: the gate asks the server again. */
 export function reopenGate(): void {
+  gateRound++
   gateBypass.clear()
 }
 
-if (typeof window !== 'undefined') window.addEventListener('online', reopenGate)
+/** The network came back while a registration ran: it goes again. */
+class NetworkChanged extends ApiError {
+  constructor() {
+    super('The network changed during the request', 0)
+  }
+}
+
+/** A network that comes and goes does not end a registration before it ran this long. */
+const ONLINE_ABORT_MS = 500
+
+/**
+ * The network came back: requests from before may hang on the old one, and every connect waits for
+ * the registration. The server may have got them all the same: the same items go again, and it
+ * answers a repeated registration as it did the first one (`docs/offline-resources.md` section 5).
+ */
+function onOnline(): void {
+  reopenGate()
+  for (const { abort, startedAt } of registering.values()) {
+    const end = () => abort.abort(new NetworkChanged())
+    const left = startedAt + ONLINE_ABORT_MS - Date.now()
+    if (left > 0) setTimeout(end, left)
+    else end()
+  }
+}
+
+if (typeof window !== 'undefined') window.addEventListener('online', onOnline)
+
+/** Registers what is staged, again when the network changed meanwhile. */
+async function registerForGate(): Promise<void> {
+  try {
+    await registerStaged()
+  } catch (error) {
+    if (!(error instanceof NetworkChanged)) throw error
+    await registerForGate()
+  }
+}
 
 /**
  * Awaited before every connect of a document (`docs/offline-resources.md` section 10): the staged
@@ -402,6 +454,10 @@ export async function uploadGate(timeoutMs = GATE_TIMEOUT_MS): Promise<void> {
   const owner = currentOwner()
   const key = ownerKey(owner)
   if (gateBypass.has(key)) return
+  const round = gateRound
+  const bypass = () => {
+    if (round === gateRound) gateBypass.add(key)
+  }
   let staged: number
   try {
     staged =
@@ -416,10 +472,10 @@ export async function uploadGate(timeoutMs = GATE_TIMEOUT_MS): Promise<void> {
     (resolve) => (timer = setTimeout(() => resolve('late'), timeoutMs)),
   )
   try {
-    const outcome = await Promise.race([registerStaged().then(() => 'done' as const), late])
-    if (outcome === 'late') gateBypass.add(key)
+    const outcome = await Promise.race([registerForGate().then(() => 'done' as const), late])
+    if (outcome === 'late') bypass()
   } catch (error) {
-    gateBypass.add(key)
+    bypass()
     console.warn('mkdocseditor: registering the new files failed', error)
   } finally {
     clearTimeout(timer)

@@ -359,6 +359,7 @@ function refusedForGood(error: unknown): error is ApiError {
 export async function registerPages(
   device: string,
   store: OfflineStore = localCopies().store,
+  requestSignal: () => AbortSignal = () => AbortSignal.timeout(REGISTER_TIMEOUT_MS),
 ): Promise<void> {
   for (const record of await stagedPages())
     if (record.renewTo) await tryFinishRenew(record.reservationId, store)
@@ -390,7 +391,7 @@ export async function registerPages(
       results = await useApi().registerReservations(
         batch.map((entry) => entry.item),
         device,
-        AbortSignal.timeout(REGISTER_TIMEOUT_MS),
+        requestSignal(),
       )
     } catch (error) {
       if (!refusedForGood(error)) throw error

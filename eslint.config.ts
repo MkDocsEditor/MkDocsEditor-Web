@@ -128,5 +128,24 @@ export default defineConfigWithVueTs(
     rules: { 'vue/no-restricted-html-elements': 'off' },
   },
 
+  {
+    name: 'app/e2e-fixtures',
+    files: ['e2e/**/*.spec.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@playwright/test',
+              importNames: ['test', 'expect'],
+              message: "Import them from './fixtures', which closes the devices a test opened.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+
   skipFormatting,
 )

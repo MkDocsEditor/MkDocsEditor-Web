@@ -76,13 +76,12 @@ test.describe('after losing the connection', () => {
     await expect(alice.getByTestId('connection-state')).toHaveAttribute('title', /Offline/)
     await expect.poll(() => hanging).toBe(1)
     // it has been hanging for a while when the user comes back
-    await new Promise((r) => setTimeout(r, 2_500))
+    await new Promise((r) => setTimeout(r, 5_200))
 
     await typeAt(alice, 'end', 'Getippt.')
-    await expect(alice.getByTestId('connection-state')).toHaveAttribute('title', 'Saved', {
-      // well before the connect timeout of 10 s
-      timeout: 5_000,
-    })
+    // well before the connect timeout of 10 s
+    await expect.poll(() => hanging, { timeout: 2_000 }).toBe(2)
+    await expect(alice.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
     await expect.poll(() => documentContent(id)).toBe('Getippt.')
   })
 })

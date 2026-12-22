@@ -49,15 +49,18 @@ interface FakeServer {
 function fakeServer(
   options: {
     register?: Handler
+    /** Waited for before a registration is answered; the server has it by then. */
+    beforeAnswer?: (request: RecordedRequest) => Promise<void>
     put?: (request: RecordedRequest, id: string) => Response | undefined
   } = {},
 ) {
   const server: FakeServer = { received: new Map(), ranges: [], registered: [] }
-  const register: Handler = (request) => {
+  const register: Handler = async (request) => {
     const body = JSON.parse(String(request.body)) as {
       items: { reservationId: string; path: string; documents?: unknown[] }[]
     }
     server.registered.push(body.items)
+    await options.beforeAnswer?.(request)
     return json({
       results: body.items.map((item) => ({
         reservationId: item.reservationId,
@@ -279,6 +282,88 @@ describe('uploads', () => {
       expect((await ownUploads())[0]!.state).toBe('staged')
       answer(json({ message: 'late' }, 500))
       await expect(registerStaged()).rejects.toThrow('late')
+    })
+
+    /** A server that gets a registration, and whose answer never arrives while `hangs()`. */
+    const hanging = (hangs: () => boolean) =>
+      fakeServer({
+        beforeAnswer: (request) =>
+          hangs()
+            ? new Promise((_, reject) =>
+                request.signal!.addEventListener('abort', () => reject(new Error('aborted'))),
+              )
+            : Promise.resolve(),
+      })
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const online = () => globalThis.dispatchEvent(new Event('online'))
+
+    it.each([
+      ['at once when it ran for a while', 510, 200],
+      ['in a moment when it just started', 0, 700],
+    ])(
+      'repeats a registration from before the network was back, %s',
+      async (_when, ran, within) => {
+        let lost = true
+        const { server, mock } = hanging(() => lost)
+        await stage()
+        const before = uploadGate(10_000)
+        await vi.waitFor(() => expect(mock.requests).toHaveLength(1))
+        await pause(ran)
+        lost = false
+        online()
+        const from = Date.now()
+        // every connect waits until the server has the file
+        await Promise.all([uploadGate(10_000), before])
+        expect(Date.now() - from).toBeLessThan(within)
+        expect(mock.requests).toHaveLength(2)
+        expect(server.registered[1]).toEqual(server.registered[0])
+        expect((await ownUploads())[0]!.state).toBe('registered')
+      },
+    )
+
+    it('a registration asked for once the network is back is a new one', async () => {
+      let lost = true
+      const { mock } = hanging(() => lost)
+      await stage()
+      const before = registerStaged()
+      await vi.waitFor(() => expect(mock.requests).toHaveLength(1))
+      await pause(510)
+      lost = false
+      online()
+      const after = registerStaged()
+      await expect(before).rejects.toThrow('The network changed')
+      await after
+      expect((await ownUploads())[0]!.state).toBe('registered')
+    })
+
+    it('a gate that gave up after the network was back does not open the next one', async () => {
+      let lost = true
+      const { mock } = hanging(() => lost)
+      await stage()
+      const before = uploadGate(100)
+      await vi.waitFor(() => expect(mock.requests).toHaveLength(1))
+      online()
+      await before
+      lost = false
+      await uploadGate(10_000)
+      expect((await ownUploads())[0]!.state).toBe('registered')
+    })
+
+    it('a network that comes and goes repeats a registration only now and then', async () => {
+      let lost = true
+      const { server } = hanging(() => lost)
+      await stage()
+      const gate = uploadGate(10_000)
+      for (let i = 0; i < 24; i++) {
+        online()
+        await pause(50)
+      }
+      lost = false
+      online()
+      await gate
+      // every 500 ms
+      expect(server.registered.length).toBeGreaterThan(2)
+      expect(server.registered.length).toBeLessThan(6)
     })
 
     it('stays open after an error until a file is staged', async () => {

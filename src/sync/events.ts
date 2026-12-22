@@ -1,5 +1,5 @@
 import type { MovedItem } from '@/api'
-import { withJitter } from './backoff'
+import { retryAfterMs, withJitter } from './backoff'
 import { CLOSE_HEARTBEAT_TIMEOUT, CLOSE_TICKET_REFUSED, SOCKET_OPEN, browserSocket } from './socket'
 import type { SocketLike } from './socket'
 import { watchPage } from './pageEvents'
@@ -58,6 +58,8 @@ const DEFAULT_TIMING = {
   connectTimeoutMs: 10_000,
   /** A wake-up starts a new connection attempt at most this often. */
   retryNowMs: 2_000,
+  /** The same for a network that is back: often enough not to wait, also when it comes and goes. */
+  onlineRetryMs: 500,
   backoffMs: [1_000, 2_000, 5_000, 10_000, 30_000],
 }
 
@@ -88,6 +90,9 @@ export function connectEvents(options: EventsOptions): EventsConnection {
   /** There is a reason to doubt that the open socket still works; any message settles it. */
   let doubted = false
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let onlineTimer: ReturnType<typeof setTimeout> | null = null
+  /** No attempt before this time: the server asked to wait. */
+  let notBefore = 0
 
   function send(message: unknown): void {
     if (socket?.readyState !== SOCKET_OPEN) return
@@ -105,10 +110,16 @@ export function connectEvents(options: EventsOptions): EventsConnection {
     reconnectTimer = null
   }
 
-  /** Reconnects after the backoff. */
+  function clearOnlineTimer(): void {
+    if (onlineTimer) clearTimeout(onlineTimer)
+    onlineTimer = null
+  }
+
+  /** Reconnects after the backoff, but not before the server allows it. */
   function scheduleReconnect(): void {
     if (closed || reconnectTimer) return
-    reconnectIn(withJitter(timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!))
+    const backoff = withJitter(timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!)
+    reconnectIn(Math.max(backoff, notBefore - Date.now()))
   }
 
   function reconnectIn(delay: number): void {
@@ -155,7 +166,8 @@ export function connectEvents(options: EventsOptions): EventsConnection {
 
   /**
    * The page came back or the network changed: check now, the timers may not have run. `online`:
-   * the browser says that there is a network again, so what failed or hangs is no reason to wait.
+   * the browser says that there is a network again, so what failed or hangs is no reason to wait
+   * longer than `onlineRetryMs`.
    */
   function checkConnection(online: boolean): void {
     if (closed) return
@@ -166,9 +178,16 @@ export function connectEvents(options: EventsOptions): EventsConnection {
       abandonConnection()
     }
     attempt = 0
-    if (!online && now - lastAttemptAt < timing.retryNowMs) {
+    const pause = online ? timing.onlineRetryMs : timing.retryNowMs
+    const allowedAt = Math.max(notBefore, lastAttemptAt + pause)
+    if (now < allowedAt) {
       // at the first moment allowed, not after the backoff
-      if (connectingSince === null) reconnectIn(lastAttemptAt + timing.retryNowMs - now)
+      if (connectingSince === null) reconnectIn(allowedAt - now)
+      else if (online) {
+        // the attempt is from before the network was back: it may hang, or fail in a moment
+        clearOnlineTimer()
+        onlineTimer = setTimeout(() => checkConnection(true), allowedAt - now)
+      }
       return
     }
     if (connectingSince !== null) abandonConnection()
@@ -180,6 +199,7 @@ export function connectEvents(options: EventsOptions): EventsConnection {
   function stop(): void {
     closed = true
     clearReconnectTimer()
+    clearOnlineTimer()
     clearInterval(ticker)
     stopWatchingPage()
   }
@@ -243,6 +263,7 @@ export function connectEvents(options: EventsOptions): EventsConnection {
     if (closed) return
     const id = ++attemptId
     const abandoned = () => closed || id !== attemptId
+    clearOnlineTimer()
     connectingSince = lastAttemptAt = Date.now()
     let ticket: string
     try {
@@ -253,7 +274,10 @@ export function connectEvents(options: EventsOptions): EventsConnection {
       if ((error as { isUnauthorized?: boolean }).isUnauthorized) {
         stop()
         options.onUnauthorized?.()
-      } else scheduleReconnect()
+      } else {
+        notBefore = Date.now() + retryAfterMs(error)
+        scheduleReconnect()
+      }
       return
     }
     if (abandoned()) return
