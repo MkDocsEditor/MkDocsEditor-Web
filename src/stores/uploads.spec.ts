@@ -75,6 +75,31 @@ describe('uploads store', () => {
     expect(mock.requests.filter((r) => r.url.endsWith('/section/'))).toHaveLength(2)
   })
 
+  it('sends the files once the live connection is back, not only on `online`', async () => {
+    let offline = true
+    const { routes, items } = reservationsRoute()
+    backend({
+      'POST /reservations/': (request: RecordedRequest) =>
+        offline ? Promise.reject(new TypeError('offline')) : routes['POST /reservations/'](request),
+      'PUT /reservations/r-1-0000-0000-0000-000000000000/content/': () => json(done, 201),
+    })
+    await useTreeStore().load()
+    const live = useLiveStore()
+    const uploads = useUploadsStore()
+    uploads.start()
+    live.connectionLost = true
+    await uploads.stage('s-kuchen', [png()])
+    await uploads.run()
+    // too early: the server cannot be reached yet
+    window.dispatchEvent(new Event('online'))
+    await uploads.run()
+    expect(uploads.records).toHaveLength(1)
+    offline = false
+    live.connectionLost = false
+    await vi.waitFor(() => expect(uploads.records).toEqual([]))
+    expect(items).toHaveLength(1)
+  })
+
   it('refuses files above the limit of the server', async () => {
     backend({ 'GET /server-info/': () => json({ maxUploadBytes: 2 }) })
     await useTreeStore().load()
