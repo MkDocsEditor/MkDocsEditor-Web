@@ -9,7 +9,7 @@ import { getConfig } from '@/config'
 
 import { accountKey } from './account'
 import { queueDelete } from './deletes'
-import { ownPages, registerPages, stagedPages, waitsForPage } from './localPages'
+import { isAsSent, ownPages, registerPages, stagedPages, waitsForPage } from './localPages'
 import {
   RetiredGoneError,
   TAB_ID,
@@ -321,14 +321,14 @@ async function apply(record: StagedUpload, result: ReservationResult): Promise<v
     if (result.reason === 'invalid')
       console.error('mkdocseditor: the server refused a malformed upload', result)
     await update(record.reservationId, (r) =>
-      r.state === 'cancelled'
-        ? null
-        : {
+      isAsSent(r, record)
+        ? {
             ...final,
             state: 'rejected',
             reason: result.reason ?? 'rejected',
             message: result.reason === 'invalid' && result.field ? result.field : result.message,
-          },
+          }
+        : null,
     )
   }
 }
@@ -712,8 +712,14 @@ export async function sendCancels(): Promise<'sent' | 'offline'> {
         await queue.remove(record.reservationId)
         continue
       }
-      // the server keeps it (a busy server; a reader may not cancel another account's file)
-      if (error.status >= 500 || error.status === 429 || error.status === 403) {
+      // the server keeps it (a busy server, a session that ended; a reader may not cancel another
+      // account's file). A 404 that is not about the reservation comes from a proxy while the
+      // server restarts
+      if (
+        error.status >= 500 ||
+        [401, 403, 408, 429].includes(error.status) ||
+        (error.status === 404 && !error.isGone)
+      ) {
         // an outage must not use up the refusals: only a 403 counts
         const failures = (record.cancelFailures ?? 0) + (error.status === 403 ? 1 : 0)
         if (failures >= MAX_CANCEL_REFUSALS) {

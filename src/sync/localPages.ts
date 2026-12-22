@@ -38,7 +38,7 @@ import {
   tabAlive,
   uploadQueue,
 } from './uploadQueue'
-import type { UploadOwner } from './uploadQueue'
+import type { StagedUpload, UploadOwner } from './uploadQueue'
 import { moveView } from './viewMemory'
 
 /** The longest text of a page the server adopts, in UTF-8 bytes. */
@@ -429,14 +429,15 @@ function batches(prepared: readonly Prepared[]): Prepared[][] {
 
 /**
  * Whether an error of a whole call lasts: the server understood it and refuses. A server that
- * cannot be reached or is busy, and a session that ended, are asked again later.
+ * cannot be reached or is busy, and a session that ended, are asked again later. So is a 404,
+ * which the server never answers here: it comes from a proxy while the server restarts.
  */
 function refusedForGood(error: unknown): error is ApiError {
   return (
     error instanceof ApiError &&
     error.status >= 400 &&
     error.status < 500 &&
-    ![401, 408, 429].includes(error.status)
+    ![401, 404, 408, 429].includes(error.status)
   )
 }
 
@@ -496,7 +497,7 @@ export async function registerPages(
       const reason = error.status === 403 ? 'not-allowed' : 'refused'
       for (const { record } of batch)
         await update(record.reservationId, (r) =>
-          r.state === 'staged' ? { state: 'rejected', reason, message: error.message } : null,
+          isAsSent(r, record) ? { state: 'rejected', reason, message: error.message } : null,
         )
       continue
     }
@@ -511,6 +512,17 @@ export async function registerPages(
       }
     }
   }
+}
+
+/**
+ * Whether a refusal of `sent` still concerns the item: after a rename (of the folder around it, for
+ * example) it goes again under the new path, and the late answer is about the old one.
+ */
+export function isAsSent(
+  now: Pick<StagedPage | StagedUpload, 'state' | 'path'>,
+  sent: Pick<StagedPage | StagedUpload, 'path'>,
+): boolean {
+  return now.state === 'staged' && now.path === sent.path
 }
 
 async function apply(
@@ -553,12 +565,12 @@ async function apply(
   if (LATER_REASONS.includes(reason)) {
     // the server says that it does not have it
     await update(record.reservationId, (r) =>
-      r.state === 'staged' ? { reason, message, sent: undefined } : null,
+      isAsSent(r, record) ? { reason, message, sent: undefined } : null,
     )
     return
   }
   await update(record.reservationId, (r) =>
-    r.state === 'staged' ? { state: 'rejected', reason, message } : null,
+    isAsSent(r, record) ? { state: 'rejected', reason, message } : null,
   )
 }
 

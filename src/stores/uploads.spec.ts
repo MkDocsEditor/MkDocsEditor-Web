@@ -123,7 +123,7 @@ describe('uploads store', () => {
   })
 
   it('counts the files of other accounts and discards them', async () => {
-    backend()
+    backend({ 'DELETE /reservations/r-other/': () => json({ code: 'not-found' }, 404) })
     const now = Date.now()
     await uploadQueue().put({
       reservationId: 'r-other',
@@ -187,7 +187,7 @@ describe('uploads store', () => {
   })
 
   it('counts files for other servers apart and keeps them out of Discard', async () => {
-    backend()
+    backend({ 'DELETE /reservations/r-other/': () => json({ code: 'not-found' }, 404) })
     const now = Date.now()
     const record = {
       type: 'resource' as const,
