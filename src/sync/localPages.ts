@@ -154,12 +154,41 @@ export async function stagedPages(): Promise<StagedPage[]> {
   return (await ownPages()).filter((r) => r.state === 'staged' && !r.discarded)
 }
 
+/**
+ * The stored copy of a page that is still under an id it had before, as one of its id now: on a full
+ * disk its move there was only in the memory of a tab that is gone. Rejects when a copy cannot be
+ * read, and while the tab with the newer text is open.
+ */
+export async function formerCopy(
+  record: StagedPage,
+  store: OfflineStore = localCopies().store,
+): Promise<StoredCopy | undefined> {
+  if (record.state === 'done') return undefined
+  for (const id of [...(record.formerIds ?? [])].reverse()) {
+    const copy = await store.get(id, true)
+    if (!copy) continue
+    if (await inOtherTab(record)) throw new Error('the text of the page is in another tab')
+    return {
+      ...copy,
+      documentId: record.reservationId,
+      epoch: placeholderEpoch(record.reservationId),
+      serverHeads: [],
+      serverHeadsUnusable: undefined,
+    }
+  }
+  return undefined
+}
+
 /** The text of a page of this browser from its stored copy; null without one. */
 export async function localPageText(
   id: string,
   store: OfflineStore = localCopies().store,
 ): Promise<string | null> {
-  const copy = await store.get(id, true)
+  let copy = await store.get(id, true)
+  if (!copy) {
+    const record = await pageQueue().get(id)
+    copy = record && (await formerCopy(record, store))
+  }
   if (!copy) return null
   const A = await loadAutomerge()
   return A.load<DocContent>(copy.bytes).content
@@ -332,9 +361,7 @@ async function prepare(
   if (await inOtherTab(record)) return null
   let copy: StoredCopy | undefined
   try {
-    copy = await store.get(record.reservationId, true)
-    // on a full disk its move to the new id was only in the memory of a tab that is gone
-    for (const id of [...(record.formerIds ?? [])].reverse()) copy ??= await store.get(id, true)
+    copy = (await store.get(record.reservationId, true)) ?? (await formerCopy(record, store))
   } catch (error) {
     // it may be readable the next time: the page stays staged
     console.warn(`mkdocseditor: could not read the new page ${record.reservationId}`, error)

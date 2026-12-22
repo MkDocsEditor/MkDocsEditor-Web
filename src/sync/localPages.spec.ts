@@ -519,15 +519,33 @@ describe('pages created in this browser', () => {
     expect(await store.get(oldId)).toBeDefined()
     expect((await pageQueue().get(newId))!.memoryTab).toBeTruthy()
 
-    // that tab is gone, with what it had in memory: the text goes to the server from the old copy
+    // that tab is gone, with what it had in memory: the text is only in the old copy
     await store.delete(newId)
     await pageQueue().patch(newId, { memoryTab: undefined })
+    expect(await localPageText(newId, disk)).toContain('title: Seite')
     full = false
     await registerPages('Firefox', disk)
     expect(calls.flat().map((i) => i.reservationId)).toEqual([newId])
     expect(calls[0]![0]!.documentState).toBeTruthy()
     await cleanUpPages(disk)
     expect(await store.get(oldId)).toBeUndefined()
+  })
+
+  it('does not give out the older text while another tab has the newer one', async () => {
+    const { locks, uninstall } = installLocks()
+    const page = await createLocalPage('Seite.md', store)
+    const id = page.reservationId
+    await store.put({ ...(await store.get(id))!, documentId: 'frueher' })
+    await store.delete(id)
+    await pageQueue().patch(id, { memoryTab: 'other-tab', formerIds: ['frueher'] })
+    const release = locks.hold('mkdocseditor-tab-other-tab')
+    try {
+      await expect(localPageText(id, store)).rejects.toThrow('another tab')
+    } finally {
+      release()
+      uninstall()
+    }
+    expect(await localPageText(id, store)).toContain('title: Seite')
   })
 
   it('discards also the copy such a move left under the old id', async () => {

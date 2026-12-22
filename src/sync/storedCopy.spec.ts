@@ -135,6 +135,60 @@ describe('createStoredCopy', () => {
     })
   })
 
+  it('drops a copy that was taken in only after a write that has its edits', async () => {
+    const memory = memoryStore()
+    let finish: (() => void) | undefined
+    const store: OfflineStore = {
+      ...memory,
+      put: async (copy) => {
+        await new Promise<void>((resolve) => (finish = resolve))
+        await memory.put(copy)
+        return true
+      },
+    }
+    await memory.put({ ...contents, documentId: 'beside', savedAt: 0 })
+    const copy = setup(store)
+    await copy.open('doc')
+    const first = copy.persist()
+    copy.include('beside')
+    finish!()
+    await first
+    expect(await memory.get('beside')).toBeDefined()
+    const second = copy.persist()
+    finish!()
+    await second
+    expect(await memory.get('beside')).toBeUndefined()
+  })
+
+  it('still says that the copy cannot be read when another tab holds it for a moment', async () => {
+    const memory = memoryStore()
+    let claims = 0
+    const store: OfflineStore = {
+      ...memory,
+      claim: async (id) => (++claims === 2 ? null : memory.claim(id)),
+      get: async () => {
+        throw new Error('read failed')
+      },
+    }
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const told: boolean[] = []
+    const copy = createStoredCopy({
+      store,
+      persistMs: 10_000,
+      retryClaimMs: 5,
+      documentId: () => 'doc',
+      snapshot: () => contents,
+      onLateClaim: () => true,
+      onStorage: ({ unreadable }) => told.push(unreadable),
+    })
+    await expect(copy.open('doc')).rejects.toThrow()
+    copy.schedule()
+    await vi.waitFor(() => expect(claims).toBeGreaterThan(3))
+    copy.drop()
+    expect(told).not.toContain(false)
+    error.mockRestore()
+  })
+
   it('writes nothing without the claim', async () => {
     const { store, writes } = recordingStore()
     await store.claim('doc')

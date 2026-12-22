@@ -119,3 +119,28 @@ test('says while stored changes cannot be read, and sends them once they can', a
   await expect(state(page)).toHaveAttribute('title', 'Saved')
   await expect(page.getByTestId('session-message')).toHaveCount(0)
 })
+
+test('takes in what was typed while stored changes could not be read, after the page was closed', async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000)
+  const { id, page } = await hiddenEdits(browser, testInfo, 'Daneben')
+  await failReads(page)
+  const sockets = await blockableDocumentSockets(page)
+  await edit(page, id)
+  await expect(state(page)).toHaveAttribute('title', UNREADABLE, { timeout: 30_000 })
+  await sockets.block()
+  await expect(state(page)).toHaveAttribute('title', /Offline/)
+  await typeAt(page, 'start', 'Offline. ')
+  await expect(state(page)).toHaveAttribute('title', 'Offline – changes stay here')
+  await expect.poll(() => storedCopyText(page, id, true)).toBe('Offline. Server.')
+
+  const again = await page.context().newPage()
+  await page.close()
+  await openEditor(again, id)
+  await expect
+    .poll(() => documentContent(id), { timeout: 40_000 })
+    .toBe(`Offline. Server.${HIDDEN}`)
+  await expect.poll(() => storedCopyText(again, id, true)).toBeNull()
+  await expect(again.getByTestId('kept-copies')).toHaveCount(0)
+})

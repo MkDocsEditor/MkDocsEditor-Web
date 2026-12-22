@@ -27,4 +27,12 @@ describe('connectionBadge', () => {
     expect(badge({ ...offline, onlyInTab: true })).toBe('Offline – changes only in this tab')
     expect(badge({ connection: 'offline', onlyInTab: true })).toBe('Offline')
   })
+
+  it('says it also for a page that only this tab has', () => {
+    const local = { connection: 'local', unsynced: true } as const
+    expect(badge(local)).toBe('Not on the server yet')
+    expect(badge({ ...local, onlyInTab: true })).toBe('Not on the server yet – only in this tab')
+    // the tab that has the page open first holds the text
+    expect(badge({ ...local, onlyInTab: true, readOnly: true })).toBe('Not on the server yet')
+  })
 })

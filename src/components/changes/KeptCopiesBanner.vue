@@ -25,7 +25,7 @@ const props = defineProps<{
   documentId: string
   /** The file name of the page, for downloads. */
   name: string
-  /** Read the copies again when this changes (the session's `keptVersion`). */
+  /** Read the copies again when this changes (the session's `keptVersion` and `leftoversGone`). */
   refresh?: unknown
 }>()
 

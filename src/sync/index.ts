@@ -5,7 +5,7 @@ import { loadAutomerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import { localCopies } from './localCopies'
 import { endBackground } from './backgroundSessions'
-import { completeRenew, headsUsable, noteStored } from './localPages'
+import { completeRenew, formerCopy, headsUsable, noteStored } from './localPages'
 import { SENT, pageQueue } from './pageQueue'
 import { pageActorChanged, uploadGate } from './uploads'
 import type { DocumentSession } from './session'
@@ -56,6 +56,7 @@ export function createDocumentSession(
     beforeConnect: () => uploadGate(),
     localPages: {
       record: (id) => pageQueue().get(id),
+      formerCopy: (record) => formerCopy(record),
       onChange: (listener) => pageQueue().onChange(listener),
       completeRenew,
       saved: (id, durable) => {

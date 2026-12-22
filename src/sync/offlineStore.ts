@@ -110,6 +110,12 @@ export function typedCopyId(documentId: string, actorId: string): string {
   return refusedCopyId(documentId, `${actorId}${TYPED_SUFFIX}`)
 }
 
+/** Whether `key` is a `typedCopyId` of the document. */
+export function isTypedCopyOf(key: string, documentId: string): boolean {
+  const parsed = parseRefusedCopyId(key)
+  return parsed?.documentId === documentId && parsed.actorId.endsWith(TYPED_SUFFIX)
+}
+
 /** The actor (with the suffix of `typedCopyId`) and document of an id of a copy set aside, or null for any other id. */
 export function parseRefusedCopyId(id: string): { actorId: string; documentId: string } | null {
   if (!id.startsWith(REFUSED_PREFIX)) return null
