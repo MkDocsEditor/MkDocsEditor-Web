@@ -595,6 +595,24 @@ describe('Automerge session: staying connected', () => {
     expect(server.ticketsIssued).toBe(tickets + 1)
   })
 
+  it.each([
+    ['online', 60_000, 'at once'],
+    ['focus', 300, 'as soon as another attempt is allowed'],
+  ])('%s right after an attempt ends a long backoff (%i ms), %s', async (event, retryNowMs) => {
+    const server = new FakeSyncServer(A, 'Text')
+    const anna = client(server, 'anna', memoryStore(), {
+      timing: { backoffMs: [60_000], retryNowMs },
+    })
+    await online(anna)
+    server.disconnectAll()
+    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('offline'))
+    const tickets = server.ticketsIssued
+    globalThis.dispatchEvent(new Event(event))
+    if (event === 'focus') expect(server.ticketsIssued).toBe(tickets)
+    await online(anna)
+    expect(server.ticketsIssued).toBe(tickets + 1)
+  })
+
   it('a page coming back drops a socket that has been silent too long', async () => {
     const server = new FakeSyncServer(A, 'Text')
     const anna = client(server, 'anna', memoryStore(), {

@@ -2,6 +2,7 @@ import { ApiError } from '@/api'
 import { urlPath } from '@/api/client'
 import type { WsTicket } from '@/api'
 
+import { withJitter } from './backoff'
 import { watchPage } from './pageEvents'
 import { CLOSE_HEARTBEAT_TIMEOUT, SOCKET_OPEN, browserSocket } from './socket'
 import type { SocketLike } from './socket'
@@ -165,9 +166,13 @@ export function createConnection(options: ConnectionOptions) {
       clearReconnectTimer()
     }
     if (reconnectTimer) return
+    const backoff = withJitter(timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!)
+    reconnectIn(Math.max(backoff, notBefore - now))
+  }
+
+  function reconnectIn(delay: number): void {
+    clearReconnectTimer()
     options.onState(options.hasDocument() ? 'offline' : 'connecting')
-    const backoff = timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!
-    const delay = Math.max(backoff, notBefore - now)
     attempt++
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
@@ -199,11 +204,12 @@ export function createConnection(options: ConnectionOptions) {
   /**
    * Checks the connection instead of waiting for the backoff or for `tick`, whose timers may
    * have been throttled or stopped. `userWaits` is for a page that came back to the user, which
-   * also ends a long backoff. Keystrokes only retry as often as `retryNowMs` allows.
+   * also ends a long backoff. Keystrokes only retry as often as `retryNowMs` allows. `online`: the
+   * browser says that there is a network again, so what failed or hangs is no reason to wait.
    */
   let started = false
 
-  function check(userWaits: boolean): void {
+  function check(userWaits: boolean, online = false): void {
     // before `start` (a page the server does not have yet waits there) nothing connects
     if (stopped || !started) return
     const now = Date.now()
@@ -213,8 +219,12 @@ export function createConnection(options: ConnectionOptions) {
       abandonConnection()
     }
     if (userWaits) attempt = 0
-    if (now < notBefore || now - lastAttemptAt < timing.retryNowMs) {
-      if (connectingSince === null) scheduleReconnect()
+    const allowedAt = Math.max(notBefore, online ? 0 : lastAttemptAt + timing.retryNowMs)
+    if (now < allowedAt) {
+      if (connectingSince !== null) return
+      // at the first moment allowed, not after the backoff
+      if (userWaits) reconnectIn(allowedAt - now)
+      else scheduleReconnect()
       return
     }
     if (connectingSince !== null) abandonConnection()
@@ -248,6 +258,7 @@ export function createConnection(options: ConnectionOptions) {
       heartbeat = setInterval(tick, Math.min(timing.heartbeatMs, 1_000))
       stopWatchingPage = watchPage({
         onWake: () => check(true),
+        onOnline: () => check(true, true),
         onHidden: page.onHidden,
         onOffline: () => {
           doubted = true
