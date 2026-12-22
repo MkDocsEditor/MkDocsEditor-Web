@@ -9,6 +9,7 @@ import {
   backendRequest,
   createDocument,
   documentContent,
+  editorLoaded,
   editorText,
   login,
   menuAction,
@@ -74,13 +75,8 @@ async function openEntry(page: Page, name: string): Promise<void> {
 }
 
 /** Offline once the app has loaded what it needs to create a page (`App.vue`, in the background). */
-async function goOffline(page: Page, needed = ['DocumentView', 'wasm']): Promise<void> {
-  await page.waitForFunction((chunks) => {
-    const loaded = performance.getEntriesByType('resource').map((entry) => entry.name)
-    return chunks.every((chunk) =>
-      loaded.some((name) => name.includes(chunk) && name.includes('.js')),
-    )
-  }, needed)
+async function goOffline(page: Page, needed?: string[]): Promise<void> {
+  await editorLoaded(page, needed)
   await page.waitForLoadState('networkidle')
   await page.context().setOffline(true)
 }

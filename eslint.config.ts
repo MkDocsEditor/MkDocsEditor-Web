@@ -118,16 +118,14 @@ const maxLines = (max: number): Linter.RulesRecord => ({
 const LARGE_FILES = {
   'src/editor/appearance.ts': 920,
   'src/editor/cursorGlide.ts': 680,
-  // TODO: just above their sizes once the open branches that change them are merged
-  'src/sync/automergeSession.ts': 1200,
-  'src/sync/uploads.ts': 1050,
-  'src/sync/rebase.ts': 600,
-  'src/sync/localPages.ts': 800,
-  'src/stores/uploads.ts': 720,
+  'src/sync/automergeSession.ts': 1140,
+  'src/sync/uploads.ts': 990,
+  'src/sync/rebase.ts': 570,
+  'src/sync/localPages.ts': 770,
+  'src/stores/uploads.ts': 700,
   'src/sync/automergeSession.spec.ts': 3000,
-  'src/sync/uploads.spec.ts': 1750,
-  'src/sync/localPages.spec.ts': 900,
-  'src/sync/localPageSession.spec.ts': 750,
+  'src/sync/uploads.spec.ts': 1770,
+  'src/sync/localPages.spec.ts': 880,
 }
 
 export default defineConfigWithVueTs(
@@ -279,12 +277,6 @@ export default defineConfigWithVueTs(
       'sonarjs/post-message': 'error',
     },
   },
-  {
-    // TODO: remove once the open branches with changes in src/sync are merged (localPages.spec.ts)
-    name: 'app/mistakes-sync',
-    files: ['src/sync/**'],
-    rules: { 'sonarjs/no-misleading-array-reverse': 'off' },
-  },
 
   {
     ...pluginVitest.configs.recommended,
@@ -328,10 +320,18 @@ export default defineConfigWithVueTs(
   {
     name: 'app/size-functions',
     files: ['src/**/*.{vue,ts}'],
-    // one function around all tests of a file; and files of the open branches
-    ignores: ['**/*.spec.ts', 'src/sync/**', 'src/stores/uploads.ts', 'src/stores/localPages.ts'],
+    // one function around all tests of a file, or all of a session or store: there, the size of
+    // the file counts
+    ignores: [
+      '**/*.spec.ts',
+      'src/sync/automergeSession.ts',
+      'src/sync/presence.ts',
+      'src/sync/storedCopy.ts',
+      'src/stores/localPages.ts',
+      'src/stores/uploads.ts',
+    ],
     rules: {
-      'max-lines-per-function': ['error', { max: 230, skipBlankLines: true, skipComments: true }],
+      'max-lines-per-function': ['error', { max: 240, skipBlankLines: true, skipComments: true }],
     },
   },
 

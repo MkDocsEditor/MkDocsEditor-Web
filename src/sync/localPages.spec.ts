@@ -122,7 +122,7 @@ describe('pages created in this browser', () => {
     expect(copy.serverHeads.length).toBeGreaterThan(0)
     const record = (await pageQueue().get(page.reservationId))!
     expect(record).toMatchObject({ state: 'done', finalId: page.reservationId, applied: true })
-    expect(done.sort()).toEqual([folder.reservationId, page.reservationId].sort())
+    expect([...done].sort()).toEqual([folder.reservationId, page.reservationId].sort())
   })
 
   it('leaves the copy of an open page to its session', async () => {

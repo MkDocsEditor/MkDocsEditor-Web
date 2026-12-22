@@ -167,7 +167,7 @@ describe('an edit the server does not have', () => {
           if (line.startsWith('Zeile')) parts.push([line])
           else parts.at(-1)!.push(line)
         }
-        return parts.map(([line, ...rest]) => [line, ...rest.sort()])
+        return parts.map(([line, ...rest]) => [line, ...[...rest].sort()])
       }
       expect(sorted(result), `seed ${seed}`).toEqual(sorted(page(anna, ben)))
     }

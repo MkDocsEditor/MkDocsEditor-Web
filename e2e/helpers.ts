@@ -210,6 +210,28 @@ export function editorText(page: Page): Promise<string> {
   )
 }
 
+/**
+ * Waits until the app has loaded what it needs to create a page without a connection (`App.vue`, in
+ * the background): the `needed` chunks, and the scripts and styles they need themselves.
+ */
+export async function editorLoaded(page: Page, needed = ['DocumentView', 'wasm']): Promise<void> {
+  await page.waitForFunction(
+    (chunks) => {
+      const loaded = performance.getEntriesByType('resource').map((entry) => entry.name)
+      const links = document.querySelectorAll<HTMLLinkElement>(
+        'link[rel="modulepreload"], link[rel="stylesheet"]',
+      )
+      return (
+        chunks.every((chunk) =>
+          loaded.some((name) => name.includes(chunk) && name.includes('.js')),
+        ) && [...links].every((link) => loaded.includes(link.href))
+      )
+    },
+    needed,
+    { timeout: 30_000 },
+  )
+}
+
 /** Types at the end (or start) of the document. */
 export async function typeAt(page: Page, where: 'start' | 'end', text: string): Promise<void> {
   await page.locator('.cm-content').click()
