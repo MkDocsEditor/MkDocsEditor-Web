@@ -5,6 +5,9 @@ import { ApiClient, setApiClient } from '@/api'
 import type { ReservationItem } from '@/api'
 import { createFetchMock, json } from '@/test/fetchMock'
 
+import { localCopies } from './localCopies'
+import { getOfflineStore, typedCopyId } from './offlineStore'
+import type { StoredCopy } from './offlineStore'
 import { dueItems, forgetRebased, noteRebased, rememberRenamed, sendDue } from './renamedItems'
 import type { RebasedPage } from './renamedItems'
 import { currentOwner } from './uploads'
@@ -139,6 +142,80 @@ describe('items the server gave another name', () => {
     expect(calls.map((items) => items.length)).toEqual([100, 1])
     // the refused ones do not go again, the last one does
     expect(Object.keys(due())).toEqual([calls[1]![0]!.reservationId])
+  })
+
+  describe('a due page that is edited before it is sent', () => {
+    const copy = (times: Partial<StoredCopy>, documentId = 'd-1') =>
+      localCopies().store.put({
+        documentId,
+        epoch: 'e',
+        actorId: 'a-2',
+        bytes: new Uint8Array(),
+        serverHeads: [],
+        savedAt: NOW,
+        ...times,
+      })
+    afterEach(async () => {
+      const { store } = localCopies()
+      for (const key of [...(await store.keys()), ...(await store.keptKeys())])
+        await store.delete(key)
+      vi.restoreAllMocks()
+    })
+    const note = () => {
+      rememberRenamed(item('f-1'), [
+        { id: 'd-1', actorId: 'a-2' },
+        { id: 'd-2', actorId: 'b-1' },
+      ])
+      return serve().calls
+    }
+    const sent = (calls: ReservationItem[][]) =>
+      calls.flat().map((i) => i.documents!.map((d) => d.id))
+
+    it.each([
+      ['before the item was done', { actorTypedAt: NOW, typedAt: undefined }, ['d-1', 'd-2']],
+      ['after that', { actorTypedAt: NOW + 1, typedAt: undefined }, ['d-2']],
+      ['before that, in a copy of an older version', { typedAt: NOW }, ['d-1', 'd-2']],
+      ['nobody knows when', {}, ['d-2']],
+    ])('goes along only when its edits are from before: %s', async (_, times, expected) => {
+      const calls = note()
+      await copy(times)
+      await send()
+      expect(sent(calls)).toEqual([expected])
+      expect(due()).toEqual({})
+    })
+
+    it('stays when the edits are beside the copy that another tab has', async () => {
+      const calls = note()
+      await copy({ actorTypedAt: NOW - 1, actorId: 'c-1' })
+      await copy({ actorTypedAt: NOW + 1 }, typedCopyId('d-1', 'a-2'))
+      await send()
+      expect(sent(calls)).toEqual([['d-2']])
+    })
+
+    it('asks nothing when no page is left', async () => {
+      const { calls } = serve()
+      rememberRenamed(item('f-1'), [{ id: 'd-1', actorId: 'a-2' }])
+      await copy({ actorTypedAt: NOW + 1 })
+      await send()
+      expect(calls).toEqual([])
+      expect(due()).toEqual({})
+    })
+
+    it('waits while its copy cannot be read', async () => {
+      const calls = note()
+      const store = getOfflineStore()
+      const get = store.get.bind(store)
+      const read = vi.spyOn(store, 'get').mockImplementation(async (id, strict) => {
+        if (id.endsWith('d-1')) throw new Error('read failed')
+        return get(id, strict)
+      })
+      await send()
+      expect(sent(calls)).toEqual([['d-2']])
+      expect(due()['f-1']).toEqual([{ id: 'd-1', actorId: 'a-2' }])
+      read.mockRestore()
+      await send()
+      expect(sent(calls)).toEqual([['d-2'], ['d-1']])
+    })
   })
 
   it('keeps a page that became due while the others were sent', async () => {

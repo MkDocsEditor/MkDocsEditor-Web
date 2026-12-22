@@ -282,6 +282,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           serverHeadsUnusable: headsUnusable || undefined,
           path: editedAt,
           typedAt,
+          actorTypedAt,
         }
       : null
 
@@ -928,7 +929,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     serverHeads = stored.serverHeads
     editedAt = stored.path
     typedAt = stored.typedAt
-    actorTypedAt = typedAt ?? 0
+    actorTypedAt = stored.actorTypedAt ?? typedAt ?? Infinity
     headsUnusable = stored.serverHeadsUnusable === true
     readOnly = stored.readOnly ?? false
     setStatus({ readOnly })

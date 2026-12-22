@@ -828,6 +828,25 @@ describe('uploads', () => {
       expect(items[1]!.documents).toEqual([{ id: 'd-2', actorId: 'b-2', ...link }])
       expect(await uploadQueue().get('r-1')).toBeUndefined()
     })
+
+    it.each([
+      ['page-deleted', true, 'b-2'],
+      ['page-deleted', false, 'a-1'],
+      ['blocked', true, 'a-1'],
+    ])(
+      'names after a refusal (%s, linked: %s) the pages of %s',
+      async (reason, linked, actorId) => {
+        server(['d-1', 'd-2'])
+        await stage('r-1', bytes(10), [own])
+        if (linked) await pageActorChanged(linking('d-2'))
+        await uploadQueue().patch('r-1', { state: 'rejected', reason })
+        await retryUpload('r-1')
+        const record = (await uploadQueue().get('r-1'))!
+        expect(record).toMatchObject({ state: 'staged', documents: [{ actorId }] })
+        // the page that links to it is there once
+        expect(record.linked?.length ?? 0).toBe(linked && reason === 'blocked' ? 1 : 0)
+      },
+    )
   })
 
   describe('a file that is done under another name', () => {

@@ -28,6 +28,7 @@ export interface StoredCopyOptions {
     | 'serverHeadsUnusable'
     | 'path'
     | 'typedAt'
+    | 'actorTypedAt'
   > | null
   /**
    * A claim that another tab held came through. The session takes in what the record holds; if

@@ -421,6 +421,35 @@ describe('Automerge session', () => {
     expect(server.text).toBe('start\nLAST\nmore\nEARLIER\n')
   })
 
+  it('stores when its actor typed last, also once the server has all', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const first = client(server, 'anna', store)
+    await online(first)
+    const before = Date.now()
+    first.insert(0, 'x')
+    await vi.waitFor(() => expect(first.session.status.value.unsynced).toBe(false))
+    first.session.close()
+    await first.session.released
+    const copy = (await store.get('doc-1'))!
+    expect(copy.typedAt).toBeUndefined()
+    expect(copy.actorTypedAt).toBeGreaterThanOrEqual(before)
+
+    const reopened = async () => {
+      const next = client(server, 'anna', store)
+      await online(next)
+      server.externalEdit((t) => `${t}!`)
+      await vi.waitFor(async () => expect(content((await store.get('doc-1'))!)).toBe(server.text))
+      next.session.close()
+      await next.session.released
+      return (await store.get('doc-1'))!.actorTypedAt
+    }
+    expect(await reopened()).toBe(copy.actorTypedAt)
+    // a record of an older version does not say it
+    await store.put({ ...copy, actorTypedAt: undefined })
+    expect(await reopened()).toBe(Infinity)
+  })
+
   it('leaves a caret in text that stayed at its text when the server starts a new epoch', async () => {
     const server = new FakeSyncServer(A, 'Der erste Satz.\nIn der Mitte.\nDas Ende.\n')
     const anna = client(server, 'anna')
