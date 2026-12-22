@@ -96,6 +96,7 @@ async function remove(): Promise<void> {
         type="file"
         accept="image/jpeg,image/png,image/webp,image/*"
         hidden
+        aria-label="Upload picture"
         data-testid="avatar-input"
         @change="chosen"
       />

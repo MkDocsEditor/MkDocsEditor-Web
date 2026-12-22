@@ -301,6 +301,7 @@ function onDrop(event: DragEvent): void {
         type="file"
         multiple
         hidden
+        aria-label="Upload files"
         data-testid="file-input"
         @change="onFilesChosen"
       />

@@ -140,7 +140,7 @@ watch(
           </div>
           <div v-else class="d-flex flex-column ga-4">
             <PasswordCard :account="account" @changed="load" />
-            <PasskeysCard :account="account" @changed="load" />
+            <PasskeysCard @changed="load" />
             <TotpCard :account="account" @changed="load" />
             <!-- servers with the kiosk switch send the field; kiosk accounts have no pattern -->
             <KioskPatternCard

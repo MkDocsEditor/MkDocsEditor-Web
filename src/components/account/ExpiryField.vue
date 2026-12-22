@@ -14,8 +14,10 @@ const props = withDefaults(
 )
 const model = defineModel<string | null | undefined>()
 
+/* eslint-disable vue/no-setup-props-reactivity-loss -- only what the field starts with */
 const choice = ref<ExpiryChoice>(props.initial)
 const date = ref(props.initialDate)
+/* eslint-enable vue/no-setup-props-reactivity-loss */
 const today = localDay(Date.now())
 /** The latest day the server allows, if it says. */
 const lastDay = computed(() => (props.max ? localDay(Date.parse(props.max)) : undefined))

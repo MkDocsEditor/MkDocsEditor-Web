@@ -140,7 +140,7 @@ async function regenerate(): Promise<void> {
         </ol>
         <div class="d-flex flex-wrap ga-4 align-start my-4">
           <QrCode :value="enrollment.otpauthUri" label="QR code for the authenticator app" />
-          <div class="flex-grow-1 d-flex flex-column ga-4" style="min-width: 220px">
+          <div class="totp-card__keys flex-grow-1 d-flex flex-column ga-4">
             <CopyField
               :value="grouped(enrollment.secret)"
               label="Key for typing in"
@@ -158,6 +158,7 @@ async function regenerate(): Promise<void> {
             type="text"
             name="username"
             autocomplete="username"
+            aria-label="Username"
             :value="account.username"
             hidden
             readonly
@@ -254,5 +255,8 @@ async function regenerate(): Promise<void> {
 <style scoped>
 .steps {
   padding-left: var(--app-space-6);
+}
+.totp-card__keys {
+  min-width: 220px;
 }
 </style>

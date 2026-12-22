@@ -84,6 +84,7 @@ function gridOf(size: readonly number[]): GridHelper {
 
 /** For tests (unit and end to end): where the camera is and looks, rounded. */
 const view = ref('')
+// eslint-disable-next-line vue/no-setup-props-reactivity-loss -- set again with each new mesh
 const triangles = ref(props.mesh.triangles)
 
 onMounted(() => {

@@ -70,6 +70,7 @@ async function save(): Promise<void> {
           type="text"
           name="username"
           autocomplete="username"
+          aria-label="Username"
           :value="account.username"
           hidden
           readonly

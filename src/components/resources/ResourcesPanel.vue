@@ -111,6 +111,7 @@ function onFilesChosen(event: Event): void {
         type="file"
         multiple
         hidden
+        aria-label="Upload files"
         data-testid="panel-file-input"
         @change="onFilesChosen"
       />

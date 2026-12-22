@@ -137,6 +137,7 @@ function reload(): void {
             type="text"
             name="username"
             autocomplete="username"
+            aria-label="Username"
             :value="auth.username"
             hidden
             readonly
