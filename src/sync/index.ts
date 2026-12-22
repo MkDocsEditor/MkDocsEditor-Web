@@ -7,6 +7,7 @@ import { localCopies } from './localCopies'
 import { endBackground } from './backgroundSessions'
 import { completeRenew, formerCopy, headsUsable, noteStored, pagePath } from './localPages'
 import { SENT, pageQueue } from './pageQueue'
+import { announceLeftText, onLeftText } from './leftText'
 import { pageActorChanged, uploadGate } from './uploads'
 import type { DocumentSession } from './session'
 
@@ -74,6 +75,7 @@ export function createDocumentSession(
       headsUsable,
     },
     pathOf: pagePath,
+    leftText: { announce: announceLeftText, onAnnounced: onLeftText },
     onActorChanged: (page) => {
       pageActorChanged(page).catch((error: unknown) => {
         console.warn('mkdocseditor: could not register the items a page links to again', error)

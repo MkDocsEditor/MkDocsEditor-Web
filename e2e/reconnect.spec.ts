@@ -59,6 +59,43 @@ test.describe('a frozen tab', () => {
   })
 })
 
+test.describe('two tabs with the same page, offline', () => {
+  test('keep the text of both when they are closed', async ({ browser }, testInfo) => {
+    test.setTimeout(120_000)
+    const id = await createDocument(testName('Beide Reiter', testInfo))
+    const first = await userPage(browser, USERS.alice, testInfo.project.use)
+    await openEditor(first, id)
+    await typeAt(first, 'end', 'Server.')
+    await expect.poll(() => documentContent(id)).toBe('Server.')
+    const context = first.context()
+    const second = await context.newPage()
+    await openEditor(second, id)
+    await expect.poll(() => editorText(second)).toBe('Server.')
+
+    await context.setOffline(true)
+    for (const [tab, text] of [
+      [first, ' Eins.'],
+      [second, ' Zwei.'],
+    ] as const) {
+      const state = tab.getByTestId('connection-state')
+      await expect(state).toHaveAttribute('title', /Offline/, { timeout: 30_000 })
+      await typeAt(tab, 'end', text)
+      await expect(state).toHaveAttribute('title', 'Offline – changes stay here')
+    }
+    const third = await context.newPage()
+    await second.close()
+    await first.close()
+
+    await context.setOffline(false)
+    await openEditor(third, id)
+    await expect
+      .poll(() => documentContent(id), { timeout: 30_000 })
+      .toMatch(/^Server\.( Eins\. Zwei\.| Zwei\. Eins\.)$/)
+    await expect(third.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await expect(third.getByTestId('kept-copies')).toHaveCount(0)
+  })
+})
+
 test.describe('after losing the connection', () => {
   test('typing reconnects although the ticket request hangs', async ({ browser }, testInfo) => {
     const id = await createDocument(testName('Haengt', testInfo))

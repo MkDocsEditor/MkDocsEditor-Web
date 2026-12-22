@@ -1,10 +1,10 @@
 import {
-  isTypedCopyOf,
   movedSafely,
   moveKeptCopies,
   parseRefusedCopyId,
   refusedCopyId,
   typedCopyId,
+  typedCopyOf,
 } from './offlineStore'
 import type { OfflineStore, StoredCopy } from './offlineStore'
 
@@ -46,6 +46,8 @@ export interface StoredCopyOptions {
   onStorage?: (storage: CopyStorage) => void
   /** Copies of the page that were kept beside the record are gone: their edits are in it. */
   onLeftoversGone?: () => void
+  /** The session or its tab ends, and its edits stay beside the record that another tab has. */
+  onLeft?: () => void
 }
 
 export interface CopyStorage {
@@ -115,16 +117,20 @@ export function createStoredCopy(options: StoredCopyOptions) {
     lastDurable = durable
     tellStorage()
     options.onPersisted?.(durable)
-    if (durable) await dropLeftovers(inCopy)
+    if (movedSafely(options.store, durable)) await dropLeftovers(inCopy)
     return durable
   }
 
-  /** Keeps the edits of a session whose record cannot be read, until the server has them. */
+  /**
+   * Keeps the edits of a session without the claim, until the server has them: the record cannot be
+   * read, or another tab has it, which does not know them.
+   */
   async function persistAside(): Promise<void> {
-    if (!unreadable && asideId === null) return
+    const unsynced = options.unsynced?.() === true
+    if (!unsynced && asideId === null && leftIds.size === 0) return
     const copy = options.snapshot()
     if (!copy) return
-    if (options.unsynced?.() !== true) return dropLeftovers()
+    if (!unsynced) return dropLeftovers()
     const id = typedCopyId(options.documentId(), copy.actorId)
     const before = asideId
     asideId = id
@@ -164,10 +170,15 @@ export function createStoredCopy(options: StoredCopyOptions) {
   }
 
   function persistPending(): void {
-    if (!timer) return
+    if (!timer) {
+      if (asideId !== null) options.onLeft?.()
+      return
+    }
     clearTimeout(timer)
     timer = null
     persistSoon()
+    // the tab may be gone before the copy is written
+    if (!release && options.unsynced?.() === true) options.onLeft?.()
   }
   const claimEvery = () =>
     options.waiting?.() ? Math.min(WAITING_CLAIM_MS, options.retryClaimMs) : options.retryClaimMs
@@ -254,10 +265,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
   }
 
   function schedule(): void {
-    if (!release) {
-      void retryClaim()
-      if (!unreadable && asideId === null) return
-    }
+    if (!release) void retryClaim()
     if (timer) return
     timer = setTimeout(() => {
       timer = null
@@ -340,14 +348,15 @@ export function createStoredCopy(options: StoredCopyOptions) {
     },
     giveUp,
     /**
-     * What earlier sessions of this account typed while the record could not be read. After its
+     * What other sessions of this account typed without the record: they could not read it, or
+     * another tab had it. After its
      * edits came into the session, `include` lets such a copy go with the next write.
      */
     async typedCopies(): Promise<StoredCopy[]> {
       const id = options.documentId()
       const copies: StoredCopy[] = []
       for (const key of await options.store.keptKeys()) {
-        if (key === asideId || leftIds.has(key) || !isTypedCopyOf(key, id)) continue
+        if (key === asideId || leftIds.has(key) || typedCopyOf(key) !== id) continue
         const copy = await options.store.get(key, true)
         if (copy) copies.push({ ...copy, documentId: key })
       }
@@ -465,6 +474,9 @@ export function createStoredCopy(options: StoredCopyOptions) {
       if (retryTimer) clearTimeout(retryTimer)
       retryTimer = null
       void persist()
+        .then(() => {
+          if (asideId !== null) options.onLeft?.()
+        })
         .catch((error: unknown) => {
           console.error('mkdocseditor: could not write the local copy', error)
         })

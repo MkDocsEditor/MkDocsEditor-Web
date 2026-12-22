@@ -1,7 +1,13 @@
 import { currentAccount } from './account'
 import { loadAutomerge, sameHeads } from './automerge'
 import type { DocContent } from './automerge'
-import { accountStore, getOfflineStore, keptCopies, unownedStore } from './offlineStore'
+import {
+  accountStore,
+  getOfflineStore,
+  keptCopies,
+  typedCopyOf,
+  unownedStore,
+} from './offlineStore'
 import type { OfflineStore } from './offlineStore'
 
 export interface LocalCopies {
@@ -57,6 +63,15 @@ export async function countUnsyncedCopies(
         console.warn(`mkdocseditor: could not read the stored copy of ${id}`, error)
         unsynced.add(id)
       }
+    }
+  }
+  for (const store of storesOfUser()) {
+    for (const key of await store.keptKeys()) {
+      const documentId = typedCopyOf(key)
+      if (documentId === null || unsynced.has(documentId)) continue
+      // what another tab left beside the copy of the page
+      const copy = await store.get(key)
+      if (copy) copies.push({ ...copy, documentId })
     }
   }
   if (copies.length > 0) {

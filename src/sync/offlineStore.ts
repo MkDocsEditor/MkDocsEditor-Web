@@ -115,17 +115,18 @@ export function refusedCopyId(documentId: string, actorId: string): string {
 }
 
 /**
- * Where a session keeps its edits while the record of the page cannot be read. "Kept copies" shows
- * it too, but its key is its own: the session deletes it, and never a copy it set aside for good.
+ * Where a session keeps its edits while it does not have the record of the page: another tab has it,
+ * or it cannot be read. "Kept copies" shows it too, but its key is its own: the session deletes it,
+ * and never a copy it set aside for good.
  */
 export function typedCopyId(documentId: string, actorId: string): string {
   return refusedCopyId(documentId, `${actorId}${TYPED_SUFFIX}`)
 }
 
-/** Whether `key` is a `typedCopyId` of the document. */
-export function isTypedCopyOf(key: string, documentId: string): boolean {
+/** The document whose `typedCopyId` this is, or null for any other id. */
+export function typedCopyOf(key: string): string | null {
   const parsed = parseRefusedCopyId(key)
-  return parsed?.documentId === documentId && parsed.actorId.endsWith(TYPED_SUFFIX)
+  return parsed?.actorId.endsWith(TYPED_SUFFIX) ? parsed.documentId : null
 }
 
 /** The actor (with the suffix of `typedCopyId`) and document of an id of a copy set aside, or null for any other id. */
