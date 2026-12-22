@@ -11,7 +11,7 @@ import { ViewPlugin } from '@codemirror/view'
 import type { EditorView, ViewUpdate } from '@codemirror/view'
 
 import { remoteChange } from './appearance'
-import { remoteSelections } from './remoteCursors'
+import { remoteSelections } from './remotePeers'
 
 /**
  * Lines up the pipes of markdown tables, for people who edit them as text. The same rules hold

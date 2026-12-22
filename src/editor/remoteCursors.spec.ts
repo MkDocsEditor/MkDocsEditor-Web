@@ -7,8 +7,9 @@ vi.mock('@/api', () => ({ useApi: () => ({ getAvatar }) }))
 
 import { clearAvatarUrls } from '@/services/avatars'
 
-import { faintOn, remoteCursors, setPeers } from './remoteCursors'
-import type { ShownPeer } from './remoteCursors'
+import { faintOn, remoteCursors } from './remoteCursors'
+import { setPeers } from './remotePeers'
+import type { ShownPeer } from './remotePeers'
 
 const anna: ShownPeer = {
   username: 'anna',

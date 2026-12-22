@@ -2,8 +2,6 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
 import { highlightTree } from '@lezer/highlight'
 
-import type { SyntaxSpan } from '@/composables/syntaxHighlights'
-
 import { codeHighlightStyle, markdownHighlight, markdownMarkTags } from './codeTheme'
 
 /**
@@ -11,6 +9,13 @@ import { codeHighlightStyle, markdownHighlight, markdownMarkTags } from './codeT
  * a page is parsed whole, as the editor does, so that a piece of a line gets the colours it has
  * there (front matter, code blocks, links that started before the piece).
  */
+
+/** A piece of a page with the classes of the editor's highlight style. */
+export interface SyntaxSpan {
+  from: number
+  to: number
+  classes: string
+}
 
 /** Longer pages are left plain: parsing them would take too long for a search as you type. */
 export const MAX_HIGHLIGHT_LENGTH = 100_000

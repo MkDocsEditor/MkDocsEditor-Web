@@ -12,7 +12,7 @@ import {
 } from './cursorGlide'
 import type { Glide } from './cursorGlide'
 import { frameNow } from './appearance'
-import { remoteSelections } from './remoteCursors'
+import { remoteSelections } from './remotePeers'
 
 /**
  * Draws the selections of others as rectangles from their start to their end, like CodeMirror's

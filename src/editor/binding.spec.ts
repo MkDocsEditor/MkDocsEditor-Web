@@ -8,14 +8,8 @@ import { createFakeSession } from '@/test/fakeSession'
 import { appearance, appearingRanges, hiddenRanges } from './appearance'
 import { authorship, authorshipDecorations, lineShares, setAuthorship } from './authorship'
 import { fromChangeSet, sessionBinding, toChangeSet } from './binding'
-import {
-  peerDecorations,
-  peerSelections,
-  remoteCursors,
-  remoteSelections,
-  setPeers,
-  withAlpha,
-} from './remoteCursors'
+import { peerDecorations, remoteCursors } from './remoteCursors'
+import { peerSelections, remoteSelections, setPeers, withAlpha } from './remotePeers'
 
 function editor(initial: string) {
   const fake = createFakeSession(initial)

@@ -1,7 +1,5 @@
 import type { ActorInfo } from '@/api'
 
-import type { SessionUser } from './session'
-
 /**
  * The messages of the document websocket (`docs/sync-protocol.md` section 5, version 1). The
  * fields are optional where the session has a fallback for older or incomplete answers.
@@ -116,7 +114,16 @@ export type ServerMessage =
       epoch?: string
       documentState?: string
       readOnly?: boolean
-      you?: SessionUser & { username: string; instanceId?: string; accountId?: string }
+      you?: {
+        username: string
+        displayName: string
+        color: string
+        instanceId?: string
+        /** The account, for its profile picture; absent on older servers. */
+        accountId?: string
+        /** Hash of the profile picture, see `avatarUrl`. */
+        avatar?: string | null
+      }
       actors?: ActorInfo[]
     }
   | { type: 'sync-request'; syncMessage?: string }
