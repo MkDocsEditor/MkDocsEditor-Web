@@ -984,7 +984,8 @@ function outcomeOf(error: unknown): RunOutcome {
 
 /**
  * Try again: a rejected file is registered anew. A file whose registration belongs to another
- * account, or whose bytes differ from what the server has under it, gets a new reservation id.
+ * account, or whose bytes differ from what the server has under it, gets a new reservation id. One
+ * whose own page is gone goes with the other pages that link to it, when there are any.
  */
 export async function retryUpload(reservationId: string): Promise<void> {
   const queue = uploadQueue()
@@ -1005,6 +1006,10 @@ export async function retryUpload(reservationId: string): Promise<void> {
             reason: undefined,
             message: undefined,
             dismissed: undefined,
+            // the pages it was added to are gone, but others link to it
+            ...(r.reason === 'page-deleted' && r.linked?.length
+              ? { documents: r.linked, linked: undefined }
+              : {}),
           }
         : null,
     )

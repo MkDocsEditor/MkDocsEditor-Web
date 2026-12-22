@@ -821,6 +821,12 @@ describe('uploads', () => {
         reason: 'page-deleted',
       })
       expect(items).toHaveLength(1)
+
+      // but trying again uses the page that links to it
+      await retryUpload('r-1')
+      expect(await runUploads()).toBe('finished')
+      expect(items[1]!.documents).toEqual([{ id: 'd-2', actorId: 'b-2', ...link }])
+      expect(await uploadQueue().get('r-1')).toBeUndefined()
     })
   })
 

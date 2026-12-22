@@ -29,7 +29,7 @@ import { isPlaceholderEpoch, landedElsewhere, pageQueue, placeholderEpoch } from
 import type { PageChange, StagedPage } from './pageQueue'
 import { toBase64 } from './protocol'
 import { refusedForGood } from './refusals'
-import { MAX_DOCUMENTS, rememberRenamed, unsentLinks } from './renamedItems'
+import { MAX_DOCUMENTS, noteRebased, rememberRenamed, unsentLinks } from './renamedItems'
 import {
   TAB_ID,
   askForPersistence,
@@ -510,6 +510,29 @@ export function isAsSent(
   return now.state === 'staged' && now.path === sent.path
 }
 
+/**
+ * A page is on the server under another id than before, for example one created again after it was
+ * deleted there. Renamed items it links to were registered with its old id, which the server does
+ * not find: they are due again with the new one.
+ */
+async function noteLinksAgain(page: StagedPage, copy: StoredCopy): Promise<void> {
+  try {
+    const A = await loadAutomerge()
+    noteRebased(
+      {
+        id: page.reservationId,
+        actorId: copy.actorId,
+        text: A.load<DocContent>(copy.bytes).content,
+        paths: [copy.path, page.path, page.finalPath],
+        typedAt: copy.typedAt,
+      },
+      page.owner,
+    )
+  } catch (error) {
+    console.warn(`mkdocseditor: could not look for links in ${page.path}`, error)
+  }
+}
+
 async function apply(
   record: StagedPage,
   result: ReservationResult,
@@ -518,6 +541,8 @@ async function apply(
   if (result.state === 'done' && result.path && result.id) {
     if (record.type === 'document' && result.id !== record.reservationId)
       console.error('mkdocseditor: the server gave a new page another id', record, result)
+    // before its session has the answer: once all is synced, the copy does not say when it was typed
+    const before = record.formerIds?.length ? await store.get(record.reservationId) : undefined
     // the answer is stored first: whoever holds the copy next applies it
     const done = await update(record.reservationId, (r) =>
       r.state === 'staged' && !r.renewTo
@@ -543,7 +568,10 @@ async function apply(
         owner: done.owner,
         doneAt: done.doneAt ?? Date.now(),
       })
-    if (done.type === 'document') await applyStoredAnswer(done, store)
+    if (done.type === 'document') {
+      await applyStoredAnswer(done, store)
+      if (before) await noteLinksAgain(done, before)
+    }
     for (const listener of listeners) listener.done?.(done)
     return
   }
@@ -742,7 +770,9 @@ async function renameLinks(oldId: string, newId: string): Promise<void> {
       r.state === 'cancelled' || r.state === 'done'
         ? null
         : {
-            ...(r.state === 'rejected' && r.reason === 'page-deleted'
+            ...(r.state === 'rejected' &&
+            r.reason === 'page-deleted' &&
+            r.documents.some((d) => d.id === oldId)
               ? { state: 'staged' as const, reason: undefined, message: undefined }
               : {}),
             documents: r.documents.map(renamed),

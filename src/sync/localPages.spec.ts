@@ -26,7 +26,7 @@ import {
 } from './localPages'
 import { memoryStore, refusedCopyId } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
-import { forgetRebased } from './renamedItems'
+import { dueItems, forgetRebased, rememberRenamed } from './renamedItems'
 import { pageActorChanged, reopenGate, uploadGate } from './uploads'
 import { isPlaceholderEpoch, memoryPageQueue, pageQueue, setPageQueue } from './pageQueue'
 import { memoryUploadQueue, setUploadQueue, uploadQueue } from './uploadQueue'
@@ -209,6 +209,60 @@ describe('pages created in this browser', () => {
     expect(record!.reservationId).not.toBe(page.reservationId)
     await registerPages('Firefox', store)
     expect((await pageQueue().get(record!.reservationId))!.state).toBe('done')
+  })
+
+  it('names a page created again for the renamed files it links to', async () => {
+    let deleted = true
+    serve(() =>
+      deleted ? { state: 'rejected', reason: 'page-deleted', path: undefined, id: undefined } : {},
+    )
+    const page = await createLocalPage('Garten/Seite.md', store)
+    const copy = (await store.get(page.reservationId))!
+    const text = '![](bild.png) [weg](anderes.png)'
+    await store.put({ ...copy, bytes: A.save(A.from({ content: text })), typedAt: Date.now() })
+    // the server heard of the file and the links to it while the page was gone
+    const file = { type: 'resource' as const, owner: page.owner, sha256: 'a'.repeat(64), size: 1 }
+    rememberRenamed({
+      ...file,
+      reservationId: 'file-1',
+      path: 'Garten/bild.png',
+      doneAt: Date.now() + 60_000,
+    })
+    // no link to it
+    rememberRenamed({
+      ...file,
+      reservationId: 'file-2',
+      path: 'Garten/ohne-link.png',
+      doneAt: Date.now() + 60_000,
+    })
+    // the link was typed after the file got its new name
+    rememberRenamed({
+      ...file,
+      reservationId: 'file-3',
+      path: 'Garten/anderes.png',
+      doneAt: Date.now() - 1_000,
+    })
+    await registerPages('Firefox', store)
+    await retryPage(page.reservationId, store)
+    deleted = false
+    expect(dueItems()).toEqual([])
+
+    await registerPages('Firefox', store)
+    const [record] = await pageQueue().all()
+    expect(record!.reservationId).not.toBe(page.reservationId)
+    expect(dueItems().map((item) => [item.reservationId, item.due])).toEqual([
+      [
+        'file-1',
+        [
+          {
+            id: record!.reservationId,
+            actorId: copy.actorId,
+            path: 'Garten/Seite.md',
+            destination: 'bild.png',
+          },
+        ],
+      ],
+    ])
   })
 
   it('waits with the renew of an open page for its session', async () => {

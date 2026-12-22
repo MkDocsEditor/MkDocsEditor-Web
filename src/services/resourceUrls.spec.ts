@@ -118,6 +118,18 @@ describe('resource URLs', () => {
       expect(revoked).toEqual([url(1)])
     })
 
+    it('revokes all at once at sign-out, also those about to go', async () => {
+      load('Liste.txt', 1)
+      load('Liste.txt', 2)
+      await vi.advanceTimersByTimeAsync(1)
+      clearResourceUrls()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(revoked.sort()).toEqual([url(1), url(2)])
+      // and only once
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(revoked).toHaveLength(2)
+    })
+
     it('keeps the version here when a newer one does not load', async () => {
       load('Liste.txt', 1)
       const fetchFn = () => Promise.reject(new TypeError('offline'))

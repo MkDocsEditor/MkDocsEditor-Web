@@ -18,13 +18,17 @@ function name(record: StagedUpload): string {
 }
 
 function text(record: StagedUpload): string {
-  if (record.reason === 'page-deleted') return `No page uses “${name(record)}” any more.`
+  if (record.reason === 'page-deleted')
+    return record.linked?.length
+      ? `The page “${name(record)}” was added to is gone, but another page links to it.`
+      : `No page uses “${name(record)}” any more.`
   return `“${name(record)}” could not be uploaded: ${rejectionText(record.reason, record.message)}.`
 }
 
 /** Refused for good, or nothing to try again with. */
 function canRetry(record: StagedUpload): boolean {
-  return !['page-deleted', 'foreign-actor', 'lost'].includes(record.reason ?? '')
+  if (record.reason === 'page-deleted') return !!record.linked?.length
+  return !['foreign-actor', 'lost'].includes(record.reason ?? '')
 }
 </script>
 
