@@ -3,7 +3,7 @@ import { mdiDelete, mdiFingerprint, mdiPencil, mdiPlus } from '@mdi/js'
 import { computed, onMounted, ref } from 'vue'
 
 import { useAuthApi } from '@/api'
-import type { AccountInfo, Passkey } from '@/api'
+import type { Passkey } from '@/api'
 import AppDialog from '@/components/common/AppDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import LoadError from '@/components/common/LoadError.vue'
@@ -16,7 +16,6 @@ import { useAuthStore } from '@/stores/auth'
 import { useNotifyStore } from '@/stores/notify'
 import { ReauthCancelled, useReauthStore } from '@/stores/reauth'
 
-defineProps<{ account: AccountInfo }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const api = useAuthApi()

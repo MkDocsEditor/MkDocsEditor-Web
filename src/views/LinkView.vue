@@ -58,8 +58,8 @@ const formValid = ref(false)
 const finished = ref<SessionResponse | null>(null)
 const addedPasskey = ref(false)
 
-const kind = computed<LinkKind>(() => link.value?.kind ?? props.kind)
-const isReset = computed(() => kind.value === 'reset')
+const linkKind = computed<LinkKind>(() => link.value?.kind ?? props.kind)
+const isReset = computed(() => linkKind.value === 'reset')
 const canUsePasskeys = computed(() => auth.passkeysEnabled && passkeysSupported())
 
 const title = computed(
@@ -68,7 +68,7 @@ const title = computed(
       setup: 'Set up MkDocsEditor',
       invite: 'Create your account',
       reset: 'New password',
-    })[kind.value],
+    })[linkKind.value],
 )
 
 const pwRules = computed(() => [passwordRule(auth.passwordPolicy)])
@@ -151,6 +151,7 @@ function signIn(response: SessionResponse): void {
 const passkeySkipped = ref(false)
 const androidHintWanted = useAndroidHint()
 /** Decided when the page opens, because showing the hint marks it as seen. */
+// eslint-disable-next-line vue/no-ref-object-reactivity-loss -- decided once
 const appHintOffered = !isReset.value && androidHintWanted()
 const appHintDismissed = ref(false)
 const showAppHint = computed(
@@ -215,7 +216,7 @@ watch(
       @submit.prevent="inspect(pastedToken)"
     >
       <p class="mb-4">
-        <template v-if="kind === 'setup'">
+        <template v-if="linkKind === 'setup'">
           Open the setup link from the server log or paste its token. A new link:
           <code>mkdocsrest setup-link</code>.
         </template>
@@ -352,6 +353,7 @@ watch(
         type="text"
         name="username"
         autocomplete="username"
+        aria-label="Username"
         :value="link.username"
         hidden
         readonly

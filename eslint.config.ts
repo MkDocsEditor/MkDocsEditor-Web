@@ -1,9 +1,10 @@
 import pluginVitest from '@vitest/eslint-plugin'
 import { defineConfigWithVueTs, vueTsConfigs } from '@vue/eslint-config-typescript'
 import skipFormatting from 'eslint-config-prettier/flat'
-import type { Linter } from 'eslint'
+import type { AST, Linter, Rule } from 'eslint'
 import { globalIgnores } from 'eslint/config'
 import pluginVue from 'eslint-plugin-vue'
+import pluginVueA11y from 'eslint-plugin-vuejs-accessibility'
 
 /** Forbids imports from these parts of `src/`. */
 function mayNotImport(...layers: string[]): Linter.RulesRecord {
@@ -18,6 +19,48 @@ function mayNotImport(...layers: string[]): Linter.RulesRecord {
       },
     ],
   }
+}
+
+/** What `controlHasName` reads of an element of a template. */
+interface TemplateElement {
+  rawName: string
+  startTag: {
+    loc: AST.SourceLocation
+    /** `label="…"` has its name in the key, `:label="…"` in the argument of the key. */
+    attributes: { key: { name: string | object; argument?: { name?: string } | null } }[]
+  }
+}
+
+/**
+ * Names for screen readers on Vuetify's controls, which the accessibility plugin does not know: a
+ * button with only an icon and every field. A tooltip or a placeholder is no name.
+ */
+const controlHasName: Rule.RuleModule = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      button: 'A button with only an icon needs an aria-label.',
+      field: 'A field needs a label or an aria-label.',
+    },
+  },
+  create(context) {
+    const BUTTON = /^v-(btn|fab)$/
+    const FIELD =
+      /^v-(text-field|textarea|select|autocomplete|combobox|file-input|switch|checkbox|checkbox-btn|slider)$/
+    return context.sourceCode.parserServices.defineTemplateBodyVisitor({
+      VElement(element: TemplateElement) {
+        const isButton = BUTTON.test(element.rawName)
+        if (!isButton && !FIELD.test(element.rawName)) return
+        const props = element.startTag.attributes.map(({ key }) =>
+          typeof key.name === 'string' ? key.name : key.argument?.name,
+        )
+        if (props.includes('aria-label')) return
+        if (isButton ? !props.includes('icon') : props.includes('label')) return
+        context.report({ loc: element.startTag.loc, messageId: isButton ? 'button' : 'field' })
+      },
+    })
+  },
 }
 
 const UI = ['components', 'views']
@@ -79,6 +122,7 @@ export default defineConfigWithVueTs(
   ]),
 
   ...pluginVue.configs['flat/recommended'],
+  ...pluginVueA11y.configs['flat/recommended'],
   vueTsConfigs.recommended,
 
   {
@@ -88,6 +132,74 @@ export default defineConfigWithVueTs(
     rules: {
       '@typescript-eslint/no-floating-promises': 'error',
       '@typescript-eslint/no-misused-promises': 'error',
+    },
+  },
+
+  {
+    // Rules beyond the recommended ones, for bugs and leftovers rather than style.
+    name: 'app/vue',
+    files: ['src/**/*.vue'],
+    rules: {
+      'vue/block-lang': ['error', { script: { lang: 'ts' } }],
+      'vue/component-api-style': ['error', ['script-setup']],
+      'vue/custom-event-name-casing': 'error',
+      'vue/define-emits-declaration': 'error',
+      'vue/define-props-declaration': 'error',
+      'vue/html-button-has-type': 'error',
+      'vue/no-duplicate-attr-inheritance': 'error',
+      'vue/no-duplicate-class-names': 'error',
+      'vue/no-empty-component-block': 'error',
+      'vue/no-import-compiler-macros': 'error',
+      'vue/no-props-shadow': 'error',
+      'vue/no-ref-object-reactivity-loss': 'error',
+      'vue/no-setup-props-reactivity-loss': 'error',
+      'vue/no-static-inline-styles': 'error',
+      // rel="noopener" is enough: the browser sends other sites only the address of the server
+      'vue/no-template-target-blank': ['error', { allowReferrer: true }],
+      // Vuetify's parts are registered by its Vite plugin, the router's by the router
+      'vue/no-undef-components': ['error', { ignorePatterns: ['^v-', '^router-'] }],
+      'vue/no-undef-directives': ['error', { ignore: ['tooltip'] }],
+      'vue/no-unused-emit-declarations': 'error',
+      'vue/no-unused-properties': 'error',
+      'vue/no-unused-refs': 'error',
+      'vue/no-use-v-else-with-v-for': 'error',
+      'vue/no-useless-mustaches': 'error',
+      'vue/no-useless-v-bind': 'error',
+      'vue/prefer-true-attribute-shorthand': 'error',
+      'vue/require-typed-ref': 'error',
+    },
+  },
+  {
+    name: 'app/accessibility',
+    files: ['src/**/*.vue'],
+    plugins: { app: { rules: { 'control-has-name': controlHasName } } },
+    rules: {
+      // Deprecated, and it wants every label both around its field and linked by id
+      'vuejs-accessibility/label-has-for': 'off',
+      // `autofocus` of Vuetify's fields: the first field of a dialog the user just opened
+      'vuejs-accessibility/no-autofocus': ['error', { ignoreNonDOM: true }],
+      // The videos and sounds are files of the wiki, which has no captions for them
+      'vuejs-accessibility/media-has-caption': 'off',
+      'vuejs-accessibility/no-aria-hidden-on-focusable': 'error',
+      'vuejs-accessibility/no-role-presentation-on-focusable': 'error',
+      'app/control-has-name': 'error',
+    },
+  },
+  {
+    // the pointer and keys only tell which pane the user scrolls
+    name: 'app/accessibility-panes',
+    files: ['src/views/DocumentView.vue'],
+    rules: { 'vuejs-accessibility/no-static-element-interactions': 'off' },
+  },
+  {
+    // The rendered page listens for its links and pictures: Enter on a link is a click too, and
+    // the button to copy an SVG shows while the pointer is over the picture.
+    name: 'app/accessibility-preview',
+    files: ['src/markdown/MarkdownPreview.vue'],
+    rules: {
+      'vuejs-accessibility/click-events-have-key-events': 'off',
+      'vuejs-accessibility/mouse-events-have-key-events': 'off',
+      'vuejs-accessibility/no-static-element-interactions': 'off',
     },
   },
 

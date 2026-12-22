@@ -131,6 +131,7 @@ function details(result: SearchResult): string {
           v-model="input"
           :prepend-inner-icon="fullScreen ? undefined : mdiMagnify"
           placeholder="Search pages, folders and files…"
+          aria-label="Search pages, folders and files"
           variant="solo"
           density="compact"
           bg-color="transparent"

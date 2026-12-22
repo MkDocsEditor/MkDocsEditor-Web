@@ -44,6 +44,7 @@ async function appDismissed(): Promise<void> {
   await next()
 }
 
+// eslint-disable-next-line vue/no-ref-object-reactivity-loss -- only when the page opens
 if (nothingLeft.value) void goToReturnPath(router, returnPathOf(route.query))
 </script>
 

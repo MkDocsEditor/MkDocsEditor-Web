@@ -217,6 +217,7 @@ function onFilesChosen(event: Event): void {
     type="file"
     multiple
     hidden
+    aria-label="Upload files"
     data-testid="tree-file-input"
     @change="onFilesChosen"
   />
@@ -224,6 +225,7 @@ function onFilesChosen(event: Event): void {
     ref="replacementInput"
     type="file"
     hidden
+    aria-label="Choose the new version"
     data-testid="replace-file-input"
     @change="onReplacementChosen"
   />

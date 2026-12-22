@@ -230,6 +230,7 @@ async function insertWeb(): Promise<void> {
             type="file"
             multiple
             hidden
+            aria-label="Choose files"
             data-testid="resource-file-input"
             @change="onFilesChosen"
           />

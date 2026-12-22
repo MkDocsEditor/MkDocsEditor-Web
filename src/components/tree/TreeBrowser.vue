@@ -104,6 +104,7 @@ function crumbTitle(section: SectionModel): string {
       v-model="query"
       :prepend-inner-icon="mdiMagnify"
       :placeholder="searchPlaceholder"
+      :aria-label="searchPlaceholder"
       clearable
       hide-details
       class="mb-2"
