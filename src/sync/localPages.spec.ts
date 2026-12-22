@@ -26,6 +26,8 @@ import {
 } from './localPages'
 import { memoryStore, refusedCopyId } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
+import { forgetRebased } from './renamedItems'
+import { pageActorChanged, reopenGate, uploadGate } from './uploads'
 import { isPlaceholderEpoch, memoryPageQueue, pageQueue, setPageQueue } from './pageQueue'
 import { memoryUploadQueue, setUploadQueue, uploadQueue } from './uploadQueue'
 import type { StagedUpload } from './uploadQueue'
@@ -57,7 +59,7 @@ function serve(answer?: (item: Item) => Partial<ReservationResult>) {
           state: 'done',
           path: item.path,
           id: item.reservationId,
-          ...(item.type === 'document' ? adopted(item) : {}),
+          ...(item.documentState ? adopted(item) : {}),
           ...answer?.(item),
         })),
       })
@@ -87,6 +89,9 @@ describe('pages created in this browser', () => {
     setPageContext({ pathOf: () => undefined, connectionLost: () => false })
     setPageQueue(null)
     setUploadQueue(null)
+    localStorage.clear()
+    forgetRebased()
+    reopenGate()
   })
 
   it('creates a page under its reservation id with the template and the placeholder epoch', async () => {
@@ -314,6 +319,60 @@ describe('pages created in this browser', () => {
       },
     ])
   })
+
+  it('finds a link that was written before the linking page moved', async () => {
+    const calls = serve()
+    setPageContext({ pathOf: () => 'Archiv/2026/Plan.md', connectionLost: () => false })
+    const page = await createLocalPage('Garten/Beete.md', store)
+    await pageQueue().patch(page.reservationId, { createdAt: Date.now() - 60_000 })
+    await store.put({
+      documentId: 'd-plan',
+      epoch: 'e1',
+      actorId: 'a1b2',
+      bytes: A.save(A.from({ content: '[Beete](Beete.md)' })),
+      serverHeads: [],
+      path: 'Garten/Plan.md',
+      savedAt: Date.now(),
+    })
+    await registerPages('Firefox', store)
+    expect(calls[0]![0]!.documents).toEqual([
+      { id: 'd-plan', actorId: 'a1b2', path: 'Garten/Plan.md', destination: 'Beete.md' },
+    ])
+  })
+
+  for (const order of ['before', 'after'] as const) {
+    it(`registers a page created under another name again when a page that links to it got a new actor ${order} that`, async () => {
+      const calls = serve((item) => ({ path: item.path.replace('.md', '-2.md'), renamed: true }))
+      const page = await createLocalPage('Garten/Beete.md', store)
+      const rebase = () =>
+        pageActorChanged({
+          id: 'd-plan',
+          actorId: 'a-2',
+          text: '[Beete](Beete.md)',
+          paths: ['Garten/Plan.md', 'Archiv/Plan.md'],
+        })
+      if (order === 'before') await rebase()
+      await registerPages('Firefox', store)
+      if (order === 'after') await rebase()
+      else await uploadGate()
+      expect(calls).toHaveLength(2)
+      expect(calls[1]).toEqual([
+        {
+          reservationId: page.reservationId,
+          type: 'document',
+          path: 'Garten/Beete.md',
+          documents: [
+            { id: 'd-plan', actorId: 'a-2', path: 'Garten/Plan.md', destination: 'Beete.md' },
+          ],
+        },
+      ])
+      // its own answer stays as it was
+      expect(await pageQueue().get(page.reservationId)).toMatchObject({
+        state: 'done',
+        finalPath: 'Garten/Beete-2.md',
+      })
+    })
+  }
 
   it('finishes a discard that was cut short, and never registers the page', async () => {
     const calls = serve()

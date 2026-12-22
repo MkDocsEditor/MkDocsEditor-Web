@@ -8,6 +8,7 @@ import { loadAutomerge } from './automerge'
 import type { Automerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import { rebaseChanges } from './rebase'
+import type { RebasedPage } from './renamedItems'
 import {
   accountStore,
   keptCopies,
@@ -61,11 +62,15 @@ function client(
     features?: readonly string[]
     automerge?: typeof Automerge
     account?: string
+    pathOf?: () => string
+    onActorChanged?: (page: RebasedPage) => void
   } = {},
 ) {
   const session = createAutomergeSession({
     documentId: options.documentId ?? server.documentId,
     onRenamed: options.onRenamed,
+    pathOf: options.pathOf,
+    onActorChanged: options.onActorChanged,
     features: Promise.resolve(options.features ?? []),
     automerge: options.automerge ?? A,
     api: server.api(username),
@@ -290,6 +295,45 @@ describe('Automerge session', () => {
       expect(anna.session.getText()).toBe(server.text)
     })
     expect(anna.mirror).toBe(anna.session.getText())
+  })
+
+  it('tells the new actor of its unsynced edits, and where the page was when they were made', async () => {
+    const server = new FakeSyncServer(A, 'eins\n')
+    const store = memoryStore()
+    let path = 'Garten/Plan.md'
+    const changed: RebasedPage[] = []
+    const options = {
+      pathOf: () => path,
+      onActorChanged: (page: RebasedPage) => changed.push(page),
+    }
+    const first = client(server, 'anna', store, options)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', '[Beete](Beete.md)')
+    // the tree is loaded again before the page connects, and the user types on
+    path = 'Archiv/Plan.md'
+    first.insert('end', '!')
+    first.session.close()
+    await vi.waitFor(async () => expect((await store.get('doc-1'))?.path).toBe('Garten/Plan.md'))
+
+    server.offline = false
+    server.restartWithNewEpoch('eins\n')
+    const again = client(server, 'anna', store, options)
+    await online(again)
+    expect(changed).toEqual([
+      {
+        id: 'doc-1',
+        actorId: again.session.linkSource()!.actorId,
+        text: 'eins\n[Beete](Beete.md)!',
+        paths: ['Garten/Plan.md', 'Archiv/Plan.md'],
+      },
+    ])
+    // once all is synced, the next edits start where the page is now
+    await vi.waitFor(() => expect(again.session.status.value.unsynced).toBe(false))
+    again.insert('end', 'x')
+    await vi.waitFor(async () => expect((await store.get('doc-1'))?.path).toBe('Archiv/Plan.md'))
   })
 
   it('leaves a caret in text that stayed at its text when the server starts a new epoch', async () => {

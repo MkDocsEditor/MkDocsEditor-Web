@@ -27,6 +27,12 @@ export interface StagedUpload {
   replaces?: string
   /** The pages a link to the file was inserted into. */
   documents: ReservationDocument[]
+  /**
+   * Other pages with a link to the file whose session got a new actor since (an epoch rebase). They
+   * do not go with the file: it neither waits for them nor is it refused when they are gone. The
+   * server hears of them once the file is done, if it got another name (`renamedItems.ts`).
+   */
+  linked?: ReservationDocument[]
   /** Only this account on this server registers and sends it. */
   owner: UploadOwner
   /**

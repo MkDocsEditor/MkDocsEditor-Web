@@ -15,6 +15,7 @@ import { createPresence } from './presence'
 import { fromBase64, toBase64 } from './protocol'
 import type { ServerMessage } from './protocol'
 import { rebaseChanges } from './rebase'
+import type { RebasedPage } from './renamedItems'
 import {
   CLOSE_DELETED,
   CLOSE_PROTOCOL_ERROR,
@@ -70,7 +71,9 @@ export interface AutomergeSessionOptions {
   /** Waited for before every connect: the uploads' gate. */
   beforeConnect?: () => Promise<void>
   /** The session's actor in the page changed (a new epoch): files linked from it register again. */
-  onActorChanged?: (documentId: string, actorId: string) => void
+  onActorChanged?: (page: RebasedPage) => void
+  /** The path of a page now. */
+  pathOf?: (documentId: string) => string | undefined
   /** The pages of this browser the server does not have yet (`localPages.ts`). */
   localPages?: LocalPageHooks
 }
@@ -221,6 +224,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let keptMessage: string | undefined
   /** How many copies this session set aside, for `SessionStatus.keptVersion`. */
   let keptVersion = 0
+  /** The path the page had when the oldest edits the server does not have were made. */
+  let editedAt: string | undefined
   let flushTimer: ReturnType<typeof setTimeout> | null = null
   let resolveReady!: () => void
   let rejectReady!: (error: unknown) => void
@@ -243,6 +248,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           serverHeads,
           readOnly: readOnly && !localReadOnly,
           serverHeadsUnusable: headsUnusable || undefined,
+          path: editedAt,
         }
       : null
 
@@ -608,8 +614,18 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       scheduleFlush()
     }
     // the files linked in these edits belong to this session's actor now
-    if (epoch !== null) options.onActorChanged?.(documentId, actorId)
+    if (epoch !== null) actorChanged(existing.path)
     return true
+  }
+
+  /** The unsynced edits belong to a new actor now; `path`: where the page was when they were made. */
+  function actorChanged(path: string | undefined): void {
+    options.onActorChanged?.({
+      id: documentId,
+      actorId,
+      text: text(),
+      paths: [path, options.pathOf?.(documentId)],
+    })
   }
 
   /** Sets a stored copy aside, for `reason`; false when it would not outlive this tab. */
@@ -703,6 +719,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     actorId = stored.actorId
     epoch = stored.epoch
     serverHeads = stored.serverHeads
+    editedAt = stored.path
     headsUnusable = stored.serverHeadsUnusable === true
     readOnly = stored.readOnly ?? false
     setStatus({ readOnly })
@@ -823,7 +840,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       doc = next
       epoch = serverEpoch
       if (previousActor !== null && previousActor !== actorId && !otherTabsCopy)
-        options.onActorChanged?.(documentId, actorId)
+        actorChanged(editedAt)
       authors.reset()
       // a new lineage: announced changes and their hashes mean nothing here
       agentChanges.clear()
@@ -1147,6 +1164,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     applyLocalChanges(changes) {
       if (!doc || changes.length === 0) return
       if (readOnly || status.value.connection === 'closed') return
+      if (editedAt === undefined || !status.value.unsynced) editedAt = options.pathOf?.(documentId)
       doc = A.change(doc, (d) => {
         for (const c of changes) A.splice(d, ['content'], c.from, c.to - c.from, c.insert)
       })

@@ -5,7 +5,7 @@ import { loadAutomerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import { localCopies } from './localCopies'
 import { endBackground } from './backgroundSessions'
-import { completeRenew, formerCopy, headsUsable, noteStored } from './localPages'
+import { completeRenew, formerCopy, headsUsable, noteStored, pagePath } from './localPages'
 import { SENT, pageQueue } from './pageQueue'
 import { pageActorChanged, uploadGate } from './uploads'
 import type { DocumentSession } from './session'
@@ -73,9 +73,10 @@ export function createDocumentSession(
       },
       headsUsable,
     },
-    onActorChanged: (id, actorId) => {
-      pageActorChanged(id, actorId).catch((error: unknown) => {
-        console.warn('mkdocseditor: could not register the files of a page again', error)
+    pathOf: pagePath,
+    onActorChanged: (page) => {
+      pageActorChanged(page).catch((error: unknown) => {
+        console.warn('mkdocseditor: could not register the items a page links to again', error)
       })
     },
   })

@@ -10,9 +10,7 @@ import { ApiError, useApi } from '@/api'
 import type { ReservationDocument, ReservationItem, ReservationResult } from '@/api'
 import { getConfig } from '@/config'
 import { newPageText } from '@/markdown/frontMatter'
-import { findReferences } from '@/markdown/references'
 import { MessageError } from '@/services/messageError'
-import { linkedPath } from '@/services/treeIndex'
 
 import { accountKey } from './account'
 import { loadAutomerge, sameHeads } from './automerge'
@@ -30,6 +28,7 @@ import type { OfflineStore, StoredCopy } from './offlineStore'
 import { isPlaceholderEpoch, landedElsewhere, pageQueue, placeholderEpoch } from './pageQueue'
 import type { PageChange, StagedPage } from './pageQueue'
 import { toBase64 } from './protocol'
+import { linksOf, rememberRenamed } from './renamedItems'
 import {
   TAB_ID,
   askForPersistence,
@@ -208,6 +207,11 @@ export function setPageContext(next: PageContext): void {
   context = next
 }
 
+/** The path of a page now, also of one the server does not have yet. */
+export function pagePath(id: string): string | undefined {
+  return context.pathOf(id)
+}
+
 function update(reservationId: string, change: PageChange): Promise<StagedPage | undefined> {
   return pageQueue().patch(reservationId, change)
 }
@@ -308,21 +312,17 @@ async function linkingPages(
   const own = new Map((await ownPages()).map((r) => [r.reservationId, r.finalPath ?? r.path]))
   const A = await loadAutomerge()
   for (const id of await store.keys()) {
-    const path = context.pathOf(id) ?? own.get(id)
-    if (!path) continue
     try {
       const copy = await store.get(id)
       if (!copy || copy.savedAt < since) continue
-      const folder = path.split('/').slice(0, -1).join('/')
-      const seen = new Set<string>()
-      for (const { destination } of findReferences(A.load<DocContent>(copy.bytes).content)) {
-        const target = byPath.get(linkedPath(folder, destination) ?? '')
-        if (!target || target.reservationId === id || seen.has(target.reservationId)) continue
-        seen.add(target.reservationId)
+      // the page may have moved since its links were written
+      const paths = [copy.path, context.pathOf(id) ?? own.get(id)]
+      for (const [to, link] of linksOf(A.load<DocContent>(copy.bytes).content, paths)) {
+        const target = byPath.get(to)
+        if (!target || target.reservationId === id) continue
         const documents = found.get(target.reservationId) ?? []
         found.set(target.reservationId, documents)
-        if (documents.length < MAX_DOCUMENTS)
-          documents.push({ id, actorId: copy.actorId, path, destination })
+        if (documents.length < MAX_DOCUMENTS) documents.push({ id, actorId: copy.actorId, ...link })
       }
     } catch (error) {
       console.warn(`mkdocseditor: could not look for links in the copy of ${id}`, error)
@@ -432,7 +432,7 @@ function batches(prepared: readonly Prepared[]): Prepared[][] {
  * cannot be reached or is busy, and a session that ended, are asked again later. So is a 404,
  * which the server never answers here: it comes from a proxy while the server restarts.
  */
-function refusedForGood(error: unknown): error is ApiError {
+export function refusedForGood(error: unknown): error is ApiError {
   return (
     error instanceof ApiError &&
     error.status >= 400 &&
@@ -550,6 +550,13 @@ async function apply(
         : null,
     )
     if (done?.state !== 'done') return
+    if (done.type === 'document' && done.finalPath && done.finalPath !== done.path)
+      rememberRenamed({
+        reservationId: done.reservationId,
+        type: done.type,
+        path: done.path,
+        owner: done.owner,
+      })
     if (done.type === 'document') await applyStoredAnswer(done, store)
     for (const listener of listeners) listener.done?.(done)
     return
@@ -742,8 +749,9 @@ export async function completeRenew(reservationId: string): Promise<void> {
 /** Files that name the page `oldId` name it `newId` and register again. */
 async function renameLinks(oldId: string, newId: string): Promise<void> {
   const queue = uploadQueue()
+  const renamed = (d: ReservationDocument) => (d.id === oldId ? { ...d, id: newId } : d)
   for (const file of await queue.all()) {
-    if (!file.documents.some((d) => d.id === oldId)) continue
+    if (![...file.documents, ...(file.linked ?? [])].some((d) => d.id === oldId)) continue
     await queue.patch(file.reservationId, (r) =>
       r.state === 'cancelled' || r.state === 'done'
         ? null
@@ -751,7 +759,8 @@ async function renameLinks(oldId: string, newId: string): Promise<void> {
             ...(r.state === 'rejected' && r.reason === 'page-deleted'
               ? { state: 'staged' as const, reason: undefined, message: undefined }
               : {}),
-            documents: r.documents.map((d) => (d.id === oldId ? { ...d, id: newId } : d)),
+            documents: r.documents.map(renamed),
+            ...(r.linked ? { linked: r.linked.map(renamed) } : {}),
           },
     )
   }

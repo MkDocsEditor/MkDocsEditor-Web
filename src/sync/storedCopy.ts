@@ -20,7 +20,7 @@ export interface StoredCopyOptions {
   /** The current copy, or null while there is nothing to persist. */
   snapshot: () => Pick<
     StoredCopy,
-    'epoch' | 'actorId' | 'bytes' | 'serverHeads' | 'readOnly' | 'serverHeadsUnusable'
+    'epoch' | 'actorId' | 'bytes' | 'serverHeads' | 'readOnly' | 'serverHeadsUnusable' | 'path'
   > | null
   /**
    * A claim that another tab held came through. The session takes in what the record holds; if

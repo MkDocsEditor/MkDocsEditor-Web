@@ -267,6 +267,42 @@ test('a taken name: both pages are kept, links of this browser follow, and the p
     .toBe('[Meine Beete](Beete-2.md)')
 })
 
+test('a link to a new page follows its new name, also when the page with the link moved meanwhile', async ({
+  page,
+}, testInfo) => {
+  const section = await newFolder(testName('Umgezogen', testInfo))
+  const archive = await newFolder('Archiv', section.id)
+  const linking = await createDocument('Plan', { parent: section.id })
+  await login(page)
+  await page.goto(`/section/${section.id}`)
+  await openEntry(page, 'Plan')
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(state(page)).toHaveAttribute('title', 'Saved', { timeout: 30_000 })
+  await goOffline(page)
+  await expect(state(page)).toHaveAttribute('title', /Offline/, { timeout: 20_000 })
+  await typeAt(page, 'end', '[Meine Beete](Beete.md)')
+  await page.goBack()
+  await createPage(page, 'Beete')
+  // older than a moment: links to it are looked for
+  await page.waitForTimeout(5_000)
+
+  // meanwhile, someone else takes the name, and moves the page with the link
+  await createDocument('Beete', { parent: section.id })
+  const moved = await backendRequest('POST', '/move/', {
+    type: 'document',
+    id: linking,
+    parent: archive.id,
+  })
+  expect(moved.ok).toBe(true)
+  await goOnline(page)
+
+  await expect(page.getByTestId('kept-both-notice')).toBeVisible({ timeout: 30_000 })
+  await page.goto(`/document/${linking}`)
+  await expect
+    .poll(() => documentContent(linking), { timeout: 30_000 })
+    .toBe('[Meine Beete](../Beete-2.md)')
+})
+
 test('a folder someone else created meanwhile: the folders merge, and the open one follows', async ({
   page,
 }, testInfo) => {

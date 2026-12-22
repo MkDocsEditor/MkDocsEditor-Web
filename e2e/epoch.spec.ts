@@ -1,4 +1,11 @@
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 
 import type { Browser, TestInfo } from '@playwright/test'
@@ -10,6 +17,12 @@ import type { RunningBackend } from './backend'
 import { bearerToken, editorText, forgetBearer, login, openFiles, typeAt } from './helpers'
 import { backendBase, extraBackendPort, USERS } from './ports'
 import { setStoredServerHeads, storedCopyText } from './storedCopies'
+
+// a 1x1 PNG
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
 
 /** A backend of its own for one test, which can lose its document state like a crashed server. */
 async function epochBackend(name: string) {
@@ -42,10 +55,11 @@ async function epochBackend(name: string) {
       ).text(),
     /**
      * The server loses its state, and the file gets `appended` on disk meanwhile. The accounts,
-     * the sessions and the ids of the items stay.
+     * the sessions and the ids of the items stay. `meanwhile` may write other files.
      */
-    async loseState(appended: string, changed = file) {
+    async loseState(appended: string, changed = file, meanwhile?: () => void) {
       await backend.stop()
+      meanwhile?.()
       // the document state goes; auth.db, auth.key, items.db and items.migrated stay
       const stateDir = path.join(wiki, '.mkdocseditor')
       for (const entry of readdirSync(stateDir)) {
@@ -247,6 +261,80 @@ test('a page created offline keeps its kept copies: they are offered in the page
     await again.getByTestId('confirm-button').click()
     await expect(again.getByTestId('kept-copies')).toHaveCount(0)
     await expect.poll(() => storedCopyText(again, id, true)).toBeNull()
+  } finally {
+    await server.stop()
+  }
+})
+
+/**
+ * The names of a page and a picture added offline are taken when they arrive, so the server gives
+ * them others and corrects the links to them. The page with the links has a new epoch by then: its
+ * offline text comes from a new actor, which the server has to hear of.
+ */
+test('links to what was added offline lead to its new name, also in a new epoch', async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000)
+  const server = await epochBackend(`epoch-links-${testInfo.project.name}`)
+  try {
+    const context = await clientOf(browser, testInfo, server.port)
+    const page = await context.newPage()
+    await login(page, USERS.alice)
+    await openFiles(page)
+    const openIndex = async () => {
+      await page.locator(`main a[href="/document/${server.docId}"]`).first().click()
+      await page.getByRole('button', { name: 'Edit', exact: true }).click()
+      await expect(page.locator('.cm-content')).toBeVisible({ timeout: 30_000 })
+    }
+    await openIndex()
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await typeAt(page, 'end', 'Davor.')
+    await expect.poll(server.content).toContain('Davor.')
+    await context.setOffline(true)
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', /Offline/, {
+      timeout: 20_000,
+    })
+
+    await page.goBack()
+    await page.getByTestId('create-fab').click()
+    await page.getByTestId('create-document').click()
+    await page.getByTestId('name-input').locator('input').fill('Beete')
+    await page.getByTestId('name-confirm').click()
+    await expect(page).toHaveURL(/\/document\/[0-9a-f-]{36}/)
+    await expect(page.locator('.cm-content')).toBeVisible({ timeout: 30_000 })
+    await page.goBack()
+
+    await openIndex()
+    await typeAt(page, 'end', ' [Beete](Beete.md) ')
+    await page.locator('.cm-content').evaluate(
+      (el, bytes) => {
+        const data = new DataTransfer()
+        data.items.add(new File([new Uint8Array(bytes)], 'Teller.png', { type: 'image/png' }))
+        el.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+        )
+      },
+      [...PNG],
+    )
+    const link = /\((Teller-[0-9a-f]{4})\.png\)/
+    await expect.poll(() => editorText(page)).toMatch(link)
+    const picture = link.exec(await editorText(page))![1]!
+    await expect.poll(() => storedCopyText(page, server.docId)).toContain(picture)
+    // older than a moment: links to the new page are looked for
+    await page.waitForTimeout(5_000)
+
+    const docs = path.dirname(server.file)
+    await server.loseState('\nVon Git.\n', server.file, () => {
+      writeFileSync(path.join(docs, 'Beete.md'), 'Von Bob.\n')
+      writeFileSync(path.join(docs, `${picture}.png`), 'ein anderes Bild')
+    })
+    await context.setOffline(false)
+
+    await expect.poll(server.content, { timeout: 40_000 }).toContain('Von Git.')
+    await expect.poll(server.content, { timeout: 30_000 }).toContain('[Beete](Beete-2.md)')
+    await expect.poll(server.content, { timeout: 30_000 }).toContain(`(${picture}-2.png)`)
+    await expect.poll(() => editorText(page)).toBe(await server.content())
+    expect(readFileSync(path.join(docs, 'Beete.md'), 'utf8')).toBe('Von Bob.\n')
   } finally {
     await server.stop()
   }
