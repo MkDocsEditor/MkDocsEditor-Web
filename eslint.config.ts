@@ -125,7 +125,7 @@ const LARGE_FILES = {
   'src/stores/uploads.ts': 720,
   'src/sync/automergeSession.spec.ts': 3000,
   'src/sync/uploads.spec.ts': 1750,
-  'src/sync/localPages.spec.ts': 800,
+  'src/sync/localPages.spec.ts': 900,
   'src/sync/localPageSession.spec.ts': 750,
 }
 

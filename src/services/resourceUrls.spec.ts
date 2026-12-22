@@ -124,7 +124,7 @@ describe('resource URLs', () => {
       await vi.advanceTimersByTimeAsync(1)
       clearResourceUrls()
       await vi.advanceTimersByTimeAsync(0)
-      expect(revoked.toSorted()).toEqual([url(1), url(2)])
+      expect([...revoked].sort()).toEqual([url(1), url(2)])
       // and only once
       await vi.advanceTimersByTimeAsync(15_000)
       expect(revoked).toHaveLength(2)

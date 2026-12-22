@@ -533,6 +533,7 @@ describe('uploads', () => {
         bytes: A.save(doc),
         serverHeads: synced === null ? [] : serverHeads,
         savedAt,
+        typedAt: 1,
       })
     }
 

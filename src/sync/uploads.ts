@@ -627,6 +627,10 @@ export async function pageActorChanged(page: RebasedPage): Promise<void> {
  * Names the actors that linked to files of `records` in stored edits after these were added: a
  * page's session has another one after each reload, and a link can be cut and pasted. With
  * `restage`, a file that gets one is registered again; its upload goes on where the server is.
+ *
+ * Only in the pages a file already names. A link that is cut from one of them and pasted into
+ * another page keeps the name asked for: it looks the same as one to the file that has that name
+ * on the server, which the server would then change to the wrong file.
  */
 async function nameNewActors(records: StagedUpload[], restage: boolean): Promise<void> {
   const files = records.filter(isOpenCreate)
