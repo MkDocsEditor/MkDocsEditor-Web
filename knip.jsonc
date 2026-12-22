@@ -1,0 +1,9 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
+  // an export only its own file uses is not dead code
+  "ignoreExportsUsedInFile": true,
+  // knip does not read the font files that src/markdown/print.css loads
+  "ignoreDependencies": ["@fontsource/noto-sans", "@fontsource/noto-sans-mono"],
+  // builds the test backend (e2e/backend.ts)
+  "ignoreBinaries": ["go"],
+}
