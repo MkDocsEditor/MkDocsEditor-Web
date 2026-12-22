@@ -747,6 +747,7 @@ describe('uploads', () => {
       actorId,
       text: '![](../Kitchen/photo.jpg)',
       paths: ['Garden/index.md'],
+      typedAt: 1,
     })
     const link = { path: 'Garden/index.md', destination: '../Kitchen/photo.jpg' }
 
@@ -810,6 +811,35 @@ describe('uploads', () => {
         [own],
         [{ id: 'd-2', actorId: 'b-3', ...link }],
       ])
+    })
+
+    it.each([
+      ['while the file is sent', true],
+      ['after the file is done', false],
+    ])(
+      'keeps its link to the other file, typed once the new name was known: rebased %s',
+      async (_, early) => {
+        const items = server(['d-1', 'd-2'])
+        await stage('r-1', bytes(10), [own])
+        await registerStaged()
+        await new Promise((r) => setTimeout(r, 5))
+        const rebased = { ...linking('d-2'), typedAt: Date.now() }
+        if (early) await pageActorChanged(rebased)
+        await new Promise((r) => setTimeout(r, 5))
+        expect(await runUploads()).toBe('finished')
+        if (!early) await pageActorChanged(rebased)
+        await uploadGate()
+        expect(items.map((item) => item.documents)).toEqual([[own]])
+        expect(dueItems()).toEqual([])
+      },
+    )
+
+    it('leaves a noted page as it was when more was typed there under the new name', async () => {
+      server(['d-1', 'd-2'])
+      await stage('r-1', bytes(10), [own])
+      await pageActorChanged(linking('d-2'))
+      await pageActorChanged({ ...linking('d-2', 'b-3'), typedAt: Date.now() + 1000 })
+      expect((await uploadQueue().get('r-1'))!.linked).toMatchObject([{ actorId: 'b-2' }])
     })
 
     it('does not save a file whose own page is gone', async () => {
@@ -998,6 +1028,7 @@ describe('uploads', () => {
       await uploadQueue().patch('r-1', {
         state: 'done',
         finalPath: 'Kitchen/photo-2.jpg',
+        namedAt: Date.now(),
         linked,
       })
       return linked

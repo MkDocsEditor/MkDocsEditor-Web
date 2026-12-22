@@ -15,7 +15,7 @@ import { currentOwner } from './uploads'
 const DAY = 24 * 60 * 60 * 1000
 const NOW = new Date('2026-12-22T12:00:00Z').getTime()
 
-const item = (id: string, doneAt = NOW, owner = currentOwner()) => ({
+const item = (id: string, doneAt = NOW, owner = currentOwner(), namedAt?: number) => ({
   reservationId: id,
   type: 'resource' as const,
   path: `Garten/${id}.png`,
@@ -23,6 +23,7 @@ const item = (id: string, doneAt = NOW, owner = currentOwner()) => ({
   size: 1,
   mimeType: 'image/png',
   owner,
+  namedAt: namedAt ?? doneAt,
   doneAt,
 })
 
@@ -84,6 +85,24 @@ describe('items the server gave another name', () => {
       rememberRenamed(item('f-1'))
       noteRebased(page(['f-1'], typedAt), currentOwner())
       expect(actors('f-1')).toEqual(expected)
+    })
+
+    it('is not due when its link was typed while the file was sent under its new name', () => {
+      noteRebased(page(['f-2'], NOW - 5), currentOwner())
+      const named = (id: string) => item(id, NOW, currentOwner(), NOW - 10)
+      rememberRenamed(named('f-1'))
+      noteRebased(page(['f-1'], NOW - 5), currentOwner())
+      // also when it was rebased before the file was done
+      rememberRenamed(named('f-2'))
+      expect(due()).toEqual({})
+      noteRebased(page(['f-1'], NOW - 10), currentOwner())
+      expect(actors('f-1')).toEqual(['a-2'])
+    })
+
+    it('is not due for an entry of an older version, which does not say when it got its name', () => {
+      rememberRenamed({ ...item('f-1'), namedAt: undefined })
+      noteRebased(page(['f-1'], NOW - 1), currentOwner())
+      expect(due()).toEqual({})
     })
 
     it('is due whatever was typed when it was rebased before the item was done', () => {
@@ -199,6 +218,14 @@ describe('items the server gave another name', () => {
       await send()
       expect(calls).toEqual([])
       expect(due()).toEqual({})
+    })
+
+    it('stays when it was edited while the file was sent under its new name', async () => {
+      const { calls } = serve()
+      rememberRenamed(item('f-1', NOW, currentOwner(), NOW - 10), [{ id: 'd-1', actorId: 'a-2' }])
+      await copy({ actorTypedAt: NOW - 5 })
+      await send()
+      expect(calls).toEqual([])
     })
 
     it('waits while its copy cannot be read', async () => {

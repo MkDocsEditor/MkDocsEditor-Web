@@ -566,6 +566,8 @@ async function apply(
         type: done.type,
         path: done.path,
         owner: done.owner,
+        // the same answer had its name
+        namedAt: done.doneAt,
         doneAt: done.doneAt ?? Date.now(),
       })
     if (done.type === 'document') {
