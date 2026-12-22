@@ -8,7 +8,7 @@ here.
 
 ```sh
 npm run format      # Prettier, writes the files
-npm run lint        # ESLint (with types, it takes a while), Stylelint, unused code and import cycles
+npm run lint        # ESLint (with types, it takes a while), Stylelint, unused code, import cycles, copied code
 npm run type-check
 npm run test:unit
 npm run test:e2e    # needs Go and git; CI runs it too, split over four machines
