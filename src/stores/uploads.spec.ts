@@ -469,6 +469,18 @@ describe('uploads store', () => {
     expect(uploads.stagedReplace('r-apfel')!.base).toEqual(first.base)
   })
 
+  it('says why a file cannot be replaced offline when its version is not here', async () => {
+    const offline = () => Promise.reject(new TypeError('offline'))
+    backend({ 'GET /resource/r-apfel/content/': offline })
+    const tree = useTreeStore()
+    await tree.load()
+    useLiveStore().connectionLost = true
+    const uploads = useUploadsStore()
+    const apfel = tree.get('r-apfel') as ResourceModel
+    expect(await uploads.replace(apfel, png('apfel.png', 5))).toBe(false)
+    expect(useNotifyStore().queue.at(-1)?.text).toContain('Open the file once while online')
+  })
+
   it('tags the name of a file added while the server is out of reach, also on a network', async () => {
     backend({ 'POST /reservations/': () => Promise.reject(new TypeError('offline')) })
     await useTreeStore().load()

@@ -6,6 +6,7 @@ import {
   cachedResourceObjectUrl,
   clearResourceUrls,
   forgetLocalUrl,
+  isResourceLoaded,
   resourceObjectUrl,
   setLocalBytes,
 } from './resourceUrls'
@@ -33,8 +34,11 @@ describe('resource URLs', () => {
     setLocalBytes(async () => new Blob(['abc']))
     expect(await resourceObjectUrl(staged)).toBe('blob:1')
     expect(cachedResourceObjectUrl(staged)).toBeDefined()
+    expect(isResourceLoaded(staged)).toBe(true)
+    expect(isResourceLoaded({ ...staged, pending: undefined })).toBe(false)
     forgetLocalUrl('r-1')
     expect(cachedResourceObjectUrl(staged)).toBeUndefined()
+    expect(isResourceLoaded(staged)).toBe(false)
     await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:1'))
   })
 })

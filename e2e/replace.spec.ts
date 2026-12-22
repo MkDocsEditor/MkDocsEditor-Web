@@ -2,7 +2,15 @@ import type { Page } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 
 import { expect, test } from './fixtures'
-import { backendRequest, bearerToken, createDocument, login, menuAction, testName } from './helpers'
+import {
+  backendRequest,
+  bearerToken,
+  createDocument,
+  login,
+  menuAction,
+  testName,
+  uploadResource,
+} from './helpers'
 import { BACKEND_URL, E2E_USER } from './ports'
 
 // small PNGs of different widths: 1, 2 and 3 pixels
@@ -160,6 +168,39 @@ test('a file replaced offline that someone changed meanwhile keeps both, with a 
     .poll(async () => (await folder(name)).resources.map((r) => r.name), { timeout: 30_000 })
     .toEqual(['Beet.png'])
   await expect(notice).toHaveCount(0)
+})
+
+test('a text file that was open can be replaced offline, one never opened says why not', async ({
+  page,
+}, testInfo) => {
+  const section = await newFolder(testName('Textdatei', testInfo))
+  const open = await uploadResource(section.id, 'Liste.txt', 'alt', 'text/plain')
+  const closed = await uploadResource(section.id, 'Zettel.txt', 'alt', 'text/plain')
+
+  await login(page)
+  await page.goto(`/resource/${open.id}`)
+  await expect(page.getByTestId('resource-preview')).toContainText('alt')
+  await goOffline(page)
+  await page.getByTestId('resource-replace').click()
+  await page
+    .getByTestId('replace-file-input')
+    .setInputFiles({ name: 'Liste.txt', mimeType: 'text/plain', buffer: Buffer.from('neu') })
+  await expect(page.getByTestId('resource-pending')).toContainText('New version')
+  await expect(page.getByTestId('resource-preview')).toContainText('neu')
+
+  await page.locator('main').getByRole('link', { name: section.name }).click()
+  await page.locator('main').getByText('Zettel.txt').click()
+  await expect(page.getByTestId('resource-title')).toHaveText('Zettel.txt')
+  await expect(page.getByTestId('resource-replace')).toBeDisabled()
+  await expect(page.getByTestId('resource-replace-blocked')).toContainText('Open the file once')
+
+  await page.context().setOffline(false)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect
+    .poll(async () => (await content(open.id)).toString(), { timeout: 30_000 })
+    .toBe('neu')
+  await expect(page.getByTestId('resource-replace')).toBeEnabled({ timeout: 30_000 })
+  expect((await content(closed.id)).toString()).toBe('alt')
 })
 
 test('a file deleted offline goes once back online; one changed meanwhile stays, with a notice', async ({

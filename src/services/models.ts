@@ -1,3 +1,5 @@
+import { shallowReactive } from 'vue'
+
 import { useApi } from '@/api'
 import type { ResourceModel } from '@/api'
 import { ApiError } from '@/api/client'
@@ -100,7 +102,7 @@ export interface ModelLoadOptions {
  * model. At most this many bytes, the oldest go first.
  */
 const MAX_CACHED_BYTES = 64 * 1024 * 1024
-const cache = new Map<string, ArrayBuffer>()
+const cache = shallowReactive(new Map<string, ArrayBuffer>())
 
 function remember(key: string, bytes: ArrayBuffer): void {
   cache.delete(key)
@@ -141,6 +143,11 @@ export async function loadModel(
   // the newest at the end
   remember(key, bytes)
   return parseModel(bytes)
+}
+
+/** The bytes of a model file read lately in the version it has now; not of a rendered model. */
+export function loadedModelFile(resource: ResourceModel): ArrayBuffer | undefined {
+  return isStl(resource) ? cache.get(`${resource.id} ${modelRevision(resource)}`) : undefined
 }
 
 /** Forgets the models read (on logout, and for tests). */
