@@ -1879,6 +1879,8 @@ describe('Automerge session: a stored copy that cannot be used', () => {
       await online(second)
       second.insert('end', 'x')
       await vi.waitFor(() => expect(server.text).toBe('Text\nx'))
+      // else it would store this edit beside the record as well
+      await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
       second.session.close()
       await second.session.released
       const keys = await store.keptKeys()
