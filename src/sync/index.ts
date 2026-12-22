@@ -33,7 +33,9 @@ export function openSessionsUnsynced(): Map<string, boolean> {
   const result = new Map<string, boolean>()
   for (const [session, openedAs] of openSessions) {
     const id = session.linkSource()?.documentId ?? openedAs
-    result.set(id, session.status.value.unsynced)
+    const { unsynced, unreadable } = session.status.value
+    // edits in a copy that cannot be read are not on the server either
+    result.set(id, unsynced || unreadable === true)
   }
   return result
 }

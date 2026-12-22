@@ -109,6 +109,32 @@ describe('rekeyStoredCopy', () => {
     expect((await store.get('new'))!.epoch).toBe('e2')
   })
 
+  it('says when the copy under the old id cannot be read, instead of that there is none', async () => {
+    const store = memoryStore()
+    await store.put(copy('old', base(), ACTOR_A))
+    const failing: OfflineStore = {
+      ...store,
+      get: async (_id, strict) => {
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    await expect(rekeyStoredCopy(failing, loadAutomerge, 'old', 'new')).rejects.toThrow()
+    expect(await store.keys()).toEqual(['old'])
+  })
+
+  it('keeps the old record when the disk is full', async () => {
+    const store = memoryStore()
+    await store.put(copy('old', base(), ACTOR_A))
+    const full: OfflineStore = {
+      ...store,
+      persistent: true,
+      put: async (c) => (await store.put(c), false),
+    }
+    await rekeyStoredCopy(full, loadAutomerge, 'old', 'new')
+    expect((await store.keys()).sort()).toEqual(['new', 'old'])
+  })
+
   it('does nothing without a copy', async () => {
     expect(await rekeyStoredCopy(memoryStore(), loadAutomerge, 'old', 'new')).toBe('none')
   })

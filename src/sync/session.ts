@@ -136,6 +136,10 @@ export interface SessionStatus {
    * its changes are too large, or the server does not take this connection.
    */
   failure?: 'deleted' | 'too-large' | 'refused'
+  /** The copy in this browser cannot be read now: it may have edits the server does not have. */
+  unreadable?: boolean
+  /** What is typed here does not outlive this tab until the server has it. */
+  onlyInTab?: boolean
   /** Counts the copies this session set aside ("Kept copies"); changes with every one. */
   keptVersion?: number
 }

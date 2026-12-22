@@ -45,7 +45,16 @@ export function downloadUrl(filename: string, url: string): void {
 
 /** Offers text as a file download. */
 export function downloadText(filename: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+  downloadBlob(filename, new Blob([text], { type: 'text/plain;charset=utf-8' }))
+}
+
+/** Offers bytes as a file download. */
+export function downloadBytes(filename: string, bytes: Uint8Array): void {
+  downloadBlob(filename, new Blob([bytes.slice()], { type: 'application/octet-stream' }))
+}
+
+function downloadBlob(filename: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob)
   downloadUrl(filename, url)
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

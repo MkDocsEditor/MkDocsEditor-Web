@@ -33,6 +33,11 @@ export interface StoredCopy {
 
 export interface OfflineStore {
   /**
+   * Whether the store writes to the browser's storage at all. When it does and a `put` resolves to
+   * false, an older record elsewhere is all that outlives the tab: `movedSafely`.
+   */
+  readonly persistent: boolean
+  /**
    * Reads a copy. Undefined without one, and also when reading failed; `strict` rejects then, for
    * callers that must not take an error for a missing copy.
    */
@@ -54,10 +59,19 @@ export interface OfflineStore {
   claim(documentId: string): Promise<(() => void) | null>
 }
 
+/**
+ * Whether the record a copy was moved from can go, by what the `put` under the new id said. On a
+ * full disk the new copy is only in memory, so the old record stays.
+ */
+export function movedSafely(store: OfflineStore, durable: boolean): boolean {
+  return durable || !store.persistent
+}
+
 export function memoryStore(): OfflineStore {
   const records = new Map<string, StoredCopy>()
   const claimed = new Set<string>()
   return {
+    persistent: false,
     get: async (id) => records.get(id),
     put: async (copy) => {
       records.set(copy.documentId, { ...copy, bytes: copy.bytes.slice() })
@@ -111,8 +125,11 @@ export async function moveKeptCopies(
     if (parsed?.documentId !== oldId) continue
     const copy = await store.get(key)
     if (!copy) continue
-    await store.put({ ...copy, documentId: refusedCopyId(newId, parsed.actorId) })
-    await store.delete(key)
+    const durable = await store.put({
+      ...copy,
+      documentId: refusedCopyId(newId, parsed.actorId),
+    })
+    if (movedSafely(store, durable)) await store.delete(key)
   }
 }
 
@@ -150,6 +167,7 @@ export async function keptCopies(
 export function accountStore(inner: OfflineStore, accountId: string): OfflineStore {
   const prefix = `${ACCOUNT_PREFIX}${encodeURIComponent(accountId)}:`
   return {
+    persistent: inner.persistent,
     get: async (id, strict) => {
       const copy = await inner.get(prefix + id, strict)
       return copy && { ...copy, documentId: id }
@@ -206,6 +224,7 @@ export function indexedDbStore(): OfflineStore {
   }
 
   return {
+    persistent: true,
     async get(id, strict) {
       // a write that failed went to memory, also while reading works
       const inMemory = await fallback.get(id)

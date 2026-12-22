@@ -86,6 +86,52 @@ describe('createStoredCopy', () => {
     warn.mockRestore()
   })
 
+  describe('on a full disk', () => {
+    /** A browser whose disk is full until `full` is false: copies go to memory only. */
+    function fullStore() {
+      const memory = memoryStore()
+      const state = { full: true }
+      const store: OfflineStore = {
+        ...memory,
+        persistent: true,
+        put: async (copy) => (await memory.put(copy), !state.full),
+      }
+      return { memory, store, state }
+    }
+
+    it('keeps the old record of a moved copy until the new one is stored', async () => {
+      const { memory, store, state } = fullStore()
+      await memory.put({ ...contents, documentId: 'old', savedAt: 0 })
+      const copy = setup(store)
+      await copy.open('old')
+      expect(await copy.moveTo('new', (await store.claim('new'))!)).toBe(false)
+      expect(copy.isStoredAs('new')).toBe(true)
+      expect(await memory.get('old')).toBeDefined()
+      state.full = false
+      await copy.persist()
+      expect(await memory.get('old')).toBeUndefined()
+      expect(await memory.get('new')).toBeDefined()
+    })
+
+    it('keeps the record without an owner when the own copy is not stored', async () => {
+      const { memory, store } = fullStore()
+      await memory.put({ ...contents, documentId: 'doc', savedAt: 0 })
+      const copy = createStoredCopy({
+        store: accountStore(store, 'anna'),
+        unowned: unownedStore(store),
+        persistMs: 10_000,
+        retryClaimMs: 60_000,
+        documentId: () => 'doc',
+        snapshot: () => contents,
+        onLateClaim: () => true,
+      })
+      expect(await copy.open('doc')).toBeDefined()
+      expect(copy.isUnowned).toBe(true)
+      await copy.keepUnowned()
+      expect(await memory.get('doc')).toBeDefined()
+    })
+  })
+
   it('writes nothing without the claim', async () => {
     const { store, writes } = recordingStore()
     await store.claim('doc')

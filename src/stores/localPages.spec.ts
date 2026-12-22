@@ -176,8 +176,18 @@ describe('pages and folders of this browser', () => {
     await flushPromises()
     expect(server.calls()).toBe(calls)
 
-    // someone restored it from the history
+    // a tree from before the refusal still has it: that is no restored page
     back = true
+    const before = tree.loadedFrom
+    vi.spyOn(Date, 'now').mockReturnValue(store.record(id)!.updatedAt - 1)
+    await tree.load()
+    vi.mocked(Date.now).mockRestore()
+    await flushPromises()
+    expect(tree.onServer(id)).toBe(true)
+    expect(tree.loadedFrom).not.toBe(before)
+    expect(server.calls()).toBe(calls)
+
+    // someone restored it from the history
     await new Promise((resolve) => setTimeout(resolve, 5))
     await tree.load()
     await vi.waitFor(() => expect(store.record(id)?.state).toBe('done'))

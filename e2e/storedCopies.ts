@@ -92,8 +92,21 @@ export function setStoredServerHeads(
   documentId: string,
   heads: string[],
 ): Promise<void> {
+  return patchStoredCopy(page, documentId, { serverHeads: heads })
+}
+
+/** Damages the stored copy of a document (not a copy set aside): Automerge cannot load it. */
+export function damageStoredCopy(page: Page, documentId: string): Promise<void> {
+  return patchStoredCopy(page, documentId, { damaged: true })
+}
+
+function patchStoredCopy(
+  page: Page,
+  documentId: string,
+  patch: { serverHeads?: string[]; damaged?: boolean },
+): Promise<void> {
   return page.evaluate(
-    ([id, serverHeads]) =>
+    ([id, { serverHeads, damaged }]) =>
       new Promise<void>((resolve, reject) => {
         const open = indexedDB.open('mkdocseditor')
         open.onerror = () => reject(open.error as Error)
@@ -112,7 +125,11 @@ export function setStoredServerHeads(
               reject(new Error(`no stored copy of ${id}`))
               return
             }
-            store.put({ ...copy, serverHeads })
+            store.put({
+              ...copy,
+              ...(serverHeads ? { serverHeads } : {}),
+              ...(damaged ? { bytes: new Uint8Array([1, 2, 3, 4]) } : {}),
+            })
           }
           all.onerror = () => reject(all.error as Error)
           transaction.onerror = () => reject(transaction.error as Error)
@@ -122,6 +139,6 @@ export function setStoredServerHeads(
           }
         }
       }),
-    [documentId, heads] as const,
+    [documentId, patch] as const,
   )
 }

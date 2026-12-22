@@ -89,6 +89,21 @@ describe('offline store', () => {
     expect(await accountStore(raw, 'ben').keptKeys()).toEqual([refusedCopyId('old', 'b1')])
   })
 
+  it('keeps the old record of a copy set aside when the new one is not stored', async () => {
+    const memory = memoryStore()
+    await memory.put(copy(refusedCopyId('old', 'a1')))
+    const full = {
+      ...memory,
+      persistent: true,
+      put: async (c: StoredCopy) => (await memory.put(c), false),
+    }
+    await moveKeptCopies(full, 'old', 'new')
+    expect((await memory.keptKeys()).sort()).toEqual([
+      refusedCopyId('new', 'a1'),
+      refusedCopyId('old', 'a1'),
+    ])
+  })
+
   it('says that a copy in memory does not outlive the tab', async () => {
     expect(await memoryStore().put(copy('d'))).toBe(false)
   })

@@ -148,6 +148,15 @@ const OTHER_TAB_MESSAGE =
   'This page is open in another tab and is not on the server yet. Edit it there, or close it ' +
   'there to edit it here.'
 
+const UNREADABLE_CHANGES =
+  'This browser may have changes of this page that it cannot read now. They stay stored, and go ' +
+  'to the server once they can be read. If this stays, reload the page.'
+const DAMAGED =
+  'The copy of this page in this browser is damaged, so changes that were only in it are missing ' +
+  'here.'
+const DAMAGED_KEPT = 'The damaged copy is kept in this browser, under "Kept copies".'
+const DAMAGED_LEFT = 'The damaged copy stays stored as it is.'
+
 const UNREADABLE_MESSAGE =
   'This browser cannot read the text of this page now. It is still stored: reload to try again.'
 
@@ -241,12 +250,19 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     retryClaimMs: timing.retryClaimMs,
     documentId: () => documentId,
     snapshot: () => (copy.isUnowned ? null : currentSnapshot()),
-    onLateClaim: (existing) => {
-      const taken = !existing || (doc ? mergeStoredCopy(existing) : adoptLate(existing))
+    onLateClaim: async (existing) => {
+      const taken = !existing || (await takeLate(existing))
       if (taken) checkLocal?.()
       return taken
     },
     waiting: () => doc === null,
+    unsynced: () => status.value.unsynced,
+    onStorage: ({ unreadable, durable }) => {
+      if (closed) return
+      const before = status.value.unreadable === true
+      setStatus({ unreadable: unreadable || undefined, onlyInTab: !durable || undefined })
+      if (before !== unreadable) setStatus({ message: statusMessage() })
+    },
     onPersisted: (durable) => {
       if (isPlaceholderEpoch(epoch) || adopting) options.localPages?.saved(documentId, durable)
     },
@@ -546,7 +562,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       // No copy under the old id (it was re-keyed already, for example by the tree's rescue of
       // moved copies): continue with the stored copy of the new id, like on start.
       adoptStoredCopy(existing)
-    } else if (existing && !mergeStoredCopy(existing)) {
+    } else if (existing && !(await mergeStoredCopy(existing))) {
       next()
       return
     }
@@ -554,17 +570,83 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   }
 
   /**
-   * Merges another stored copy of this document, so that its edits are kept. Returns false for a
-   * copy of another lineage, which stays as it is.
+   * Merges another stored copy of this document, so that its edits are kept. Of an older epoch,
+   * its unsynced edits are applied like at the start. Returns false when the copy stays as it is:
+   * while it is not certain that this session has the newer epoch, or that all is kept.
    */
-  function mergeStoredCopy(existing: StoredCopy): boolean {
-    if (!doc || existing.epoch !== epoch) return false
+  function mergeStoredCopy(existing: StoredCopy): boolean | Promise<boolean> {
+    if (!doc) return false
+    if (existing.epoch !== epoch) {
+      if (!connection.synced || isPlaceholderEpoch(existing.epoch)) return false
+      return rebaseStoredCopy(existing)
+    }
     const before = text()
     doc = A.merge(doc, A.load<DocContent>(existing.bytes, { actor: existing.actorId }))
     emit(diffText(before, text()))
     updateUnsynced()
     scheduleFlush()
     return true
+  }
+
+  /** The unsynced edits of a stored copy of an older epoch come into the current document. */
+  function rebaseStoredCopy(existing: StoredCopy): boolean | Promise<boolean> {
+    const old = A.load<DocContent>(existing.bytes)
+    const base = existing.serverHeadsUnusable ? null : textAt(old, existing.serverHeads)
+    if (base === null) {
+      if (old.content === text()) return true
+      return keepAside(UNMERGED, existing)
+    }
+    const before = text()
+    const rebased = rebaseChanges(base, diffText(base, old.content), before)
+    if (rebased.length > 0) {
+      doc = A.change(doc!, (d) => {
+        for (const c of rebased) A.splice(d, ['content'], c.from, c.to - c.from, c.insert)
+      })
+      emit(diffText(before, text()))
+      updateUnsynced()
+      scheduleFlush()
+    }
+    // the files linked in these edits belong to this session's actor now
+    if (epoch !== null) options.onActorChanged?.(documentId, actorId, epoch)
+    return true
+  }
+
+  /** Sets a stored copy aside, for `reason`; false when it would not outlive this tab. */
+  async function keepAside(reason: string, stored: StoredCopy): Promise<boolean> {
+    const kept = copy.setAside(stored)
+    tellKept(reason, kept)
+    return (await kept) === true
+  }
+
+  /** `mergeStoredCopy` or `adoptLate` for a copy that came late, and may be damaged. */
+  async function takeLate(existing: StoredCopy): Promise<boolean> {
+    try {
+      return await (doc ? mergeStoredCopy(existing) : adoptLate(existing))
+    } catch (error) {
+      console.error('mkdocseditor: could not load the local copy', error)
+      return keepDamaged(existing)
+    }
+  }
+
+  /**
+   * The stored copy is there, but Automerge cannot load it. Its bytes are set aside, so that the
+   * page gets a working copy again; when that is not certain, the record stays instead: false.
+   */
+  async function keepDamaged(stored: StoredCopy): Promise<boolean> {
+    // it may be another account's: it stays for its owner
+    const owned = !copy.isUnowned
+    if (!owned) copy.leaveUnowned()
+    const kept =
+      owned &&
+      (await copy.setAside(stored).catch((error: unknown) => {
+        console.error('mkdocseditor: could not set the damaged copy aside', error)
+        return false
+      })) === true
+    if (closed) return kept || !owned
+    if (kept) keptVersion += 1
+    keptMessage = `${DAMAGED} ${kept ? DAMAGED_KEPT : DAMAGED_LEFT}`
+    setStatus({ message: statusMessage(), keptVersion })
+    return kept || !owned
   }
 
   /**
@@ -637,7 +719,11 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
 
   /** The message of the status: what happened to set-aside edits, and the read-only hint. */
   function statusMessage(): string | undefined {
-    const parts = [keptMessage, readOnly ? READ_ONLY_MESSAGE : undefined].filter(Boolean)
+    const parts = [
+      keptMessage,
+      status.value.unreadable && !keptMessage ? UNREADABLE_CHANGES : undefined,
+      readOnly ? READ_ONLY_MESSAGE : undefined,
+    ].filter(Boolean)
     return parts.length > 0 ? parts.join(' ') : undefined
   }
 
@@ -903,8 +989,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     const oldId = documentId
     documentId = newId
     epoch = placeholderEpoch(newId)
-    await copy.moveTo(newId, claim)
+    const durable = await copy.moveTo(newId, claim)
     await hooks.completeRenew(oldId)
+    // the record has the new id only now
+    if (!durable) hooks.saved(newId, false)
     // the user went to another page meanwhile: its route stays
     if (!closed) options.onRenamed?.(newId)
   }
@@ -961,8 +1049,9 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     }
     await options.startAfter
     if (closed) return
+    let stored: StoredCopy | undefined
     try {
-      const stored = await copy.open(documentId)
+      stored = await copy.open(documentId)
       if (stored && !closed) {
         adoptStoredCopy(stored)
         if (!isPlaceholderEpoch(epoch)) noteUnsent()
@@ -987,6 +1076,11 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       if (!closed && record && record.state !== 'done') {
         fail(UNREADABLE_MESSAGE)
         return
+      }
+      // it was read, but cannot be loaded: nothing is written over it before it is kept
+      if (stored && !doc && !closed) {
+        if (await keepDamaged(stored)) noteUnsent()
+        else copy.giveUp()
       }
     }
     if (closed) return

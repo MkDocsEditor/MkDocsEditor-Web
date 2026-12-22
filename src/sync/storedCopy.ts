@@ -1,4 +1,4 @@
-import { moveKeptCopies, refusedCopyId } from './offlineStore'
+import { movedSafely, moveKeptCopies, refusedCopyId } from './offlineStore'
 import type { OfflineStore, StoredCopy } from './offlineStore'
 
 export interface StoredCopyOptions {
@@ -19,11 +19,22 @@ export interface StoredCopyOptions {
    * A claim that another tab held came through. The session takes in what the record holds; if
    * it returns false, the record stays as it is and this tab keeps working without it.
    */
-  onLateClaim: (existing: StoredCopy | undefined) => boolean
+  onLateClaim: (existing: StoredCopy | undefined) => boolean | Promise<boolean>
   /** Whether the session has no document yet: then it asks for the claim more often. */
   waiting?: () => boolean
   /** The copy was written; `durable` when it outlives this tab (see `OfflineStore.put`). */
   onPersisted?: (durable: boolean) => void
+  /** Whether the session has edits the server does not have. */
+  unsynced?: () => boolean
+  /** What the user has to know about the copy changed. */
+  onStorage?: (storage: CopyStorage) => void
+}
+
+export interface CopyStorage {
+  /** There is a record that cannot be read: it stays as it is, and this session works without. */
+  unreadable: boolean
+  /** Edits outlive this tab. */
+  durable: boolean
 }
 
 /** How often a session without a document asks for a claim: the text may only be in that copy. */
@@ -46,13 +57,70 @@ export function createStoredCopy(options: StoredCopyOptions) {
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   /** A record without an owner in use, until the server tells whose it is. */
   let unowned: { id: string; release: () => void } | null = null
+  /** The record could not be read: nothing is written over it. */
+  let unreadable = false
+  /** Whether the last write outlives this tab; until there is one, it is expected to. */
+  let lastDurable = true
+  /** Where edits go meanwhile (`refusedCopyId`), so that closing the tab does not lose them. */
+  let asideId: string | null = null
+  let asideDurable = false
+  /** The record a copy was moved from while the disk was full; it goes with the next write. */
+  let leftId: string | null = null
+  let told: CopyStorage = { unreadable: false, durable: true }
 
-  async function persist(): Promise<void> {
-    if (!release) return
+  function tellStorage(): void {
+    const next = { unreadable, durable: release ? lastDurable : asideDurable }
+    if (next.unreadable === told.unreadable && next.durable === told.durable) return
+    told = next
+    options.onStorage?.(next)
+  }
+
+  /** Writes the copy; resolves to whether it outlives this tab, null when nothing was written. */
+  async function persist(): Promise<boolean | null> {
+    if (!release) {
+      await persistAside()
+      return null
+    }
+    const copy = options.snapshot()
+    if (!copy) return null
+    const durable = await options.store.put({ ...copy, documentId: storedId, savedAt: Date.now() })
+    lastDurable = durable
+    tellStorage()
+    options.onPersisted?.(durable)
+    if (durable) await dropLeftovers()
+    return durable
+  }
+
+  /** Keeps the edits of a session whose record cannot be read, until the server has them. */
+  async function persistAside(): Promise<void> {
+    if (!unreadable) return
     const copy = options.snapshot()
     if (!copy) return
-    const durable = await options.store.put({ ...copy, documentId: storedId, savedAt: Date.now() })
-    options.onPersisted?.(durable)
+    if (options.unsynced?.() !== true) return dropLeftovers()
+    const id = refusedCopyId(options.documentId(), copy.actorId)
+    const before = asideId
+    asideId = id
+    asideDurable = await options.store.put({ ...copy, documentId: id, savedAt: Date.now() })
+    tellStorage()
+    if (before !== null && before !== id && movedSafely(options.store, asideDurable))
+      await remove(before)
+  }
+
+  /** The edits are in the record of the page, or on the server: other records of them go. */
+  async function dropLeftovers(): Promise<void> {
+    const ids = [asideId, leftId]
+    asideId = leftId = null
+    asideDurable = false
+    tellStorage()
+    for (const id of ids) if (id !== null && id !== storedId) await remove(id)
+  }
+
+  async function remove(id: string): Promise<void> {
+    try {
+      await options.store.delete(id)
+    } catch (error) {
+      console.warn(`mkdocseditor: could not clean up the local copy ${id}`, error)
+    }
   }
 
   function persistPending(): void {
@@ -97,15 +165,27 @@ export function createStoredCopy(options: StoredCopyOptions) {
       let taken = false
       try {
         // a copy that cannot be read may be readable the next time: nothing is written over it
-        const existing = closed ? undefined : await options.store.get(id, true)
+        const existing = closed ? undefined : await readRecord(id)
         askAgain = false
-        taken = !closed && options.onLateClaim(existing)
+        // An older version's record has edits of an actor only the server can tell the owner of:
+        // a session that has the server's text already leaves it for the next start.
+        if (unowned && options.waiting?.() !== true) unreadable = true
+        else taken = !closed && (await options.onLateClaim(existing)) && !closed
+      } catch (error) {
+        unreadable = true
+        throw error
       } finally {
-        if (!taken) claim()
+        if (!taken) {
+          claim()
+          leaveUnowned()
+        }
+        tellStorage()
       }
       if (!taken) return
       storedId = id
       release = claim
+      unreadable = false
+      tellStorage()
       schedule()
     } catch (error) {
       console.error('mkdocseditor: could not claim the local copy', error)
@@ -118,7 +198,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
   function schedule(): void {
     if (!release) {
       void retryClaim()
-      return
+      if (!unreadable) return
     }
     if (timer) return
     timer = setTimeout(() => {
@@ -130,13 +210,32 @@ export function createStoredCopy(options: StoredCopyOptions) {
   async function openUnowned(id: string): Promise<StoredCopy | undefined> {
     const claim = await options.unowned?.claim(id)
     if (!claim) return undefined
-    const copy = closed ? undefined : await options.unowned?.get(id)
-    if (!copy) {
-      claim()
-      return undefined
+    let copy: StoredCopy | undefined
+    try {
+      copy = closed ? undefined : await options.unowned?.get(id, true)
+    } finally {
+      if (!copy) claim()
     }
-    unowned = { id, release: claim }
+    if (copy) unowned = { id, release: claim }
     return copy
+  }
+
+  function leaveUnowned(): void {
+    unowned?.release()
+    unowned = null
+  }
+
+  /** The record of `id`, or the one without an owner; rejects when they cannot be read. */
+  async function readRecord(id: string): Promise<StoredCopy | undefined> {
+    return (await options.store.get(id, true)) ?? (await openUnowned(id))
+  }
+
+  /** Works on without the record, which stays as it is. */
+  function giveUp(): void {
+    release?.()
+    release = null
+    unreadable = true
+    tellStorage()
   }
 
   const onHidden = () => {
@@ -166,39 +265,46 @@ export function createStoredCopy(options: StoredCopyOptions) {
         return undefined
       }
       release = claim
-      if (!release) return undefined
+      if (!release) {
+        tellStorage()
+        return undefined
+      }
       try {
-        return (await options.store.get(id, true)) ?? (await openUnowned(id))
+        return await readRecord(id)
       } catch (error) {
-        release?.()
-        release = null
+        giveUp()
         throw error
       }
     },
+    giveUp,
     /**
      * Moves the copy to `newId`, whose claim is `claim`. The copy is written under the new id
-     * before the old record goes, so a crash leaves two copies, never none.
+     * before the old record goes, so a crash leaves two copies, never none. On a full disk the old
+     * record stays until the new one is stored. Resolves to whether the copy outlives this tab.
      */
-    async moveTo(newId: string, claim: () => void): Promise<void> {
+    async moveTo(newId: string, claim: () => void): Promise<boolean> {
       const oldId = storedId
       storedId = newId
-      await persist()
+      const durable = await persist()
       try {
         // its copies set aside move along, or "Kept copies" would not find them any more. Before
         // the old record goes, so that a crash in between leaves a sign of what is not done yet
         await moveKeptCopies(options.store, oldId, newId)
-        await options.store.delete(oldId)
+        if (durable !== null && movedSafely(options.store, durable))
+          await options.store.delete(oldId)
+        else if (durable === false) leftId = oldId
       } catch (error) {
         // the copy is under the new id already: the claims follow it all the same
         console.warn(`mkdocseditor: could not clean up the local copies of ${oldId}`, error)
       }
       if (closed) {
         claim()
-        return
+        return durable !== false
       }
       const previous = release
       release = claim
       previous?.()
+      return durable !== false
     },
     schedule,
     /** The copy from `open` is a record without an owner, and the server has not answered yet. */
@@ -211,17 +317,15 @@ export function createStoredCopy(options: StoredCopyOptions) {
       if (!record) return
       unowned = null
       try {
-        await persist()
-        await options.unowned?.delete(record.id)
+        const durable = await persist()
+        if (durable !== null && movedSafely(options.store, durable))
+          await options.unowned?.delete(record.id)
       } finally {
         record.release()
       }
     },
     /** The record belongs to someone else: it stays where it is for its owner. */
-    leaveUnowned(): void {
-      unowned?.release()
-      unowned = null
-    },
+    leaveUnowned,
     /**
      * Keeps the current copy out of the way, for edits the server will not take. Resolves to
      * whether it outlives this tab (see `OfflineStore.put`), null when there was nothing to keep.

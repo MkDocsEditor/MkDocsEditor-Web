@@ -1,5 +1,5 @@
 import type { Automerge } from './automerge'
-import { moveKeptCopies } from './offlineStore'
+import { movedSafely, moveKeptCopies } from './offlineStore'
 import type { OfflineStore } from './offlineStore'
 
 /**
@@ -40,19 +40,20 @@ export async function rekeyStoredCopy(
     if (!releaseNew) return 'kept'
     try {
       const existing = await store.get(newId, true)
+      let durable: boolean
       if (!existing) {
-        await store.put({ ...copy, documentId: newId, savedAt: Date.now() })
+        durable = await store.put({ ...copy, documentId: newId, savedAt: Date.now() })
       } else if (existing.epoch === copy.epoch) {
         const A = await automerge()
         const merged = A.merge(
           A.load<{ content: string }>(existing.bytes, { actor: existing.actorId }),
           A.load<{ content: string }>(copy.bytes, { actor: copy.actorId }),
         )
-        await store.put({ ...existing, bytes: A.save(merged), savedAt: Date.now() })
+        durable = await store.put({ ...existing, bytes: A.save(merged), savedAt: Date.now() })
       } else {
         return 'kept'
       }
-      await store.delete(oldId)
+      if (movedSafely(store, durable)) await store.delete(oldId)
       return existing ? 'merged' : 'moved'
     } finally {
       releaseNew()
