@@ -157,7 +157,10 @@ const pages = usePagesStore()
 watch(
   () => tree.root,
   (root) => {
-    if (root) void pages.sync()
+    if (!root) return
+    pages.sync().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not update the pages for the search', error)
+    })
   },
 )
 watch(

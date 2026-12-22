@@ -11,6 +11,7 @@ import {
   unownedStore,
 } from './offlineStore'
 import type { StoredCopy } from './offlineStore'
+import { installLocks } from '@/test/locks'
 
 function copy(documentId: string): StoredCopy {
   return {
@@ -194,5 +195,15 @@ describe('offline store in IndexedDB', () => {
       throw new DOMException('broken', 'UnknownError')
     })
     await expect(store.delete('a')).rejects.toThrow()
+  })
+
+  it('does not wait forever for a claim the browser refuses', async () => {
+    const { locks, uninstall } = installLocks()
+    try {
+      vi.spyOn(locks, 'request').mockRejectedValue(new DOMException('denied', 'SecurityError'))
+      await expect(indexedDbStore().claim('d')).rejects.toThrow('denied')
+    } finally {
+      uninstall()
+    }
   })
 })

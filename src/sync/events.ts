@@ -277,7 +277,15 @@ export function connectEvents(options: EventsOptions): EventsConnection {
       return
     }
     if (abandoned()) return
-    const ws = createSocket(options.wsUrl('/events/ws/'))
+    let ws: SocketLike
+    try {
+      ws = createSocket(options.wsUrl('/events/ws/'))
+    } catch (error) {
+      console.error('mkdocseditor: could not open the websocket for events', error)
+      connectingSince = null
+      scheduleReconnect()
+      return
+    }
     connectingSince = Date.now()
     socket = ws
     ws.onopen = () => {

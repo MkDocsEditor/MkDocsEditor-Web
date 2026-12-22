@@ -147,11 +147,18 @@ export function createStoredCopy(options: StoredCopyOptions) {
     }
   }
 
+  /** `persist` for timers and listeners: a failure is logged, the next change writes again. */
+  function persistSoon(): void {
+    persist().catch((error: unknown) => {
+      console.error('mkdocseditor: could not write the local copy', error)
+    })
+  }
+
   function persistPending(): void {
     if (!timer) return
     clearTimeout(timer)
     timer = null
-    void persist()
+    persistSoon()
   }
   const claimEvery = () =>
     options.waiting?.() ? Math.min(WAITING_CLAIM_MS, options.retryClaimMs) : options.retryClaimMs
@@ -242,7 +249,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
     if (timer) return
     timer = setTimeout(() => {
       timer = null
-      void persist()
+      persistSoon()
     }, options.persistMs)
   }
 
@@ -374,6 +381,9 @@ export function createStoredCopy(options: StoredCopyOptions) {
         const durable = await persist()
         if (durable !== null && movedSafely(options.store, durable))
           await options.unowned?.delete(record.id)
+      } catch (error) {
+        // the copy works on; the record without an owner stays for the next start
+        console.warn(`mkdocseditor: could not take over the local copy ${record.id}`, error)
       } finally {
         record.release()
       }
@@ -435,13 +445,17 @@ export function createStoredCopy(options: StoredCopyOptions) {
       timer = null
       if (retryTimer) clearTimeout(retryTimer)
       retryTimer = null
-      void persist().finally(() => {
-        release?.()
-        release = null
-        unowned?.release()
-        unowned = null
-        resolveReleased()
-      })
+      void persist()
+        .catch((error: unknown) => {
+          console.error('mkdocseditor: could not write the local copy', error)
+        })
+        .finally(() => {
+          release?.()
+          release = null
+          unowned?.release()
+          unowned = null
+          resolveReleased()
+        })
     },
   }
 }

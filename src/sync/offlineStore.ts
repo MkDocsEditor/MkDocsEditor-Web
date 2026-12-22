@@ -297,15 +297,18 @@ export function indexedDbStore(): OfflineStore {
     async claim(id) {
       const locks = (globalThis.navigator as Navigator | undefined)?.locks
       if (!locks) return fallback.claim(id)
-      return new Promise((resolve) => {
-        void locks.request(`mkdocseditor-doc-${id}`, { ifAvailable: true }, (lock) => {
-          if (!lock) {
-            resolve(null)
-            return
-          }
-          // Hold the lock until released.
-          return new Promise<void>((release) => resolve(() => release()))
-        })
+      return new Promise((resolve, reject) => {
+        locks
+          .request(`mkdocseditor-doc-${id}`, { ifAvailable: true }, (lock) => {
+            if (!lock) {
+              resolve(null)
+              return
+            }
+            // Hold the lock until released.
+            return new Promise<void>((release) => resolve(() => release()))
+          })
+          // refused by the browser: the caller must not wait for it forever
+          .catch(reject)
       })
     },
   }

@@ -124,6 +124,31 @@ describe('createStoredCopy', () => {
     })
   })
 
+  it('works on when the record without an owner cannot be deleted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const memory = memoryStore()
+    await memory.put({ ...contents, documentId: 'doc', savedAt: 0 })
+    const failing: OfflineStore = {
+      ...memory,
+      delete: () => Promise.reject(new Error('blocked')),
+    }
+    const copy = createStoredCopy({
+      store: accountStore(memory, 'anna'),
+      unowned: unownedStore(failing),
+      persistMs: 10_000,
+      retryClaimMs: 60_000,
+      documentId: () => 'doc',
+      snapshot: () => contents,
+      onLateClaim: () => true,
+    })
+    await copy.open('doc')
+    await copy.keepUnowned()
+    expect(warn).toHaveBeenCalledOnce()
+    // its claim is given up all the same
+    expect(await memory.claim('doc')).not.toBeNull()
+    warn.mockRestore()
+  })
+
   it('drops a copy that was taken in only after a write that has its edits', async () => {
     const memory = memoryStore()
     let finish: (() => void) | undefined

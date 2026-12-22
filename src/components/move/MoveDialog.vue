@@ -112,18 +112,20 @@ watch(
     const body = request(true)
     if (!body) return
     loading.value = true
-    timer = setTimeout(async () => {
-      try {
-        const result = await useApi().move(body)
-        if (mine === generation) preview.value = result
-      } catch (error) {
-        if (mine === generation) problem.value = moveErrorText(error)
-      } finally {
-        if (mine === generation) loading.value = false
-      }
-    }, 250)
+    timer = setTimeout(() => void loadPreview(body, mine), 250)
   },
 )
+
+async function loadPreview(body: MoveRequest, mine: number): Promise<void> {
+  try {
+    const result = await useApi().move(body)
+    if (mine === generation) preview.value = result
+  } catch (error) {
+    if (mine === generation) problem.value = moveErrorText(error)
+  } finally {
+    if (mine === generation) loading.value = false
+  }
+}
 
 onBeforeUnmount(() => clearTimeout(timer))
 

@@ -575,7 +575,7 @@ class CursorGlider {
       this.fading.appendChild(copy)
       // faint for a ghost: the copy has its classes
       const from = getComputedStyle(copy).opacity || '1'
-      copy
+      void copy
         .animate([{ opacity: from }, { opacity: 0 }], {
           duration: FADE_OUT_MS,
           easing: 'linear',
