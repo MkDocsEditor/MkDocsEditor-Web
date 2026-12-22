@@ -131,6 +131,8 @@ const DEFAULT_TIMING = {
   /** How long another tab that closes may take to store the text it leaves, and to be gone. */
   leftTextMs: 1_000,
   flushMs: 50,
+  /** Edits that wait until they are stored go out after this at the latest. */
+  storeFirstMs: 2_000,
   presenceMs: 100,
   persistMs: 300,
   /** A stored copy that Automerge cannot load is loaded again after this, before it counts as damaged. */
@@ -254,6 +256,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   /** When the user typed the newest of them; undefined when there are none, or it is not known. */
   let typedAt: number | undefined
   let flushTimer: ReturnType<typeof setTimeout> | null = null
+  let holdTimer: ReturnType<typeof setTimeout> | null = null
   let resolveReady!: () => void
   let rejectReady!: (error: unknown) => void
   const ready = new Promise<void>((resolve, reject) => {
@@ -292,7 +295,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       if (taken) checkLocal?.()
       return taken
     },
-    onClaimed: () => void takeTyped(),
+    onClaimed: () => {
+      if (holdTimer) void storeHeld()
+      void takeTyped()
+    },
     // a tab that crashed, or that the browser dropped from its history, told nobody of its text
     onVisible: () => options.leftText?.announce(documentId),
     waiting: () => doc === null,
@@ -412,7 +418,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       clearTimeout(flushTimer)
       flushTimer = null
     }
-    if (!doc || !syncState || !connection.synced) return
+    if (!doc || !syncState || !connection.synced || holdTimer) return
     let state: Automerge.SyncState = syncState
     for (;;) {
       const [nextState, message]: [Automerge.SyncState, Uint8Array | null] = A.generateSyncMessage(
@@ -428,6 +434,35 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
 
   function scheduleFlush(): void {
     flushTimer ??= setTimeout(flush, timing.flushMs)
+  }
+
+  /**
+   * Edits of a stored copy were applied to another document: nothing goes out until that one is
+   * stored (`storeHeld`). After a crash in between, the copy would bring them once more, next to
+   * the ones the server has.
+   */
+  function holdEdits(): void {
+    if (holdTimer) clearTimeout(holdTimer)
+    holdTimer = setTimeout(sendHeld, timing.storeFirstMs)
+  }
+
+  function sendHeld(): void {
+    if (!holdTimer) return
+    clearTimeout(holdTimer)
+    holdTimer = null
+    flush()
+  }
+
+  /** Stores the held edits, and sends them, also when this browser cannot store them. */
+  async function storeHeld(store: () => Promise<unknown> = copy.persist): Promise<void> {
+    const held = holdTimer
+    try {
+      await store()
+    } catch (error) {
+      console.error('mkdocseditor: could not write the local copy', error)
+    }
+    // others may have come in meanwhile
+    if (holdTimer === held) sendHeld()
   }
 
   /**
@@ -683,6 +718,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       if (!(await mergeStoredCopy(typed))) return
       copy.include(typed)
       copy.schedule()
+      if (holdTimer) await storeHeld()
     } catch (error) {
       console.warn('mkdocseditor: could not take in the text typed beside a copy', error)
       mergeFailed = true
@@ -763,6 +799,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       })
       emit(diffText(before, text()))
       updateUnsynced()
+      holdEdits()
       scheduleFlush()
     }
     // the files linked in these edits belong to this session's actor now
@@ -1022,6 +1059,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       unmergeable = false
       serverHeads = A.getHeads(loaded)
       doc = next
+      if (next !== loaded) holdEdits()
       epoch = serverEpoch
       if (previousActor !== null && previousActor !== actorId && !otherTabsCopy)
         actorChanged(editedAt, next !== loaded)
@@ -1058,10 +1096,11 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
             void takeTyped()
           })
       } else {
-        void copy.keepUnowned().then(() => takeTyped())
+        void storeHeld(() => copy.keepUnowned()).then(() => takeTyped())
       }
     } else {
       copy.schedule()
+      if (holdTimer) void storeHeld()
       void takeTyped()
     }
     tellTakesIn()
@@ -1275,6 +1314,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   function shutdown(normal: boolean): void {
     closed = true
     if (flushTimer) clearTimeout(flushTimer)
+    if (holdTimer) clearTimeout(holdTimer)
     if (leftTimer) clearTimeout(leftTimer)
     stopListening?.()
     presence.stop()

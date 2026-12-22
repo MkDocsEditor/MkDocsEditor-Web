@@ -63,6 +63,9 @@ export interface CopyStorage {
 /** How often a session without a document asks for a claim: the text may only be in that copy. */
 const WAITING_CLAIM_MS = 500
 
+/** How often a copy that did not fit on the disk is written again, while other records wait for it. */
+const FULL_DISK_RETRY_MS = 30_000
+
 /**
  * Keeps the persisted copy of a session's document: holds the claim on its record, writes
  * changes shortly after they happen, and right away when the page is hidden or closed.
@@ -74,6 +77,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
   /** Id under which the copy is persisted: the old one until `moveTo`, for a page's new id. */
   let storedId = ''
   let timer: ReturnType<typeof setTimeout> | null = null
+  let fullDiskTimer: ReturnType<typeof setTimeout> | null = null
   let closed = false
   let claiming = false
   let lastClaimAt = 0
@@ -124,6 +128,13 @@ export function createStoredCopy(options: StoredCopyOptions) {
     tellStorage()
     options.onPersisted?.(durable)
     if (movedSafely(options.store, durable)) await dropLeftovers(inCopy)
+    else if (inCopy.size > 0 && !closed) {
+      // their edits are in this copy: after a new epoch they would look like edits it lacks
+      fullDiskTimer ??= setTimeout(() => {
+        fullDiskTimer = null
+        persistSoon()
+      }, FULL_DISK_RETRY_MS)
+    }
     return durable
   }
 
@@ -495,6 +506,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
       closed = true
       if (timer) clearTimeout(timer)
       timer = null
+      if (fullDiskTimer) clearTimeout(fullDiskTimer)
       if (retryTimer) clearTimeout(retryTimer)
       retryTimer = null
       release?.()
@@ -510,6 +522,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
       globalThis.document?.removeEventListener('visibilitychange', onVisibility)
       if (timer) clearTimeout(timer)
       timer = null
+      if (fullDiskTimer) clearTimeout(fullDiskTimer)
       if (retryTimer) clearTimeout(retryTimer)
       retryTimer = null
       void persist()
