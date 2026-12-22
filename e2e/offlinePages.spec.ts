@@ -74,13 +74,13 @@ async function openEntry(page: Page, name: string): Promise<void> {
 }
 
 /** Offline once the app has loaded what it needs to create a page (`App.vue`, in the background). */
-async function goOffline(page: Page): Promise<void> {
-  await page.waitForFunction(() => {
+async function goOffline(page: Page, needed = ['DocumentView', 'wasm']): Promise<void> {
+  await page.waitForFunction((chunks) => {
     const loaded = performance.getEntriesByType('resource').map((entry) => entry.name)
-    return ['DocumentView', 'wasm'].every((chunk) =>
+    return chunks.every((chunk) =>
       loaded.some((name) => name.includes(chunk) && name.includes('.js')),
     )
-  })
+  }, needed)
   await page.waitForLoadState('networkidle')
   await page.context().setOffline(true)
 }
@@ -336,6 +336,11 @@ test('a page deleted on the server before this browser heard of it can be create
   const id = await createPage(page, name)
   await expect.poll(async () => (await rootFolder()).documents.map((d) => d.id)).toContain(id)
   await typeAt(page, 'end', 'Mein Text.')
+  const second = await page.context().newPage()
+  await second.goto(`/document/${id}`)
+  await expect(second.getByTestId('session-message')).toContainText('open in another tab', {
+    timeout: 30_000,
+  })
   expect((await backendRequest('DELETE', `/document/${id}/`)).ok).toBe(true)
 
   await restore()
@@ -350,6 +355,9 @@ test('a page deleted on the server before this browser heard of it can be create
   const newId = idOf(page)
   await expect.poll(() => documentContent(newId)).toBe(`---\ntitle: ${name}\n---\n\nMein Text.`)
   expect(await storedCopyText(page, id)).toBeNull()
+  // so does the other tab
+  await expect(second).toHaveURL(new RegExp(newId))
+  await expect(state(second)).toHaveAttribute('title', 'Saved', { timeout: 30_000 })
 })
 
 test('a page deleted on the server and restored there gets the text typed meanwhile', async ({
@@ -591,4 +599,67 @@ test('a refused page stays in the browser, with a notice', async ({ page }, test
   await page.getByTestId('local-page-notice-retry').click()
   await expect(notice).toHaveCount(0)
   await expect.poll(() => documentContent(id), { timeout: 30_000 }).toContain('Trotzdem.')
+})
+
+test('prints a page made offline, before anything was printed', async ({ page }, testInfo) => {
+  const name = testName('Druck offline', testInfo)
+  await page.addInitScript(() => {
+    if (window !== window.top) return
+    // headless Chrome has no dialog
+    const original = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow')!
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+      configurable: true,
+      get(this: HTMLIFrameElement) {
+        const win = original.get!.call(this) as (Window & { print(): void }) | null
+        if (win) win.print = () => void Object.assign(window, { printed: true })
+        return win
+      },
+    })
+  })
+  await login(page)
+  await openFiles(page)
+  await goOffline(page, ['DocumentView', 'wasm', 'printPage'])
+  await createPage(page, name)
+  await typeAt(page, 'end', 'Ohne Netz gedruckt.')
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByTestId('print-document').click()
+  await page.waitForFunction(() => (window as { printed?: boolean }).printed)
+  const printed = await page.locator('[data-testid="print-frame"]').evaluate((iframe) => {
+    const doc = (iframe as HTMLIFrameElement).contentDocument!
+    return {
+      text: doc.querySelector('article.markdown-preview')!.textContent,
+      fonts: [...doc.fonts].map((font) => font.status),
+    }
+  })
+  expect(printed.text).toContain('Ohne Netz gedruckt.')
+  expect(printed.fonts).toContain('loaded')
+  expect(printed.fonts).not.toContain('error')
+})
+
+test('a folder the server refuses for its name gets another one, with the page in it', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Gesperrter Ordner', testInfo)
+  await login(page)
+  await openFiles(page)
+  await goOffline(page)
+  // on the blacklist of the server
+  await create(page, 'section', 'gesperrt')
+  await openEntry(page, 'gesperrt')
+  const id = await createPage(page, 'Seite')
+  await typeAt(page, 'end', 'Bleibt.')
+  await expect.poll(() => storedCopyText(page, id)).toContain('Bleibt.')
+  await goOnline(page)
+
+  const notice = page.getByTestId('local-page-notice').filter({ hasText: 'folder “gesperrt”' })
+  await expect(notice).toBeVisible({ timeout: 30_000 })
+  await notice.getByTestId('local-page-notice-rename').click()
+  await page.getByTestId('name-input').locator('input').fill(name)
+  await page.getByTestId('name-confirm').click()
+  await expect(page.getByTestId('local-page-notice')).toHaveCount(0)
+  await expect
+    .poll(async () => (await folder(name))?.documents.map((d) => d.id), { timeout: 30_000 })
+    .toEqual([id])
+  await expect.poll(() => documentContent(id), { timeout: 30_000 }).toContain('Bleibt.')
+  await expect(state(page)).toHaveAttribute('title', 'Saved', { timeout: 30_000 })
 })

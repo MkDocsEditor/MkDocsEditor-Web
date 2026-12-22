@@ -18,6 +18,7 @@ import {
   localPageText,
   onPages,
   registerPages,
+  renamePage,
   renew,
   retryPage,
   setPageContext,
@@ -575,6 +576,64 @@ describe('pages created in this browser', () => {
     await pageQueue().patch(page.reservationId, { state: 'rejected', reason: 'too-long' })
     const pages = await pageQueue().all()
     expect(waitsForPage({ documents: [{ id: page.reservationId }] }, pages)).toBe(true)
+  })
+
+  it('gives a refused folder another name, and what is in it follows', async () => {
+    serve((item) =>
+      item.path.startsWith('site') ? { state: 'rejected', reason: 'blocked', path: undefined } : {},
+    )
+    const folder = await createLocalFolder('site')
+    const page = await createLocalPage('site/Seite.md', store)
+    const other = await createLocalPage('sitemap.md', store)
+    await pageQueue().patch(other.reservationId, { state: 'rejected', reason: 'too-long' })
+    const file: StagedUpload = {
+      reservationId: 'r-1',
+      type: 'resource',
+      path: 'site/bild.png',
+      sha256: 'abc',
+      size: 1,
+      mimeType: 'image/png',
+      mode: 'create',
+      documents: [
+        { id: page.reservationId, actorId: 'a', path: 'site/Seite.md', destination: 'bild.png' },
+      ],
+      owner: page.owner,
+      state: 'staged',
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    await uploadQueue().put(file)
+    await uploadQueue().put({
+      ...file,
+      reservationId: 'r-2',
+      owner: { ...page.owner, account: 'anna' },
+    })
+    await registerPages('Firefox', store)
+    const states = async () => (await pageQueue().all()).map((r) => [r.path, r.state])
+    expect(await states()).toEqual([
+      ['site', 'rejected'],
+      ['site/Seite.md', 'rejected'],
+      ['sitemap.md', 'rejected'],
+    ])
+    // not refused for its name
+    await renamePage(other.reservationId, 'karte')
+
+    await renamePage(folder.reservationId, 'Seiten')
+    expect(await states()).toEqual([
+      ['Seiten', 'staged'],
+      ['Seiten/Seite.md', 'staged'],
+      ['sitemap.md', 'rejected'],
+    ])
+    expect(await uploadQueue().get('r-1')).toMatchObject({
+      path: 'Seiten/bild.png',
+      documents: [{ path: 'Seiten/Seite.md', destination: 'bild.png' }],
+    })
+    expect(await uploadQueue().get('r-2')).toMatchObject({ path: 'site/bild.png' })
+    await registerPages('Firefox', store)
+    expect(await pageQueue().get(page.reservationId)).toMatchObject({
+      state: 'done',
+      finalPath: 'Seiten/Seite.md',
+    })
   })
 
   it('applies an answer only to a copy that still has the placeholder', async () => {

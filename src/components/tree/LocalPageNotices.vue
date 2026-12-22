@@ -108,6 +108,14 @@ function discard(record: StagedPage): void {
         {{ record.reason === 'page-deleted' ? 'Create again' : 'Try again' }}
       </v-btn>
       <v-btn
+        v-if="localPages.canRename(record)"
+        size="small"
+        data-testid="local-page-notice-rename"
+        @click="actions.renameLocal(record)"
+      >
+        Rename…
+      </v-btn>
+      <v-btn
         v-if="record.type === 'document'"
         size="small"
         :to="{ name: 'document', params: { id: record.reservationId } }"

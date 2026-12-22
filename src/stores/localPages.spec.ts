@@ -212,6 +212,41 @@ describe('pages and folders of this browser', () => {
     expect(store.currentId(id)).toBe(record!.reservationId)
   })
 
+  it('leads routes to the new id another tab gave a page', async () => {
+    backend(sampleTree, () => ({ state: 'rejected', reason: 'internal' }))
+    await useTreeStore().load()
+    const store = useLocalPagesStore()
+    store.start()
+    const id = await store.createPage('', 'Neu')
+    await flushPromises()
+    await pageQueue().replace(id, (r) => ({ ...r, reservationId: 'zwei', formerIds: [id] }))
+    await pageQueue().replace('zwei', (r) => ({
+      ...r,
+      reservationId: 'drei',
+      formerIds: [id, 'zwei'],
+    }))
+    await vi.waitFor(() => expect(store.currentId(id)).toBe('drei'))
+    expect(store.currentId('drei')).toBe('drei')
+    expect(store.currentId('andere')).toBe('andere')
+  })
+
+  it('registers a refused folder again at once when it gets another name', async () => {
+    backend(sampleTree, (path) =>
+      path === 'Gesperrt'
+        ? { state: 'rejected', reason: 'blocked', path: undefined, id: undefined }
+        : {},
+    )
+    await useTreeStore().load()
+    const store = useLocalPagesStore()
+    const id = await store.createFolder('', 'Gesperrt')
+    await vi.waitFor(() => expect(store.record(id)?.state).toBe('rejected'))
+    expect(store.canRename(store.record(id)!)).toBe(true)
+    await store.rename(id, 'Erlaubt')
+    await vi.waitFor(async () =>
+      expect(await pageQueue().get(id)).toMatchObject({ state: 'done', path: 'Erlaubt' }),
+    )
+  })
+
   it('tells of a page that got another name, but not of one in a moved folder', async () => {
     const store = useLocalPagesStore()
     const base = {
