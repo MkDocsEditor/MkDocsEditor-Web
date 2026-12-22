@@ -48,6 +48,9 @@ const auth = useAuthStore()
 const uploads = useUploadsStore()
 /** Moves, renames and deletes of pages and folders need the server (`docs/offline-resources.md` section 15). */
 const offline = computed(() => uploads.serverUnreachable())
+const replaceBlocked = computed(() =>
+  props.item.type === 'resource' ? uploads.replaceBlocked(props.item) : undefined,
+)
 const NEEDS_SERVER = 'Needs a connection to the server'
 const localPages = useLocalPagesStore()
 /** A page or folder of this browser the server does not have yet. */
@@ -139,6 +142,8 @@ function renameLocal(reservationId: string): void {
       v-if="auth.role !== 'reader'"
       :prepend-icon="mdiFileReplaceOutline"
       title="Replace with a new version…"
+      :disabled="!!replaceBlocked"
+      :subtitle="replaceBlocked"
       data-testid="item-replace"
       @click="actions.chooseReplacement(item)"
     />

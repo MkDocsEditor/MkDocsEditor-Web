@@ -1,9 +1,14 @@
+import { shallowReactive } from 'vue'
+
 import { useApi } from '@/api'
 import type { ResourceModel } from '@/api'
 import type { Progress } from '@/api/client'
 
 /** Per resource, its object URL per version. */
 const cache = new Map<string, Map<string, Promise<string>>>()
+
+/** The versions whose bytes are here, as `<id> <version>`: a view can follow it. */
+const loaded = shallowReactive(new Set<string>())
 
 type ResourceRef = Pick<ResourceModel, 'id' | 'modtime' | 'filesize' | 'pending'>
 
@@ -62,8 +67,16 @@ export function resourceObjectUrl(resource: ResourceRef, onProgress?: Progress):
   let url = versions.get(version)
   if (!url) {
     url = resourceBlob(resource, onProgress).then((blob) => URL.createObjectURL(blob))
-    url.catch(() => versions.delete(version))
     versions.set(version, url)
+    const current = () => cache.get(id)?.get(version) === url
+    url.then(
+      () => {
+        if (current()) loaded.add(`${id} ${version}`)
+      },
+      () => {
+        if (current()) versions.delete(version)
+      },
+    )
   }
   return url
 }
@@ -76,15 +89,23 @@ export function cachedResourceObjectUrl(resource: ResourceRef): Promise<string> 
   return cache.get(resource.id)?.get(versionOf(resource))
 }
 
+/** Whether the bytes of a resource are in this tab, in the version it has now. */
+export function isResourceLoaded(resource: ResourceRef): boolean {
+  return loaded.has(`${resource.id} ${versionOf(resource)}`)
+}
+
 /**
- * The bytes of a file that just arrived on the server, from where they were staged: the preview
- * switches to the server's file without downloading it again and without a flicker.
+ * Keeps bytes that are here already: of a file that just arrived on the server, from where they
+ * were staged (the preview switches to the server's file without downloading it again and without a
+ * flicker), or of a file that was loaded to show it as text.
  */
 export function seedResourceUrl(resource: ResourceRef, blob: Blob): void {
   let versions = cache.get(resource.id)
   if (!versions) cache.set(resource.id, (versions = new Map()))
   const version = versionOf(resource)
-  if (!versions.has(version)) versions.set(version, Promise.resolve(URL.createObjectURL(blob)))
+  if (versions.has(version)) return
+  versions.set(version, Promise.resolve(URL.createObjectURL(blob)))
+  loaded.add(`${resource.id} ${version}`)
 }
 
 /** Lets go of the object URL of a file of this browser: it is uploaded, or given up. */
@@ -94,6 +115,7 @@ export function forgetLocalUrl(reservationId: string): void {
     const url = versions.get(version)
     if (!url) continue
     versions.delete(version)
+    loaded.delete(`${id} ${version}`)
     void url
       .then((u) => URL.revokeObjectURL(u))
       .catch((error: unknown) => {
@@ -111,6 +133,7 @@ export function clearResourceUrls(id?: string): void {
     for (const url of cache.get(key)?.values() ?? []) {
       void url.then((u) => URL.revokeObjectURL(u)).catch(() => undefined)
     }
+    for (const version of cache.get(key)?.keys() ?? []) loaded.delete(`${key} ${version}`)
     cache.delete(key)
   }
 }

@@ -7,6 +7,7 @@ import type { TreeItem } from '@/api'
 import { sampleTree } from '@/test/fixtures'
 import { useAuthStore } from '@/stores/auth'
 import { useItemActionsStore } from '@/stores/itemActions'
+import { useLiveStore } from '@/stores/live'
 import { mountWithPlugins } from '@/test/mount'
 
 import ItemActionItems from './ItemActionItems.vue'
@@ -43,6 +44,15 @@ describe('ItemActionItems', () => {
       expect(wrapper.find('[data-testid="item-download"]').exists()).toBe(false)
       wrapper.unmount()
     }
+  })
+
+  it('does not offer to replace a file offline whose version is not here', async () => {
+    const plan = sampleTree().subsections[0]!.subsections[0]!.resources[1]!
+    const wrapper = await menu(plan, () => (useLiveStore().connectionLost = true))
+    const entry = wrapper.get('[data-testid="item-replace"]')
+    expect(entry.classes()).toContain('v-list-item--disabled')
+    expect(entry.text()).toContain('Open the file once while online')
+    wrapper.unmount()
   })
 
   const ADD_ITEMS = ['item-new-document', 'item-new-section', 'item-upload']

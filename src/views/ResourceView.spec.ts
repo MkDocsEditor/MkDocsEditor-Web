@@ -6,6 +6,8 @@ import { defineComponent, h } from 'vue'
 import { ApiClient, setApiClient } from '@/api'
 import { showInTreeRequest } from '@/composables/showInTree'
 import { clearModels } from '@/services/models'
+import { clearResourceUrls } from '@/services/resourceUrls'
+import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { createFetchMock, json } from '@/test/fetchMock'
@@ -29,6 +31,8 @@ const SVG = '<svg xmlns="http://www.w3.org/2000/svg"/>'
 
 async function setup(id: string, { treeFirst = false } = {}) {
   clearModels()
+  URL.revokeObjectURL = vi.fn()
+  clearResourceUrls()
   const tree = sampleTree()
   tree.resources.push({
     type: 'resource',
@@ -124,6 +128,35 @@ describe('ResourceView', () => {
     expect(wrapper.find('[data-testid="resource-path"]').text()).toContain('notes.txt')
     await vi.waitFor(() =>
       expect(wrapper.find('[data-testid="resource-preview"]').text()).toBe('Hallo Welt'),
+    )
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['a text file', 'r-text'],
+    ['a picture', 'r-apfel'],
+    ['a model', 'r-cube'],
+  ])('can replace %s offline that was open before', async (_, id) => {
+    const { wrapper } = await setup(id)
+    useLiveStore().connectionLost = true
+    await vi.waitFor(() =>
+      expect(
+        wrapper.get('[data-testid="resource-replace"]').attributes('disabled'),
+      ).toBeUndefined(),
+    )
+    expect(wrapper.find('[data-testid="resource-replace-blocked"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('says why a file whose bytes are not here cannot be replaced offline', async () => {
+    const { wrapper } = await setup('r-riesig')
+    const button = () => wrapper.get('[data-testid="resource-replace"]')
+    expect(button().attributes('disabled')).toBeUndefined()
+    useLiveStore().connectionLost = true
+    await flushPromises()
+    expect(button().attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="resource-replace-blocked"]').text()).toBe(
+      'Open the file once while online to replace it offline.',
     )
     wrapper.unmount()
   })

@@ -25,7 +25,12 @@ import { downloadResource } from '@/composables/downloadResource'
 import { openFile } from '@/composables/useOpenFile'
 import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
-import { resourceBlob, resourceObjectUrl, resourceVersion } from '@/services/resourceUrls'
+import {
+  resourceBlob,
+  resourceObjectUrl,
+  resourceVersion,
+  seedResourceUrl,
+} from '@/services/resourceUrls'
 import { ModelError, isModel, isScad, loadModel, modelRevision } from '@/services/models'
 import { MAX_STL_BYTES, boundsOf, formatDimensions, sizeOf } from '@/services/stl'
 import type { Mesh } from '@/services/stl'
@@ -52,6 +57,7 @@ const uploads = useUploadsStore()
 const auth = useAuthStore()
 /** Rename and move need the server (`docs/offline-resources.md` section 15). */
 const offline = computed(() => uploads.serverUnreachable())
+const replaceBlocked = computed(() => resource.value && uploads.replaceBlocked(resource.value))
 const router = useRouter()
 const showInTreeShortcut = shortcutLabel(SHOW_IN_TREE_KEY)
 
@@ -168,6 +174,8 @@ watch(
           resourceBlob(item, t.progress),
         )
         const text = await blob.slice(0, MAX_TEXT).text()
+        // kept for a replace offline, which names the version it replaces
+        seedResourceUrl(item, blob)
         if (current()) previewText.value = text
       } else if (['image', 'pdf', 'video', 'audio'].includes(kind.value)) {
         const url = await transfers.track(`Loading “${item.name}”`, (t) =>
@@ -324,6 +332,7 @@ async function copyPath(): Promise<void> {
         <v-btn
           v-if="auth.role !== 'reader'"
           :prepend-icon="mdiFileReplaceOutline"
+          :disabled="!!replaceBlocked"
           data-testid="resource-replace"
           @click="actions.chooseReplacement(resource)"
         >
@@ -355,6 +364,13 @@ async function copyPath(): Promise<void> {
         >
           Delete
         </v-btn>
+        <p
+          v-if="auth.role !== 'reader' && replaceBlocked"
+          class="w-100 text-body-small text-medium-emphasis"
+          data-testid="resource-replace-blocked"
+        >
+          {{ replaceBlocked }}
+        </p>
       </div>
 
       <v-card variant="outlined" class="mb-4">

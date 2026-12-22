@@ -4,12 +4,15 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { ApiError, useApi, useAuthApi } from '@/api'
 import type { Reservation, ReservationDocument, ResourceModel } from '@/api'
 import { formatSize } from '@/services/icons'
+import { MessageError } from '@/services/messageError'
+import { loadedModelFile } from '@/services/models'
 import { pendingLabel } from '@/services/pendingUploads'
 import { encodeSegment } from '@/services/linkPath'
 import { plural } from '@/services/names'
 import {
   cachedResourceObjectUrl,
   forgetLocalUrl,
+  isResourceLoaded,
   resourceBlob,
   seedResourceUrl,
   setLocalBytes,
@@ -52,6 +55,9 @@ const RETRY_MS = 60_000
 const OFFLINE_MAX_BYTES = 64 * 1024 * 1024
 /** Where the server's last known upload limit is kept, per server, for adding files offline. */
 const LIMIT_KEY = 'mkdocseditor-max-upload-bytes'
+
+/** Offline, a replace needs the file here: it names the version it replaces by its hash. */
+const REPLACE_NEEDS_FILE = 'Open the file once while online to replace it offline.'
 
 /** Who inserts the link to the new files: the session of a page. */
 export interface LinkSource {
@@ -438,7 +444,7 @@ export const useUploadsStore = defineStore('uploads', () => {
       const reservationId = crypto.randomUUID()
       if (file.size === 0) {
         notify.error(
-          new Error(`“${file.name}” is empty: there is nothing to upload.`),
+          new MessageError(`“${file.name}” is empty: there is nothing to upload.`),
           'Empty file',
         )
         continue
@@ -446,7 +452,9 @@ export const useUploadsStore = defineStore('uploads', () => {
       // checked before the file is read: a huge one is not loaded for nothing
       if (limit !== null && file.size > limit) {
         notify.error(
-          new Error(`“${file.name}” is larger than the ${formatSize(limit)} the server takes.`),
+          new MessageError(
+            `“${file.name}” is larger than the ${formatSize(limit)} the server takes.`,
+          ),
           'File too large',
         )
         continue
@@ -511,6 +519,8 @@ export const useUploadsStore = defineStore('uploads', () => {
    * replaces, so it is refused.
    */
   async function currentBytes(resource: ResourceModel): Promise<Blob> {
+    const model = loadedModelFile(resource)
+    if (model) return new Blob([model])
     const cached = cachedResourceObjectUrl(resource)
     if (cached) {
       try {
@@ -524,9 +534,7 @@ export const useUploadsStore = defineStore('uploads', () => {
     } catch (error) {
       if (!(error instanceof ApiError && error.isNetworkError)) throw error
       console.warn('mkdocseditor: could not download the version of a file to replace', error)
-      throw new Error(
-        `This browser does not have the current version of “${resource.name}”, and the server cannot be reached. Open the file once while online to replace it offline.`,
-      )
+      throw new MessageError(REPLACE_NEEDS_FILE)
     }
   }
 
@@ -538,13 +546,18 @@ export const useUploadsStore = defineStore('uploads', () => {
   async function replace(resource: ResourceModel, file: File): Promise<boolean> {
     const notify = useNotifyStore()
     if (file.size === 0) {
-      notify.error(new Error(`“${file.name}” is empty: there is nothing to upload.`), 'Empty file')
+      notify.error(
+        new MessageError(`“${file.name}” is empty: there is nothing to upload.`),
+        'Empty file',
+      )
       return false
     }
     const limit = await maxUploadBytes()
     if (limit !== null && file.size > limit) {
       notify.error(
-        new Error(`“${file.name}” is larger than the ${formatSize(limit)} the server takes.`),
+        new MessageError(
+          `“${file.name}” is larger than the ${formatSize(limit)} the server takes.`,
+        ),
         'File too large',
       )
       return false
@@ -586,6 +599,16 @@ export const useUploadsStore = defineStore('uploads', () => {
     await refresh()
     void run()
     return true
+  }
+
+  /** Why `resource` cannot be replaced now, or undefined. */
+  function replaceBlocked(resource: ResourceModel): string | undefined {
+    const known =
+      !serverUnreachable() ||
+      stagedReplace(resource.id) !== undefined ||
+      isResourceLoaded(resource) ||
+      loadedModelFile(resource) !== undefined
+    return known ? undefined : REPLACE_NEEDS_FILE
   }
 
   /**
@@ -711,6 +734,7 @@ export const useUploadsStore = defineStore('uploads', () => {
     deleteOwnVersion,
     serverUnreachable,
     stagedReplace,
+    replaceBlocked,
     reservations,
     fetchReservations,
     otherServers,
