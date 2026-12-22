@@ -174,8 +174,26 @@ jobs:
       # headless tests only use the headless shell, so the full browser is not needed; the runner
       # image has the libraries it needs (--with-deps would only add fonts)
       - run: npx playwright install --only-shell chromium
-      # the backend renders .scad files with OpenSCAD (3D model tests)
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openscad
+      # The backend renders .scad files with OpenSCAD (3D model tests). Its packages are cached: the
+      # Ubuntu mirror is sometimes so slow that they take up to 15 minutes. They fit only the runner
+      # image they were chosen for, so its version is the key.
+      - id: image
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+      - id: openscad
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/openscad-debs
+          key: openscad-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}
+      - name: Download OpenSCAD
+        if: ${{ steps.openscad.outputs.cache-hit != 'true' }}
+        run: |
+          mkdir -p ~/openscad-debs/partial
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends --download-only \
+            -o Dir::Cache::archives="$HOME/openscad-debs" openscad
+          sudo rm -rf ~/openscad-debs/partial ~/openscad-debs/lock
+      - name: Install OpenSCAD
+        run: sudo dpkg -i ~/openscad-debs/*.deb && openscad --version
       - run: npm run test:e2e -- --shard="$SHARD/4"
         env:
           SHARD: ${{ matrix.shard }}
