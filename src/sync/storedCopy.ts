@@ -94,12 +94,16 @@ export function createStoredCopy(options: StoredCopyOptions) {
       const id = options.documentId()
       const claim = await options.store.claim(id)
       if (!claim) return
-      askAgain = false
-      const existing = closed ? undefined : await options.store.get(id)
-      if (closed || !options.onLateClaim(existing)) {
-        claim()
-        return
+      let taken = false
+      try {
+        // a copy that cannot be read may be readable the next time: nothing is written over it
+        const existing = closed ? undefined : await options.store.get(id, true)
+        askAgain = false
+        taken = !closed && options.onLateClaim(existing)
+      } finally {
+        if (!taken) claim()
       }
+      if (!taken) return
       storedId = id
       release = claim
       schedule()
@@ -149,7 +153,10 @@ export function createStoredCopy(options: StoredCopyOptions) {
     isStoredAs(id: string): boolean {
       return release !== null && storedId === id
     },
-    /** Claims the record of `id` and returns what it holds (nothing if another tab owns it). */
+    /**
+     * Claims the record of `id` and returns what it holds (nothing if another tab owns it).
+     * Rejects without the claim when the record cannot be read, so that nothing is written over it.
+     */
     async open(id: string): Promise<StoredCopy | undefined> {
       storedId = id
       lastClaimAt = Date.now()
@@ -160,7 +167,13 @@ export function createStoredCopy(options: StoredCopyOptions) {
       }
       release = claim
       if (!release) return undefined
-      return (await options.store.get(id)) ?? openUnowned(id)
+      try {
+        return (await options.store.get(id, true)) ?? (await openUnowned(id))
+      } catch (error) {
+        release?.()
+        release = null
+        throw error
+      }
     },
     /**
      * Moves the copy to `newId`, whose claim is `claim`. The copy is written under the new id

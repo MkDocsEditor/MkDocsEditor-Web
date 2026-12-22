@@ -92,6 +92,23 @@ describe('rekeyStoredCopy', () => {
     expect(await store.keys()).toEqual(['old'])
   })
 
+  it('writes over no copy that cannot be read', async () => {
+    const store = memoryStore()
+    await store.put(copy('old', base(), ACTOR_A))
+    await store.put(copy('new', base(), ACTOR_B, 'e2'))
+    const failing: OfflineStore = {
+      ...store,
+      get: async (id, strict) => {
+        if (id !== 'new') return store.get(id, strict)
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    await expect(rekeyStoredCopy(failing, loadAutomerge, 'old', 'new')).rejects.toThrow()
+    expect((await store.keys()).sort()).toEqual(['new', 'old'])
+    expect((await store.get('new'))!.epoch).toBe('e2')
+  })
+
   it('does nothing without a copy', async () => {
     expect(await rekeyStoredCopy(memoryStore(), loadAutomerge, 'old', 'new')).toBe('none')
   })

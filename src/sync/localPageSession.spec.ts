@@ -140,6 +140,23 @@ describe('a page of this browser the server does not have yet', () => {
     expect((await pageQueue().get(id))!.applied).toBe(true)
   })
 
+  it('says that the text cannot be read now, not that the page is gone', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const failing: OfflineStore = {
+      ...store,
+      get: async (_id, strict) => {
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    const server = new FakeSyncServer(A, '', page.reservationId)
+    const { session, sockets } = open(server, failing, page.reservationId)
+    await expect(session.ready).rejects.toThrow('cannot read')
+    expect(session.status.value.failure).toBeUndefined()
+    expect(sockets).toHaveLength(0)
+    expect((await store.get(page.reservationId))!.bytes.length).toBeGreaterThan(0)
+  })
+
   it('without the adopted heads, connects without an epoch and keeps the local text', async () => {
     const page = await createLocalPage('Seite.md', store)
     const id = page.reservationId

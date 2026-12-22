@@ -142,7 +142,7 @@ export type ServerMessage =
     }
   | { type: 'document-renamed'; newDocumentId?: string }
   | { type: 'document-deleted' }
-  | { type: 'error'; code?: string }
+  | { type: 'error'; code?: string; message?: string }
   | { type: 'heartbeat' }
 
 /** Sends a message to the server, if the socket is open. */

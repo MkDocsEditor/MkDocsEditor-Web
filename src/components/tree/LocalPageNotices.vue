@@ -115,7 +115,7 @@ function discard(record: StagedPage): void {
         Open
       </v-btn>
       <v-btn
-        v-if="record.type === 'document' && record.reason !== 'lost'"
+        v-if="record.type === 'document' && !['lost', 'unreadable'].includes(record.reason ?? '')"
         size="small"
         data-testid="local-page-notice-save"
         @click="localPages.saveAsFile(record)"

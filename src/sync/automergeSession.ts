@@ -148,6 +148,9 @@ const OTHER_TAB_MESSAGE =
   'This page is open in another tab and is not on the server yet. Edit it there, or close it ' +
   'there to edit it here.'
 
+const UNREADABLE_MESSAGE =
+  'This browser cannot read the text of this page now. It is still stored: reload to try again.'
+
 const TOO_LARGE_MESSAGE =
   'The server does not take the changes of this page: they are too large. They stay in this ' +
   'browser – copy the text if you want to keep it.'
@@ -195,6 +198,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let lastSyncFailureAt = 0
   /** The error message of the server on the current socket; a fatal one precedes the close. */
   let serverError: string | undefined
+  let serverErrorText: string | undefined
   /** The server closed with 4003 and did not accept a connection since. */
   let refused = false
   /** The next initial content replaces the local copy, because its edits are not ours to send. */
@@ -428,6 +432,15 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         connection.scheduleReconnect()
         return
       case CLOSE_DELETED:
+        // the page is there, but the server cannot open its file (not UTF-8)
+        if (serverError === 'bad-request') {
+          fail(
+            `The server cannot open this page: ${serverErrorText ?? 'its file cannot be read'}.` +
+              (doc ? ' Your text is still here.' : ''),
+            'refused',
+          )
+          return
+        }
         fail(DELETED_MESSAGE, 'deleted')
         return
       case CLOSE_PROTOCOL_ERROR:
@@ -492,6 +505,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         break
       case 'error':
         serverError = message.code
+        serverErrorText = message.message
         if (message.code === 'read-only') {
           // It only says so when it gets changes, which stay in this copy (a role that changed
           // while offline, for example).
@@ -521,7 +535,13 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       next()
       return
     }
-    const existing = await options.store.get(newId)
+    let existing: StoredCopy | undefined
+    try {
+      existing = await options.store.get(newId, true)
+    } catch (error) {
+      next()
+      throw error
+    }
     if (existing && !doc) {
       // No copy under the old id (it was re-keyed already, for example by the tree's rescue of
       // moved copies): continue with the stored copy of the new id, like on start.
@@ -956,14 +976,23 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           readOnly = true
           setStatus({ readOnly: true, message: OTHER_TAB_MESSAGE })
         }
-        // the holder may give it up soon (a session in the background): without the server, the
-        // text is only there
-        if (!doc) copy.schedule()
       }
     } catch (error) {
       console.error('mkdocseditor: could not load the local copy', error)
+      const record = await options.localPages?.record(documentId).catch((failure: unknown) => {
+        console.warn('mkdocseditor: could not read the record of a page', failure)
+        return undefined
+      })
+      // the server does not have it: it would only say that there is no such page
+      if (!closed && record && record.state !== 'done') {
+        fail(UNREADABLE_MESSAGE)
+        return
+      }
     }
     if (closed) return
+    // the holder may give it up soon (a session in the background), or it can be read again:
+    // without the server, the text is only there
+    if (!doc && !copy.claimed) copy.schedule()
     copy.watchPage()
     if (isPlaceholderEpoch(epoch) && !(await waitForServer())) return
     // a timer would run late in the background

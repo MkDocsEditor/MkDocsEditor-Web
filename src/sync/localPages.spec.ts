@@ -13,6 +13,7 @@ import {
   createLocalFolder,
   createLocalPage,
   discardPage,
+  isUnsent,
   onPages,
   registerPages,
   renew,
@@ -420,6 +421,65 @@ describe('pages created in this browser', () => {
     expect((await pageQueue().get(page.reservationId))!.state).toBe('staged')
     await registerPages('Firefox', store)
     expect((await pageQueue().get(page.reservationId))!.state).toBe('done')
+  })
+
+  it('registers the other items when the stored copy of a page is damaged', async () => {
+    const calls = serve()
+    const broken = await createLocalPage('Kaputt.md', store)
+    await store.put({
+      ...(await store.get(broken.reservationId))!,
+      bytes: new Uint8Array([1, 2, 3, 4]),
+    })
+    const page = await createLocalPage('Seite.md', store)
+    const folder = await createLocalFolder('Neu')
+    await registerPages('Firefox', store)
+    expect(calls.flat().map((i) => i.path)).toEqual(['Neu', 'Seite.md'])
+    expect((await pageQueue().get(page.reservationId))!.state).toBe('done')
+    expect((await pageQueue().get(folder.reservationId))!.state).toBe('done')
+    // the user hears of it, and the bytes stay
+    expect(await pageQueue().get(broken.reservationId)).toMatchObject({
+      state: 'rejected',
+      reason: 'unreadable',
+    })
+    expect(await store.get(broken.reservationId)).toBeDefined()
+  })
+
+  it('does not register a page that is discarded while its registration is prepared', async () => {
+    const calls = serve()
+    const page = await createLocalPage('Seite.md', store)
+    const other = await createLocalPage('Andere.md', store)
+    const slow: OfflineStore = {
+      ...store,
+      get: async (id, strict) => {
+        const copy = await store.get(id, strict)
+        // right after its copy was read
+        if (id === page.reservationId) await pageQueue().patch(id, { discarded: true })
+        return copy
+      },
+    }
+    await registerPages('Firefox', slow)
+    expect(calls.flat().map((i) => i.path)).toEqual(['Andere.md'])
+    expect((await pageQueue().get(other.reservationId))!.state).toBe('done')
+    expect((await pageQueue().get(page.reservationId))!.sent).toBeUndefined()
+  })
+
+  it('marks later text as unsent when the browser stopped before the answer was applied', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const id = page.reservationId
+    const copy = (await store.get(id))!
+    const heads = A.getHeads(A.load<DocContent>(copy.bytes))
+    // typed while the registration was on its way; the record has the answer, the copy has not
+    const later = A.change(A.load<DocContent>(copy.bytes, { actor: copy.actorId }), (d) => {
+      A.splice(d, ['content'], 0, 0, 'Spaeter. ')
+    })
+    await store.put({ ...copy, bytes: A.save(later) })
+    await pageQueue().patch(id, { state: 'done', epoch: 'epoch-new', heads, sent: true })
+    expect(isUnsent((await pageQueue().get(id))!)).toBe(true)
+    await cleanUpPages(store)
+    const record = (await pageQueue().get(id))!
+    expect(record).toMatchObject({ applied: true, unsent: true })
+    expect(isUnsent(record)).toBe(true)
+    expect((await store.get(id))!.serverHeads).toEqual(heads)
   })
 
   it('says when the browser did not store a page, and refuses it where it could get lost', async () => {

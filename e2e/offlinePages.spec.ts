@@ -1,5 +1,9 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+
 import type { Page, Route } from '@playwright/test'
 
+import { MAIN_WIKI } from './backend'
 import { expect, test } from './fixtures'
 import {
   backendRequest,
@@ -346,6 +350,35 @@ test('a page deleted on the server before this browser heard of it can be create
   const newId = idOf(page)
   await expect.poll(() => documentContent(newId)).toBe(`---\ntitle: ${name}\n---\n\nMein Text.`)
   expect(await storedCopyText(page, id)).toBeNull()
+})
+
+test('a page deleted on the server and restored there gets the text typed meanwhile', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Zurueckgeholt', testInfo)
+  await login(page)
+  const restore = await cutRegistrations(page, 'lose-answer')
+  await openFiles(page)
+  const id = await createPage(page, name)
+  await expect.poll(async () => (await rootFolder()).documents.map((d) => d.id)).toContain(id)
+  await typeAt(page, 'end', 'Mein Text.')
+  const file = path.join(MAIN_WIKI, 'docs', `${name}.md`)
+  await expect.poll(() => existsSync(file)).toBe(true)
+  const text = readFileSync(file)
+  expect((await backendRequest('DELETE', `/document/${id}/`)).ok).toBe(true)
+  await restore()
+  await expect(page.getByTestId('local-page-notice')).toContainText('was deleted on the server', {
+    timeout: 30_000,
+  })
+
+  // a restore from a backup: the page gets its old id
+  writeFileSync(file, text)
+  await expect.poll(async () => (await rootFolder()).documents.map((d) => d.id)).toContain(id)
+  await expect(page.getByTestId('local-page-notice')).toHaveCount(0, { timeout: 30_000 })
+  await expect(state(page)).toHaveAttribute('title', 'Saved', { timeout: 30_000 })
+  await expect(page).toHaveURL(new RegExp(id))
+  await expect.poll(() => documentContent(id)).toContain('Mein Text.')
+  expect((await rootFolder()).documents.filter((d) => d.name.startsWith(name))).toHaveLength(1)
 })
 
 test('a second tab only reads a page that is not on the server yet, until the first one closes', async ({

@@ -14,7 +14,8 @@ export type RekeyResult = 'moved' | 'merged' | 'kept' | 'none'
  * (`docs/references.md` section 7, client rules). The copy is written under the new id before
  * the old record is deleted, so a crash in between leaves two copies, never none. A copy that
  * already exists under the new id with the same epoch is merged (both are Automerge documents
- * of the same lineage); with another epoch both stay as they are.
+ * of the same lineage); with another epoch both stay as they are. Rejects when a copy cannot be
+ * read, which leaves both too.
  */
 export async function rekeyStoredCopy(
   store: OfflineStore,
@@ -33,12 +34,12 @@ export async function rekeyStoredCopy(
     } catch (error) {
       console.warn(`mkdocseditor: could not move the kept copies of ${oldId}`, error)
     }
-    const copy = await store.get(oldId)
+    const copy = await store.get(oldId, true)
     if (!copy) return 'none'
     const releaseNew = await store.claim(newId)
     if (!releaseNew) return 'kept'
     try {
-      const existing = await store.get(newId)
+      const existing = await store.get(newId, true)
       if (!existing) {
         await store.put({ ...copy, documentId: newId, savedAt: Date.now() })
       } else if (existing.epoch === copy.epoch) {

@@ -21,6 +21,7 @@ import {
   onPages,
   ownPages,
   retryPage,
+  reviveRestored,
   setPageContext,
 } from '@/sync/localPages'
 import type { DiscardOutcome } from '@/sync/localPages'
@@ -86,6 +87,29 @@ export const useLocalPagesStore = defineStore('localPages', () => {
         .map(treeItemOf),
     ),
   )
+
+  /**
+   * Pages the server had deleted that are back in its tree, restored under their id: they are
+   * registered again, which answers with the page that is there, and later text goes to it.
+   */
+  watch([() => tree.loadedFrom, records], ([loadedFrom, all]) => {
+    const back = all.filter(
+      (r) =>
+        r.type === 'document' &&
+        r.state === 'rejected' &&
+        r.reason === 'page-deleted' &&
+        !r.discarded &&
+        // a tree from before the refusal still has the page
+        (loadedFrom ?? 0) > r.updatedAt &&
+        tree.onServer(r.reservationId),
+    )
+    if (back.length === 0) return
+    void Promise.all(back.map((r) => reviveRestored(r.reservationId)))
+      .then(run)
+      .catch((error: unknown) =>
+        console.warn('mkdocseditor: could not register a restored page again', error),
+      )
+  })
 
   /** Pages the server has without the text typed since they were registered. */
   const unsent = computed(() => new Set(records.value.filter(isUnsent).map((r) => r.reservationId)))
@@ -298,7 +322,14 @@ export const useLocalPagesStore = defineStore('localPages', () => {
 
   /** Saves the text of a refused page, or of one the server lacks the latest text of, as a file. */
   async function saveAsFile(record: StagedPage): Promise<void> {
-    const text = await localPageText(record.reservationId)
+    let text: string | null
+    try {
+      text = await localPageText(record.reservationId)
+    } catch (error) {
+      console.warn(`mkdocseditor: could not read the new page ${record.reservationId}`, error)
+      useNotifyStore().error(new Error('This browser cannot read the text of the page now.'))
+      return
+    }
     if (text === null) {
       useNotifyStore().error(new Error('The page is not in this browser any more.'))
       return
