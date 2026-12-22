@@ -63,7 +63,7 @@ export function useSyntaxHighlights(pages: () => { id: string; text: string }[])
     try {
       ;({ syntaxSpans } = await highlighter)
     } catch (error) {
-      // the excerpts stay plain text; the next results load it again
+      // the excerpts stay plain text; the next results try again, which some browsers may only do after a reload
       highlighter = null
       console.warn('mkdocseditor: could not load the syntax highlighting', error)
       return

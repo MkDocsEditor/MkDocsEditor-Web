@@ -83,6 +83,8 @@ export function createStoredCopy(options: StoredCopyOptions) {
   const leftIds = new Map<string, number | null>()
   /** How often in a row the claim was not free. */
   let refusals = 0
+  /** The last try to claim the record failed: the ones after it fail the same way, unlogged. */
+  let claimFailed = false
   let told: CopyStorage = { unreadable: false, durable: true }
 
   function tellStorage(): void {
@@ -193,6 +195,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
       const id = options.documentId()
       const claim = await options.store.claim(id)
       if (!claim) {
+        claimFailed = false
         // Another tab works with the record, so it can be read, and that tab sends what it holds.
         // Not at the first refusal: a tab that only tries to read it holds it for a moment too.
         refusals += 1
@@ -226,6 +229,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
         }
         tellStorage()
       }
+      claimFailed = false
       if (!taken) return
       storedId = id
       release = claim
@@ -234,7 +238,8 @@ export function createStoredCopy(options: StoredCopyOptions) {
       schedule()
       options.onClaimed?.()
     } catch (error) {
-      console.error('mkdocseditor: could not claim the local copy', error)
+      if (!claimFailed) console.error('mkdocseditor: could not claim the local copy', error)
+      claimFailed = true
     } finally {
       claiming = false
       if (askAgain) retryLater()
@@ -302,7 +307,14 @@ export function createStoredCopy(options: StoredCopyOptions) {
     async open(id: string): Promise<StoredCopy | undefined> {
       storedId = id
       lastClaimAt = Date.now()
-      const claim = await options.store.claim(id)
+      let claim: (() => void) | null
+      try {
+        claim = await options.store.claim(id)
+      } catch (error) {
+        // like a record that cannot be read: what is typed goes beside it
+        giveUp()
+        throw error
+      }
       if (closed) {
         claim?.()
         return undefined

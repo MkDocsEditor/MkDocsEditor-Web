@@ -1780,6 +1780,50 @@ describe('Automerge session: a stored copy that cannot be used', () => {
     await vi.waitFor(() => expect(server.text).toBe('offline Text\nnicht verloren\n'))
   })
 
+  it('stores what is typed beside the record while the browser refuses the claim', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await offlineEdit(server, store)
+    let refused = 0
+    let broken = true
+    const failing: OfflineStore = {
+      ...store,
+      persistent: true,
+      put: async (copy) => (await store.put(copy), true),
+      claim: async (id) => {
+        if (!broken) return store.claim(id)
+        refused += 1
+        throw new DOMException('denied', 'SecurityError')
+      },
+    }
+    const second = client(server, 'anna', failing, { timing: { retryClaimMs: 5 } })
+    await online(second)
+    expect(second.session.status.value.unreadable).toBe(true)
+
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+    second.insert(0, 'offline ')
+    await vi.waitFor(async () => {
+      const [key] = await store.keptKeys()
+      expect(content((await store.get(key!))!)).toBe('offline Text\n')
+    })
+    expect(content((await store.get('doc-1'))!)).toBe('Text\nnicht verloren\n')
+    // the claim is asked for again and again, but only the first failure is logged
+    await vi.waitFor(() => expect(refused).toBeGreaterThan(4))
+    expect(
+      vi
+        .mocked(console.error)
+        .mock.calls.filter(([text]) => String(text).includes('could not claim')),
+    ).toHaveLength(1)
+
+    broken = false
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+    expect(second.session.status.value.unreadable).toBeUndefined()
+    server.offline = false
+    await vi.waitFor(() => expect(server.text).toBe('offline Text\nnicht verloren\n'))
+  })
+
   it('removes the text stored beside it once the server has it', async () => {
     const server = new FakeSyncServer(A, 'Text\n')
     const store = memoryStore()
