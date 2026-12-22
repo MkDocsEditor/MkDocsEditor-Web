@@ -773,6 +773,8 @@ async function finishDiscard(record: StagedPage, store: OfflineStore): Promise<v
     await store.delete(record.reservationId)
     // its copy may be on the way to a new id
     if (record.renewTo) await store.delete(record.renewTo)
+    // left when the disk was full while the page got its new id
+    for (const id of record.formerIds ?? []) await store.delete(id)
   }
   await pageQueue().remove(record.reservationId)
 }

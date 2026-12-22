@@ -529,6 +529,19 @@ describe('pages created in this browser', () => {
     expect(await store.get(oldId)).toBeUndefined()
   })
 
+  it('discards also the copy such a move left under the old id', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const full: OfflineStore = {
+      ...store,
+      persistent: true,
+      put: async (copy) => (await store.put(copy), false),
+    }
+    const newId = (await renew(page.reservationId, full))!
+    expect(await store.keys()).toHaveLength(2)
+    await discardPage(newId, async () => undefined, full)
+    expect(await store.keys()).toEqual([])
+  })
+
   it('leaves the move to the tab that has the text only in memory', async () => {
     const { locks, uninstall } = installLocks()
     const page = await createLocalPage('Seite.md', store)
