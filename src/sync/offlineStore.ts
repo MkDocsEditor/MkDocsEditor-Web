@@ -66,6 +66,8 @@ export interface OfflineStore {
    * another tab holds it (this tab then works with an unpersisted copy).
    */
   claim(documentId: string): Promise<(() => void) | null>
+  /** Whether a tab holds the claim, without taking it for a moment as `claim` does. */
+  isClaimed(documentId: string): Promise<boolean>
 }
 
 /**
@@ -99,6 +101,7 @@ export function memoryStore(): OfflineStore {
       claimed.add(id)
       return () => claimed.delete(id)
     },
+    isClaimed: async (id) => claimed.has(id),
   }
 }
 
@@ -168,6 +171,9 @@ export interface KeptCopy {
   actorId: string
   savedAt: number
   bytes: Uint8Array
+  epoch: string
+  /** A session wrote it beside the record (`typedCopyId`), for a later one to take in. */
+  typed: boolean
 }
 
 /**
@@ -186,7 +192,10 @@ export async function keptCopies(
     const parsed = parseRefusedCopyId(key.slice(prefix.length))
     if (parsed?.documentId !== documentId) continue
     const copy = await raw.get(key)
-    if (copy) kept.push({ key, actorId: parsed.actorId, savedAt: copy.savedAt, bytes: copy.bytes })
+    if (!copy) continue
+    const { savedAt, bytes, epoch } = copy
+    const typed = parsed.actorId.endsWith(TYPED_SUFFIX)
+    kept.push({ key, actorId: parsed.actorId, savedAt, bytes, epoch, typed })
   }
   return kept.sort((a, b) => b.savedAt - a.savedAt)
 }
@@ -213,6 +222,7 @@ export function accountStore(inner: OfflineStore, accountId: string): OfflineSto
         .filter((key) => key.startsWith(prefix + REFUSED_PREFIX))
         .map((key) => key.slice(prefix.length)),
     claim: (id) => inner.claim(prefix + id),
+    isClaimed: (id) => inner.isClaimed(prefix + id),
   }
 }
 
@@ -230,6 +240,7 @@ export function unownedStore(inner: OfflineStore): OfflineStore {
 
 const DB_NAME = 'mkdocseditor'
 const STORE = 'documents'
+const lockName = (id: string) => `mkdocseditor-doc-${id}`
 
 /**
  * IndexedDB store; falls back to memory when IndexedDB is unavailable (private mode) or a write
@@ -304,7 +315,7 @@ export function indexedDbStore(): OfflineStore {
       if (!locks) return fallback.claim(id)
       return new Promise((resolve, reject) => {
         locks
-          .request(`mkdocseditor-doc-${id}`, { ifAvailable: true }, (lock) => {
+          .request(lockName(id), { ifAvailable: true }, (lock) => {
             if (!lock) {
               resolve(null)
               return
@@ -315,6 +326,12 @@ export function indexedDbStore(): OfflineStore {
           // refused by the browser: the caller must not wait for it forever
           .catch(reject)
       })
+    },
+    async isClaimed(id) {
+      const locks = (globalThis.navigator as Navigator | undefined)?.locks
+      if (!locks) return fallback.isClaimed(id)
+      const { held } = await locks.query()
+      return held?.some(({ name }) => name === lockName(id)) === true
     },
   }
 }

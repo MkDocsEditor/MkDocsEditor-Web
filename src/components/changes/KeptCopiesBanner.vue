@@ -25,7 +25,9 @@ const props = defineProps<{
   documentId: string
   /** The file name of the page, for downloads. */
   name: string
-  /** Read the copies again when this changes (the session's `keptVersion` and `leftoversGone`). */
+  /** Which texts the page still takes in by itself (`SessionStatus.takesIn`): they are not shown. */
+  takesIn?: string | null
+  /** Read the copies again when this changes (the session's `keptVersion` and `leftTexts`). */
   refresh?: unknown
 }>()
 
@@ -40,13 +42,13 @@ let loads = 0
 async function load(): Promise<void> {
   const seq = ++loads
   try {
-    const found = await keptCopiesOf(props.documentId)
+    const found = await keptCopiesOf(props.documentId, props.takesIn)
     if (seq === loads) copies.value = found
   } catch (error) {
     console.error('mkdocseditor: could not read the kept copies', error)
   }
 }
-watch(() => [props.documentId, props.refresh], load, { immediate: true })
+watch(() => [props.documentId, props.takesIn, props.refresh], load, { immediate: true })
 
 const when = (copy: KeptCopyText) => formatDate(new Date(copy.savedAt).toISOString())
 
@@ -65,7 +67,7 @@ function download(kept: KeptCopyText): void {
 
 async function discard(kept: KeptCopyText): Promise<void> {
   try {
-    await discardKeptCopy(kept.key)
+    await discardKeptCopy(props.documentId, kept.key)
   } catch (error) {
     console.error('mkdocseditor: could not discard a kept copy', error)
     notify.error('Could not discard the kept copy.')

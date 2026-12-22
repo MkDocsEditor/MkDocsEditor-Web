@@ -8,7 +8,8 @@ import {
   typedCopyOf,
   unownedStore,
 } from './offlineStore'
-import type { OfflineStore } from './offlineStore'
+import type { KeptCopy, OfflineStore } from './offlineStore'
+import { announceTexts } from './leftText'
 
 export interface LocalCopies {
   /** Where the copies of the current user live. */
@@ -101,9 +102,21 @@ export interface KeptCopyText {
 /**
  * The copies of `documentId` that were set aside for the current user: edits a new version of the
  * page could not take in, or that the server refused from this account. The newest first.
+ *
+ * What a tab typed beside the copy of the page is not one of them while that tab is open, or while
+ * the page still takes it in: `takesIn` is the epoch of such text (`SessionStatus.takesIn`).
  */
-export async function keptCopiesOf(documentId: string): Promise<KeptCopyText[]> {
-  const copies = await keptCopies(getOfflineStore(), currentAccount(), documentId)
+export async function keptCopiesOf(
+  documentId: string,
+  takesIn?: string | null,
+): Promise<KeptCopyText[]> {
+  const store = getOfflineStore()
+  const copies: KeptCopy[] = []
+  for (const copy of await keptCopies(store, currentAccount(), documentId)) {
+    if (copy.typed && (takesIn === undefined || copy.epoch === takesIn)) continue
+    if (copy.typed && (await store.isClaimed(copy.key))) continue
+    copies.push(copy)
+  }
   if (copies.length === 0) return []
   const A = await loadAutomerge()
   const texts: KeptCopyText[] = []
@@ -120,6 +133,7 @@ export async function keptCopiesOf(documentId: string): Promise<KeptCopyText[]> 
 }
 
 /** Deletes a copy from `keptCopiesOf`. */
-export function discardKeptCopy(key: string): Promise<void> {
-  return getOfflineStore().delete(key)
+export async function discardKeptCopy(documentId: string, key: string): Promise<void> {
+  await getOfflineStore().delete(key)
+  announceTexts(documentId)
 }

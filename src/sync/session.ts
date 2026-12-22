@@ -142,8 +142,13 @@ export interface SessionStatus {
   onlyInTab?: boolean
   /** Counts the copies this session set aside ("Kept copies"); changes with every one. */
   keptVersion?: number
-  /** Changes when copies kept beside the page are gone, because their edits are in the page now. */
-  leftoversGone?: number
+  /** Changes when a tab left text beside the copy of the page, or when such text is gone. */
+  leftTexts?: number
+  /**
+   * The epoch of texts beside the copy that still come into the page; null when it takes none (it
+   * is read-only or gone, for example), undefined while that is not known.
+   */
+  takesIn?: string | null
 }
 
 export interface DocumentSession {
