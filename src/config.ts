@@ -42,8 +42,8 @@ export function parseConfig(raw: unknown, defaults: AppConfig = DEFAULT_CONFIG):
 
 let current: AppConfig = parseConfig({})
 
-/** The last `config.json` this browser got, for a start that does not get it. */
-const LAST_CONFIG_KEY = 'mkdocseditor.config'
+/** The last `config.json` this browser got here, for a start that does not get it. */
+const LAST_CONFIG_KEY = `mkdocseditor.config:${import.meta.env.BASE_URL}`
 
 /** The start of the app waits for `config.json`, which can hang while the server is replaced. */
 const CONFIG_TIMEOUT_MS = 3_000
@@ -51,20 +51,22 @@ const CONFIG_TIMEOUT_MS = 3_000
 /**
  * Loads `config.json`. When it does not come in time, or is missing or broken, the last one this
  * browser got is used: the defaults (or the `VITE_*` variables of a dev build), which come after
- * it, are wrong for a deployment whose backend is on another host.
+ * it, are wrong for a deployment whose backend is on another host. That is also why the start waits
+ * without a limit while there is no last one.
  */
 export async function loadConfig(fetchFn: typeof fetch = fetch): Promise<AppConfig> {
+  const last = lastConfig()
   try {
     const response = await fetchFn(`${import.meta.env.BASE_URL}config.json`, {
       cache: 'no-store',
-      signal: AbortSignal.timeout(CONFIG_TIMEOUT_MS),
+      ...(last ? { signal: AbortSignal.timeout(CONFIG_TIMEOUT_MS) } : {}),
     })
     if (!response.ok) throw new Error(`the server answered with ${response.status}`)
     current = parseConfig(await response.json())
     keepConfig(current)
   } catch (error) {
     console.warn('mkdocseditor: could not load config.json', error)
-    current = lastConfig() ?? parseConfig({})
+    current = last ?? parseConfig({})
   }
   return current
 }

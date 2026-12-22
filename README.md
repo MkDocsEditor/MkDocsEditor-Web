@@ -188,7 +188,7 @@ The app reads `config.json` next to `index.html` at start:
 | ------------ | -------------------------- | -------------------------------------------------------------------- |
 | `backendUrl` | `MKDOCSEDITOR_BACKEND_URL` | Base URL of the backend; empty means `/api` on the client's own host |
 
-When the file does not come within a few seconds, the app starts with the last one the browser got.
+When the file does not come within a few seconds, the app starts with the last one the browser got, if there is one.
 
 The Docker image also takes `MKDOCSEDITOR_ASSETLINKS_JSON` for Android App Links (see below).
 

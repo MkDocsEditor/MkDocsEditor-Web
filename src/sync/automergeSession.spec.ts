@@ -1269,6 +1269,14 @@ describe('Automerge session: records without an owner', () => {
     const own = accountStore(raw, 'anna')
     expect(await own.keptKeys()).toHaveLength(1)
 
+    // not into the record while only the server can tell whose it is
+    const second = open(server, 'anna', { ...raw, put: async (c) => (await raw.put(c), true) })
+    await second.ready
+    await new Promise((r) => setTimeout(r, 30))
+    expect(second.getText()).toBe('Hallo\nvon Anna\n')
+    second.close()
+    await second.released
+
     server.offline = false
     open(server, 'anna', { ...raw, put: async (c) => (await raw.put(c), true) })
     await vi.waitFor(() => expect(server.text).toBe('neu Hallo\nvon Anna\n'))
@@ -1941,6 +1949,41 @@ describe('Automerge session: a stored copy that cannot be used', () => {
     server.offline = false
     await vi.waitFor(() => expect(server.text).toBe('offline Text\nnicht verloren\n'))
   })
+
+  for (const when of ['before', 'after']) {
+    it(`does not double what others wrote when a new epoch starts ${when} the page opens with it`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      await offlineEdit(server, store)
+      // the text typed beside the record knows more of the server than the record
+      const bob = client(server, 'bob')
+      await online(bob)
+      bob.insert('end', 'BOB\n')
+      await vi.waitFor(() => expect(server.text).toBe('Text\nBOB\n'))
+      const second = client(server, 'anna', unreadableStore(store).failing)
+      await online(second)
+      expect(second.session.getText()).toBe('Text\nBOB\n')
+      server.offline = true
+      server.disconnectAll()
+      await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+      second.insert(0, 'offline ')
+      second.session.close()
+      await second.session.released
+      bob.session.close()
+
+      if (when === 'before') server.restartWithNewEpoch()
+      const third = client(server, 'anna', store)
+      await vi.waitFor(() => expect(third.session.getText()).toContain('offline '))
+      if (when === 'after') server.restartWithNewEpoch()
+      server.offline = false
+      await online(third)
+      await vi.waitFor(() => expect(server.text).toContain('offline '))
+      await vi.waitFor(() => expect(third.session.status.value.unsynced).toBe(false))
+      expect(server.text.match(/BOB/g)).toHaveLength(1)
+      expect(server.text.match(/nicht verloren/g)).toHaveLength(1)
+      expect(server.text.match(/offline /g)).toHaveLength(1)
+    })
+  }
 
   it('takes it in as well when the record can be read only later', async () => {
     const server = new FakeSyncServer(A, 'Text\n')

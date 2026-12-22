@@ -77,9 +77,10 @@ export function createStoredCopy(options: StoredCopyOptions) {
   let asideDurable = false
   /**
    * Records whose edits are in this copy: the one it was moved from while the disk was full, and
-   * what earlier sessions typed beside it. They go once the copy is stored.
+   * what earlier sessions typed beside it. They go once the copy is stored; of the latter only the
+   * version that was read (its `savedAt`), as the tab that typed it may still be open.
    */
-  const leftIds = new Set<string>()
+  const leftIds = new Map<string, number | null>()
   /** How often in a row the claim was not free. */
   let refusals = 0
   let told: CopyStorage = { unreadable: false, durable: true }
@@ -100,7 +101,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
     const copy = options.snapshot()
     if (!copy) return null
     // what comes in while this writes is not in it
-    const inCopy = new Set(leftIds)
+    const inCopy = new Map(leftIds)
     const durable = await options.store.put({ ...copy, documentId: storedId, savedAt: Date.now() })
     lastDurable = durable
     tellStorage()
@@ -125,21 +126,22 @@ export function createStoredCopy(options: StoredCopyOptions) {
   }
 
   /** The edits are in the record of the page, or on the server: other records of them go. */
-  async function dropLeftovers(left: Iterable<string> = leftIds): Promise<void> {
-    const ids = new Set(left)
-    for (const id of ids) leftIds.delete(id)
-    if (asideId !== null) ids.add(asideId)
+  async function dropLeftovers(left: ReadonlyMap<string, number | null> = leftIds): Promise<void> {
+    const ids = new Map(left)
+    for (const [id, savedAt] of ids) if (leftIds.get(id) === savedAt) leftIds.delete(id)
+    if (asideId !== null) ids.set(asideId, null)
     asideId = null
     asideDurable = false
     tellStorage()
     ids.delete(storedId)
-    for (const id of ids) await remove(id)
+    for (const [id, savedAt] of ids) await remove(id, savedAt)
     if (ids.size > 0) options.onLeftoversGone?.()
   }
 
-  async function remove(id: string): Promise<void> {
+  async function remove(id: string, savedAt: number | null = null): Promise<void> {
     try {
-      await options.store.delete(id)
+      if (savedAt === null) await options.store.delete(id)
+      else await options.store.deleteVersion(id, savedAt)
     } catch (error) {
       console.warn(`mkdocseditor: could not clean up the local copy ${id}`, error)
     }
@@ -328,8 +330,8 @@ export function createStoredCopy(options: StoredCopyOptions) {
       }
       return copies
     },
-    include(key: string): void {
-      leftIds.add(key)
+    include({ documentId: key, savedAt }: StoredCopy): void {
+      leftIds.set(key, savedAt)
     },
     /**
      * Moves the copy to `newId`, whose claim is `claim`. The copy is written under the new id
@@ -346,7 +348,7 @@ export function createStoredCopy(options: StoredCopyOptions) {
         await moveKeptCopies(options.store, oldId, newId)
         if (durable !== null && movedSafely(options.store, durable))
           await options.store.delete(oldId)
-        else if (durable === false) leftIds.add(oldId)
+        else if (durable === false) leftIds.set(oldId, null)
       } catch (error) {
         // the copy is under the new id already: the claims follow it all the same
         console.warn(`mkdocseditor: could not clean up the local copies of ${oldId}`, error)

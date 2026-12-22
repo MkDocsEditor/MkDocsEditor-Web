@@ -146,11 +146,12 @@ describe('createStoredCopy', () => {
         return true
       },
     }
-    await memory.put({ ...contents, documentId: 'beside', savedAt: 0 })
+    const beside = { ...contents, documentId: 'beside', savedAt: 0 }
+    await memory.put(beside)
     const copy = setup(store)
     await copy.open('doc')
     const first = copy.persist()
-    copy.include('beside')
+    copy.include(beside)
     finish!()
     await first
     expect(await memory.get('beside')).toBeDefined()
@@ -158,6 +159,21 @@ describe('createStoredCopy', () => {
     finish!()
     await second
     expect(await memory.get('beside')).toBeUndefined()
+  })
+
+  it('leaves a copy that its tab wrote again since it was taken in', async () => {
+    const memory = memoryStore()
+    const store: OfflineStore = {
+      ...memory,
+      put: async (copy) => (await memory.put(copy), true),
+    }
+    const beside = { ...contents, documentId: 'beside', savedAt: 1 }
+    const copy = setup(store)
+    await copy.open('doc')
+    copy.include(beside)
+    await memory.put({ ...beside, savedAt: 2 })
+    await copy.persist()
+    expect((await memory.get('beside'))?.savedAt).toBe(2)
   })
 
   it('still says that the copy cannot be read when another tab holds it for a moment', async () => {

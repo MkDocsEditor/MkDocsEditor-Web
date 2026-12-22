@@ -592,6 +592,12 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     }
     const before = text()
     doc = A.merge(doc, A.load<DocContent>(existing.bytes, { actor: existing.actorId }))
+    // What the server had when that copy was written is not unsynced here either: a rebase onto a
+    // new epoch would insert it a second time.
+    if (!existing.serverHeadsUnusable && !headsUnusable && A.hasHeads(doc, existing.serverHeads)) {
+      const known = [...new Set([...serverHeads, ...existing.serverHeads])]
+      serverHeads = A.getHeads(A.view(doc, known))
+    }
     emit(diffText(before, text()))
     updateUnsynced()
     scheduleFlush()
@@ -608,7 +614,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       doc !== null &&
       !closed &&
       copy.claimed &&
-      !copy.isUnowned &&
+      // also true for a record without an owner, until the server tells whose it is
       !readOnly &&
       !discardLocalEdits &&
       // the login can have changed since the store was opened
@@ -622,7 +628,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         if (!mine() || typed.epoch !== epoch) continue
         try {
           await mergeStoredCopy(typed)
-          copy.include(typed.documentId)
+          copy.include(typed)
           copy.schedule()
         } catch (error) {
           console.warn('mkdocseditor: could not take in the text typed beside a copy', error)

@@ -75,7 +75,7 @@ describe('loadConfig', () => {
   })
 
   it('uses /api of the same origin when the last one is broken', async () => {
-    localStorage.setItem('mkdocseditor.config', '{nope')
+    localStorage.setItem('mkdocseditor.config:/', '{nope')
     await loadConfig(failures[0]![1]())
     expect(getConfig().backendUrl).toBe(sameOrigin)
     expect(warn).toHaveBeenCalledTimes(2)
@@ -95,6 +95,14 @@ describe('loadConfig', () => {
     expect(timeout.mock.calls[0]![0]).toBeLessThanOrEqual(5_000)
     limit.abort(new DOMException('too slow', 'TimeoutError'))
     expect((await loading).backendUrl).toBe('https://api.example.com')
+  })
+
+  it('waits without a last config: the defaults may be wrong here', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    const fetchFn = answer('https://api.example.com')
+    await loadConfig(fetchFn)
+    expect(timeout).not.toHaveBeenCalled()
+    expect(fetchFn.mock.calls[0]![1]).not.toHaveProperty('signal')
   })
 
   it('works in a browser that stores nothing', async () => {
