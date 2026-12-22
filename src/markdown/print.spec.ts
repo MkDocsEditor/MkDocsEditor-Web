@@ -387,7 +387,7 @@ describe('prepareFolderForPrint', () => {
       await settle(document.body, `blob:${src}`, 'load')
     await settle(document.body, 'blob:https://x.example/a.png', 'load')
     expect(await result).toEqual({ missingImages: ['Model'] })
-    expect(asked.sort()).toEqual([
+    expect([...asked].sort()).toEqual([
       '/Garden/img/bed.png',
       '/Garden/parts/a.stl',
       '/Kitchen/oven%20door.jpg',

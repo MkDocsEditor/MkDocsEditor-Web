@@ -214,6 +214,55 @@ export default defineConfigWithVueTs(
   },
 
   {
+    // The rules of sonarjs that find mistakes; most of its others are about style.
+    name: 'app/mistakes',
+    files: ['**/*.{vue,ts,mts,tsx}'],
+    plugins: { sonarjs: pluginSonar },
+    rules: {
+      // Comparisons and branches
+      'sonarjs/strings-comparison': 'error',
+      'sonarjs/no-identical-expressions': 'error',
+      'sonarjs/no-identical-conditions': 'error',
+      'sonarjs/no-all-duplicated-branches': 'error',
+      'sonarjs/no-collection-size-mischeck': 'error',
+      // Values that are lost or wrong
+      'sonarjs/no-ignored-return': 'error',
+      'sonarjs/no-use-of-empty-return-value': 'error',
+      'sonarjs/array-callback-without-return': 'error',
+      'sonarjs/no-element-overwrite': 'error',
+      'sonarjs/no-empty-collection': 'error',
+      'sonarjs/no-unthrown-error': 'error',
+      'sonarjs/no-useless-increment': 'error',
+      'sonarjs/for-loop-increment-sign': 'error',
+      'sonarjs/no-misleading-array-reverse': 'error',
+      'sonarjs/no-globals-shadowing': 'error',
+      'sonarjs/no-try-promise': 'error',
+      // Regular expressions
+      'sonarjs/stateful-regex': 'error',
+      'sonarjs/existing-groups': 'error',
+      'sonarjs/anchor-precedence': 'error',
+      'sonarjs/empty-string-repetition': 'error',
+      'sonarjs/no-empty-alternatives': 'error',
+      // Tests
+      'sonarjs/no-same-argument-assert': 'error',
+      'sonarjs/no-incompatible-assertion-types': 'error',
+      'sonarjs/async-test-assertions': 'error',
+      'sonarjs/synchronous-exception-assertions': 'error',
+      'sonarjs/no-exclusive-tests': 'error',
+      'sonarjs/no-debug-commands-in-ui-tests': 'error',
+      // Security
+      'sonarjs/dompurify-unsafe-config': 'error',
+      'sonarjs/post-message': 'error',
+    },
+  },
+  {
+    // TODO: remove once the open branches with changes in src/sync are merged (localPages.spec.ts)
+    name: 'app/mistakes-sync',
+    files: ['src/sync/**'],
+    rules: { 'sonarjs/no-misleading-array-reverse': 'off' },
+  },
+
+  {
     ...pluginVitest.configs.recommended,
     files: ['src/**/__tests__/*', 'src/**/*.spec.ts'],
   },
