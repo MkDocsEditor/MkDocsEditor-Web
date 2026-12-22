@@ -24,7 +24,7 @@ import {
   CLOSE_TOO_LARGE,
 } from './socket'
 import type { SocketLike } from './socket'
-import { diffText } from './session'
+import { diffForMerge, diffText } from './session'
 import type { DocumentSession, SessionMe, SessionStatus, TextChange, WrittenRange } from './session'
 import { createStoredCopy } from './storedCopy'
 import { WAIT_LIMIT_MS, headsOf } from './agentFocus'
@@ -793,7 +793,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       return keepAside(UNMERGED, existing)
     }
     const before = text()
-    const rebased = rebaseChanges(base, diffText(base, old.content), before)
+    const rebased = rebaseChanges(base, diffForMerge(base, old.content), before)
     if (rebased.length > 0) {
       joinTypedAt(existing)
       takeNextActor()
@@ -1044,7 +1044,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
           ? loaded.content
           : textAt(doc, epoch === serverEpoch ? commonHeads(doc, loaded, serverHeads) : serverHeads)
         if (base !== null) {
-          const unsynced = diffText(base, doc.content)
+          const unsynced = diffForMerge(base, doc.content)
           const rebased = rebaseChanges(base, unsynced, loaded.content)
           if (rebased.length > 0) {
             next = A.change(loaded, (d) => {

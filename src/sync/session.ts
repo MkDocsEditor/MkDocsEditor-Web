@@ -1,4 +1,5 @@
-import DiffMatchPatch, { DIFF_DELETE, DIFF_EQUAL } from 'diff-match-patch'
+import DiffMatchPatch, { DIFF_DELETE, DIFF_EQUAL, DIFF_INSERT } from 'diff-match-patch'
+import type { Diff } from 'diff-match-patch'
 import type { Ref } from 'vue'
 
 import type { AgentInfo } from './protocol'
@@ -215,6 +216,9 @@ export function applyChanges(text: string, changes: readonly TextChange[]): stri
   return result
 }
 
+/** How long the diff for a merge may compare the characters of changed lines. */
+const MERGE_SECONDS = 2
+
 /**
  * The changes turning `before` into `after`, as sequential TextChanges: only the parts that differ,
  * each on its own, so that a caret in text that stayed keeps its place, and one in a changed word
@@ -223,12 +227,69 @@ export function applyChanges(text: string, changes: readonly TextChange[]): stri
  * whole words where that reads better). Never splits a UTF-16 surrogate pair.
  */
 export function diffText(before: string, after: string): TextChange[] {
-  if (before === after) return []
-  const dmp = new DiffMatchPatch()
   // on a huge text, a coarser diff rather than a long wait
-  dmp.Diff_Timeout = 0.5
+  return diffWithin(0.5, before, after)
+}
+
+function diffWithin(seconds: number, before: string, after: string): TextChange[] {
+  if (before === after) return []
+  return changesOf(diffsWithin(seconds, before, after), before, after)
+}
+
+function diffsWithin(seconds: number, before: string, after: string): Diff[] {
+  const dmp = new DiffMatchPatch()
+  dmp.Diff_Timeout = seconds
   const diffs = dmp.diff_main(before, after)
   dmp.diff_cleanupSemantic(diffs)
+  return diffs
+}
+
+/**
+ * Like `diffText`, for a merge, which has to tell the text that stayed from the text that changed:
+ * a line that stayed is never part of a change, also when all around it is new. Takes as long as it
+ * needs for the lines (seconds when no line of a huge page stayed). Changed lines are compared by
+ * characters, each with the one in its place when there are as many as before; they count as
+ * changed as a whole when that takes too long.
+ */
+export function diffForMerge(before: string, after: string): TextChange[] {
+  if (before === after) return []
+  const dmp = new DiffMatchPatch()
+  dmp.Diff_Timeout = 0
+  const { chars1, chars2, lineArray } = dmp.diff_linesToChars_(before, after)
+  const lines = dmp.diff_main(chars1, chars2, false)
+  dmp.diff_charsToLines_(lines, lineArray)
+  const until = performance.now() + MERGE_SECONDS * 1000
+  let diffs: Diff[] = []
+  const compare = (removed: string, added: string) => {
+    const seconds = (until - performance.now()) / 1000
+    if (removed && added && seconds > 0) diffs = diffs.concat(diffsWithin(seconds, removed, added))
+    else {
+      if (removed) diffs.push([DIFF_DELETE, removed])
+      if (added) diffs.push([DIFF_INSERT, added])
+    }
+  }
+  let removed: string[] = []
+  let added: string[] = []
+  const compareLines = () => {
+    if (removed.length === added.length) removed.forEach((line, i) => compare(line, added[i]!))
+    else compare(removed.join(''), added.join(''))
+    removed = []
+    added = []
+  }
+  for (const [op, text] of lines) {
+    if (op === DIFF_EQUAL) {
+      compareLines()
+      diffs.push([op, text])
+    } else if (op === DIFF_DELETE) removed = removed.concat(linesOf(text))
+    else added = added.concat(linesOf(text))
+  }
+  compareLines()
+  return changesOf(diffs, before, after)
+}
+
+const linesOf = (text: string): string[] => text.split(/(?<=\n)/)
+
+function changesOf(diffs: readonly Diff[], before: string, after: string): TextChange[] {
   // the parts that differ, by where they are in both texts
   const hunks: { fromA: number; toA: number; fromB: number; toB: number }[] = []
   let a = 0

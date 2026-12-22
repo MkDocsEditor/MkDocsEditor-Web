@@ -3199,23 +3199,23 @@ describe('rebaseChanges', () => {
     )
   })
 
-  it('puts a change whose removed text changed next to its context, not at the old position', () => {
+  it('puts a change next to the other version of what it replaced, not at the old position', () => {
     const base = 'Anfang\nApfel und Birne\nEnde'
     const from = base.indexOf('Birne')
     const unsynced = [{ from, to: from + 5, insert: 'Kirsche' }]
     const target = 'Viel neuer Text davor.\nAnfang\nApfel und Banane\nEnde'
     expect(applyChanges(target, rebaseChanges(base, unsynced, target))).toBe(
-      'Viel neuer Text davor.\nAnfang\nApfel und Kirsche\nBanane\nEnde',
+      'Viel neuer Text davor.\nAnfang\nApfel und Kirsche Banane\nEnde',
     )
   })
 
-  it('puts it before its following context when the preceding one is gone', () => {
+  it('puts it before the other version also when the text around it is gone', () => {
     const base = 'Anfang\nApfel und Birne\nEnde'
     const from = base.indexOf('Birne')
     const unsynced = [{ from, to: from + 5, insert: 'Kirsche' }]
     const target = 'Ganz anders: Banane\nEnde'
     expect(applyChanges(target, rebaseChanges(base, unsynced, target))).toBe(
-      'Ganz anders: Banane\nKirsche\nEnde',
+      'Kirsche Ganz anders: Banane\nEnde',
     )
   })
 
