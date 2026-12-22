@@ -137,6 +137,19 @@ describe('createStoredCopy', () => {
       expect(await memory.get('new')).toBeDefined()
     })
 
+    it('writes a moved copy again by itself, so that the old record can go', async () => {
+      vi.useFakeTimers()
+      const { memory, store, state } = fullStore()
+      await memory.put({ ...contents, documentId: 'old', savedAt: 0 })
+      const copy = setup(store)
+      await copy.open('old')
+      await copy.moveTo('new', (await store.claim('new'))!)
+      state.full = false
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(await memory.get('old')).toBeUndefined()
+      copy.close()
+    })
+
     it('keeps the record without an owner when the own copy is not stored', async () => {
       const { memory, store } = fullStore()
       await memory.put({ ...contents, documentId: 'doc', savedAt: 0 })

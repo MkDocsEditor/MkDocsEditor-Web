@@ -1,0 +1,1087 @@
+[
+  {
+    "name": "same: insert",
+    "base": "start\n",
+    "server": "start\nLAST\n",
+    "mine": "start\nLAST\n",
+    "result": "start\nLAST\n"
+  },
+  {
+    "name": "same: tally, one from each person counts once",
+    "base": "Punkte: III\n",
+    "server": "Punkte: IIII\n",
+    "mine": "Punkte: IIII\n",
+    "result": "Punkte: IIII\n"
+  },
+  {
+    "name": "same: list line of two people",
+    "base": "- Brot\n",
+    "server": "- Brot\n- Milch\n",
+    "mine": "- Brot\n- Milch\n",
+    "result": "- Brot\n- Milch\n"
+  },
+  {
+    "name": "same: list line in two lists stays twice",
+    "base": "# A\n\n# B\n\n",
+    "server": "# A\n\n# B\n- Milch\n\n",
+    "mine": "# A\n- Milch\n\n# B\n\n",
+    "result": "# A\n- Milch\n\n# B\n- Milch\n\n"
+  },
+  {
+    "name": "part: start of a new line",
+    "base": "eins\nzwei",
+    "server": "eins\nHallo\nzwei",
+    "mine": "eins\nHallo Welt\nzwei",
+    "result": "eins\nHallo Welt\nzwei"
+  },
+  {
+    "name": "part: end of a new line",
+    "base": "eins\nzwei",
+    "server": "eins\nWelt\nzwei",
+    "mine": "eins\nHallo Welt\nzwei",
+    "result": "eins\nHallo Welt\nzwei"
+  },
+  {
+    "name": "part: start of words, repeated word",
+    "base": "a b",
+    "server": "a sehr b",
+    "mine": "a sehr sehr gut b",
+    "result": "a sehr sehr gut b"
+  },
+  {
+    "name": "part: end of words",
+    "base": "a b",
+    "server": "a gut b",
+    "mine": "a sehr sehr gut b",
+    "result": "a sehr sehr gut b"
+  },
+  {
+    "name": "part: middle, without spaces",
+    "base": "ab",
+    "server": "aliebeb",
+    "mine": "aHallo liebe Weltb",
+    "result": "aHallo liebe Weltb"
+  },
+  {
+    "name": "part: first of several new lines",
+    "base": "eins",
+    "server": "eins\na\nb",
+    "mine": "eins\na\nb\nc",
+    "result": "eins\na\nb\nc"
+  },
+  {
+    "name": "part: first characters before the first line",
+    "base": "eins\nzwei",
+    "server": "neueins\nzwei",
+    "mine": "neu\nmehr\neins\nzwei",
+    "result": "neu\nmehr\neins\nzwei"
+  },
+  {
+    "name": "part: first characters before a line",
+    "base": "eins\nzwei",
+    "server": "eins\nneuzwei",
+    "mine": "eins\nneu\nmehr\nzwei",
+    "result": "eins\nneu\nmehr\nzwei"
+  },
+  {
+    "name": "part: first text above a line",
+    "base": "\nzwei",
+    "server": "Hallo\nzwei",
+    "mine": "Hallo Welt\nzwei",
+    "result": "Hallo Welt\nzwei"
+  },
+  {
+    "name": "part: start of a comma clause",
+    "base": "ab cd",
+    "server": "ab, cd",
+    "mine": "ab, dann mehr cd",
+    "result": "ab, dann mehr cd"
+  },
+  {
+    "name": "part: start of a line, others changed the lines around it",
+    "base": "eins\nzwei\ndrei",
+    "server": "KOPF\neins\nHallo\nzwei\nDREI",
+    "mine": "eins\nHallo Welt\nzwei\ndrei",
+    "result": "KOPF\neins\nHallo Welt\nzwei\nDREI"
+  },
+  {
+    "name": "part: two parts in two places",
+    "base": "eins\nzwei\ndrei",
+    "server": "eins\nHallo\nzwei\ndrei\nEnde",
+    "mine": "eins\nHallo Welt\nzwei\ndrei\nEnde gut",
+    "result": "eins\nHallo Welt\nzwei\ndrei\nEnde gut"
+  },
+  {
+    "name": "part: new line among equal lines",
+    "base": "eins\neins\neins",
+    "server": "eins\neins\neins\neins",
+    "mine": "eins\neins\neins\neins neu\neins",
+    "result": "eins\neins\neins\neins neu\neins"
+  },
+  {
+    "name": "part: same text one line further is not a part",
+    "base": "eins\nzwei\ndrei",
+    "server": "eins\nzwei\nHallo\ndrei",
+    "mine": "eins\nHallo Welt\nzwei\ndrei",
+    "result": "eins\nHallo Welt\nzwei\nHallo\ndrei"
+  },
+  {
+    "name": "part: other text in the same place is not a part",
+    "base": "eins\nzwei",
+    "server": "eins\nHallo Ben\nzwei",
+    "mine": "eins\nHallo Welt\nzwei",
+    "result": "eins\nHallo Welt\nHallo Ben\nzwei"
+  },
+  {
+    "name": "part: text with something deleted inside is not a part",
+    "base": "eins\nzwei",
+    "server": "eins\nHall Welt\nzwei",
+    "mine": "eins\nHallo Welt\nzwei",
+    "result": "eins\nHallo Welt\nHall Welt\nzwei"
+  },
+  {
+    "name": "part: server has more: only its text",
+    "base": "eins\nzwei",
+    "server": "eins\nHallo Welt\nzwei",
+    "mine": "eins\nHallo\nzwei",
+    "result": "eins\nHallo Welt\nzwei"
+  },
+  {
+    "name": "part: only a line break is not a part",
+    "base": "eins\nzwei",
+    "server": "eins\n\nzwei",
+    "mine": "eins\n\nneu\nzwei",
+    "result": "eins\n\nneu\nzwei"
+  },
+  {
+    "name": "part: not when a word was replaced",
+    "base": "Rot und Blau",
+    "server": "Rot und Grün",
+    "mine": "Rot und Grün gelb",
+    "result": "Rot und Grün gelb"
+  },
+  {
+    "name": "part: not when the server deleted there",
+    "base": "eins zwei",
+    "server": "eins Hallo",
+    "mine": "eins Hallo Welt zwei",
+    "result": "eins Hallo Welt Hallo"
+  },
+  {
+    "name": "part: typed on at the end of the page",
+    "base": "a\n",
+    "server": "a\nb\n",
+    "mine": "a\nb\nc",
+    "result": "a\nb\nc"
+  },
+  {
+    "name": "part: typed on at the end of the page, several lines",
+    "base": "a\n",
+    "server": "a\nb\n",
+    "mine": "a\nb\nc\nd\n",
+    "result": "a\nb\nc\nd\n"
+  },
+  {
+    "name": "part: fits at several places",
+    "base": "a\n",
+    "server": "a\nja\n",
+    "mine": "a\nja\nja\nja\n",
+    "result": "a\nja\nja\nja\n"
+  },
+  {
+    "name": "part: fits at several places, others go on after it",
+    "base": "a b",
+    "server": "a ha b!",
+    "mine": "a ha ha b",
+    "result": "a ha ha b!"
+  },
+  {
+    "name": "part: new line next to equal lines",
+    "base": "x\nx\nx\n",
+    "server": "x\nx\ny\nx\n",
+    "mine": "x\nx\ny z\nx\n",
+    "result": "x\nx\ny z\nx\n"
+  },
+  {
+    "name": "part: slides between two equal lines",
+    "base": "a\n\nb\n",
+    "server": "a\n\nHallo\n\nb\n",
+    "mine": "a\n\nHallo Welt\n\nb\n",
+    "result": "a\n\nHallo Welt\n\nb\n"
+  },
+  {
+    "name": "part: server has more, at the end",
+    "base": "",
+    "server": "hello world",
+    "mine": "hello",
+    "result": "hello world"
+  },
+  {
+    "name": "part: server has more, at the end of the page",
+    "base": "a\n",
+    "server": "a\nb\nc",
+    "mine": "a\nb\n",
+    "result": "a\nb\nc"
+  },
+  {
+    "name": "part: short insert of someone else counts as a part of mine",
+    "base": "a ",
+    "server": "a e",
+    "mine": "a hello.",
+    "result": "a hello."
+  },
+  {
+    "name": "part: short insert of mine counts as a part of the other one",
+    "base": "a ",
+    "server": "a hello.",
+    "mine": "a e",
+    "result": "a hello."
+  },
+  {
+    "name": "part: only spaces here are not a part",
+    "base": "a b",
+    "server": "a x  y b",
+    "mine": "a    b",
+    "result": "a    x  y b"
+  },
+  {
+    "name": "part: a word of its own before the next word is not a part",
+    "base": "a b",
+    "server": "a e b",
+    "mine": "a hello. b",
+    "result": "a hello. e b"
+  },
+  {
+    "name": "part: server has more, others changed another line",
+    "base": "eins\nzwei\ndrei\n",
+    "server": "EINS\nzwei\nHallo Welt\ndrei\n",
+    "mine": "eins\nzwei\nHallo\ndrei\n",
+    "result": "EINS\nzwei\nHallo Welt\ndrei\n"
+  },
+  {
+    "name": "part: not when the server deleted text right before it",
+    "base": "eins zwei drei\nvier\n",
+    "server": "eins zwei\nneu\nvier\n",
+    "mine": "eins zwei drei\nneu mehr\nvier\n",
+    "result": "eins zwei\nneu\nneu mehr\nvier\n"
+  },
+  {
+    "name": "part: the rest of an insert stays behind a line that both changed",
+    "base": " \n\n",
+    "server": "aaa\nb\n",
+    "mine": "\nb\n",
+    "result": "aaa\nb\n"
+  },
+  {
+    "name": "both: both replaced the same word",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag Banane.",
+    "mine": "Ich mag Kirsche.",
+    "result": "Ich mag Kirsche Banane."
+  },
+  {
+    "name": "both: both replaced the same number",
+    "base": "Treffen um 10 Uhr",
+    "server": "Treffen um 12 Uhr",
+    "mine": "Treffen um 11 Uhr",
+    "result": "Treffen um 11 12 Uhr"
+  },
+  {
+    "name": "both: both replaced a written number",
+    "base": "Treffen um zehn Uhr",
+    "server": "Treffen um zwölf Uhr",
+    "mine": "Treffen um elf Uhr",
+    "result": "Treffen um elf zwölf Uhr"
+  },
+  {
+    "name": "both: both replaced a word that shares letters",
+    "base": "Rot und Blau",
+    "server": "Rot und Gelb",
+    "mine": "Rot und Grün",
+    "result": "Rot und Grün Gelb"
+  },
+  {
+    "name": "both: replaced two words, server replaced one of them",
+    "base": "eins zwei drei",
+    "server": "eins two drei",
+    "mine": "eins ZWEI DREI",
+    "result": "eins ZWEI DREI two"
+  },
+  {
+    "name": "both: replacement with a line break",
+    "base": "Rot und Blau",
+    "server": "Rot und Gelb",
+    "mine": "Rot und Grün\nneu",
+    "result": "Rot und Grün\nneu\nGelb"
+  },
+  {
+    "name": "both: both inserted a word",
+    "base": "a b",
+    "server": "a y b",
+    "mine": "a x b",
+    "result": "a x y b"
+  },
+  {
+    "name": "both: different words",
+    "base": "aa 2026 bb",
+    "server": "aa 2027 bb",
+    "mine": "AA 2026 BB",
+    "result": "AA 2027 BB"
+  },
+  {
+    "name": "both: same replacement",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag Kirsche.",
+    "mine": "Ich mag Kirsche.",
+    "result": "Ich mag Kirsche."
+  },
+  {
+    "name": "both: different corrections in one word, server added a letter",
+    "base": "Der hausbau dauert",
+    "server": "Der hausbaus dauert",
+    "mine": "Der Hausbau dauert",
+    "result": "Der Hausbaus dauert"
+  },
+  {
+    "name": "both: different corrections in one word",
+    "base": "ein Hauzbaj hier",
+    "server": "ein Hauzbau hier",
+    "mine": "ein Mauzbaj hier",
+    "result": "ein Mauzbau hier"
+  },
+  {
+    "name": "both: both replaced a word that shares most letters",
+    "base": "ein Birne hier",
+    "server": "ein Banane hier",
+    "mine": "ein Kirsche hier",
+    "result": "ein Kirsche Banane hier"
+  },
+  {
+    "name": "both: different digits, one replaced",
+    "base": "Jahr 2026 war",
+    "server": "Jahr 2027 war",
+    "mine": "Jahr 2016 war",
+    "result": "Jahr 2016 2027 war"
+  },
+  {
+    "name": "both: first digit here, last digit there",
+    "base": "Jahr 2026 war",
+    "server": "Jahr 2027 war",
+    "mine": "Jahr 1026 war",
+    "result": "Jahr 1027 war"
+  },
+  {
+    "name": "both: word in a name with underscores",
+    "base": "foo_alt_bar",
+    "server": "foo_new_bar",
+    "mine": "foo_neu_bar",
+    "result": "foo_neu new_bar"
+  },
+  {
+    "name": "both: both replaced a punctuation mark",
+    "base": "Ende. Danach",
+    "server": "Ende? Danach",
+    "mine": "Ende! Danach",
+    "result": "Ende!? Danach"
+  },
+  {
+    "name": "both: both replaced a number that shares a digit",
+    "base": "Kostet 10 Euro.",
+    "server": "Kostet 20 Euro.",
+    "mine": "Kostet 15 Euro.",
+    "result": "Kostet 15 20 Euro."
+  },
+  {
+    "name": "both: replacements that share a changed letter",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag Kirne.",
+    "mine": "Ich mag Kirsche.",
+    "result": "Ich mag Kirsche."
+  },
+  {
+    "name": "both: shortened here, replaced there",
+    "base": "Ich mag Birnen.",
+    "server": "Ich mag Bananen.",
+    "mine": "Ich mag Birne.",
+    "result": "Ich mag Banane."
+  },
+  {
+    "name": "both: deleted here, replaced there",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag Banane.",
+    "mine": "Ich mag.",
+    "result": "Ich mag."
+  },
+  {
+    "name": "both: inserted words inside a replacement",
+    "base": "abcdef",
+    "server": "abcZ Zdef",
+    "mine": "aXf",
+    "result": "aXf abcZ Zdef"
+  },
+  {
+    "name": "both: inserted letters inside a replacement",
+    "base": "abcdef",
+    "server": "abcZdef",
+    "mine": "aXf",
+    "result": "aXf abcZdef"
+  },
+  {
+    "name": "both: deleted a word that the server replaced",
+    "base": "eins zwei drei vier",
+    "server": "eins X vier",
+    "mine": "eins drei vier",
+    "result": "eins X vier"
+  },
+  {
+    "name": "both: others added text around an insert",
+    "base": "bb ab",
+    "server": "aa  abbb",
+    "mine": "aabb",
+    "result": "aabb aa  abbb"
+  },
+  {
+    "name": "both: repeated letters",
+    "base": "baa",
+    "server": "bbb bba",
+    "mine": "aaaa",
+    "result": "aaaa bbb bba"
+  },
+  {
+    "name": "both: replaced the end that the server deleted",
+    "base": "abcdef",
+    "server": "abf",
+    "mine": "aX",
+    "result": "aX abf"
+  },
+  {
+    "name": "both: deleted a word inside of what the server replaced",
+    "base": "a b c",
+    "server": "X b c",
+    "mine": "a c",
+    "result": "X c"
+  },
+  {
+    "name": "both: replaced here, deleted there",
+    "base": "Ich mag Birne.",
+    "server": "Ich mag .",
+    "mine": "Ich mag Kirsche.",
+    "result": "Ich mag Kirsche."
+  },
+  {
+    "name": "both: replaced all, server replaced two words",
+    "base": "zwei und drei",
+    "server": "two und three",
+    "mine": "ALLES",
+    "result": "ALLES two three"
+  },
+  {
+    "name": "both: server replaced all, two words here",
+    "base": "zwei und drei",
+    "server": "ALLES",
+    "mine": "two und three",
+    "result": "two three ALLES"
+  },
+  {
+    "name": "both: replaced all, server's versions with a line break",
+    "base": "zwei und drei und vier",
+    "server": "two und drei und four\nfive",
+    "mine": "ALLES",
+    "result": "ALLES two\nfour\nfive"
+  },
+  {
+    "name": "both: replaced all, server has the word too",
+    "base": "zwei und drei",
+    "server": "ALLES und three",
+    "mine": "ALLES",
+    "result": "ALLES ALLES three"
+  },
+  {
+    "name": "both: replaced a word after an insert of the server",
+    "base": "der Satz",
+    "server": "neu der Satz",
+    "mine": "mein Satz",
+    "result": "neu mein Satz"
+  },
+  {
+    "name": "both: both replaced an emoji",
+    "base": "eins 😀",
+    "server": "eins 😂",
+    "mine": "eins 😁",
+    "result": "eins 😁😂"
+  },
+  {
+    "name": "random: digit stays apart",
+    "base": "b.",
+    "server": "7",
+    "mine": "7 .",
+    "result": "7 ."
+  },
+  {
+    "name": "random: line break stays with the replacement",
+    "base": "-a",
+    "server": "-\n7",
+    "mine": "b",
+    "result": "b\n7"
+  },
+  {
+    "name": "random: letters outside of the BMP with a line break",
+    "base": ".Rot\n 12",
+    "server": ".\n𝒳",
+    "mine": "7",
+    "result": "7 𝒳"
+  },
+  {
+    "name": "random: letters outside of the BMP, moved punctuation",
+    "base": "b.-",
+    "server": ".b-",
+    "mine": "𝒳",
+    "result": "𝒳 b"
+  },
+  {
+    "name": "random: server deleted everything",
+    "base": "12a",
+    "server": "",
+    "mine": "112a7",
+    "result": "112a7"
+  },
+  {
+    "name": "random: deleted all, server added a letter",
+    "base": "bb",
+    "server": "ab",
+    "mine": "",
+    "result": "a"
+  },
+  {
+    "name": "random: insert around a replaced end",
+    "base": "12-",
+    "server": "7",
+    "mine": "-12a-",
+    "result": "-a7"
+  },
+  {
+    "name": "random: several inserts around a word",
+    "base": ".Rot",
+    "server": ".𝒳Rota",
+    "mine": ".7",
+    "result": ".7 𝒳Rota"
+  },
+  {
+    "name": "random: letter glued to a deletion",
+    "base": "a-",
+    "server": "a7",
+    "mine": "",
+    "result": "7"
+  },
+  {
+    "name": "random: deleted the start, server replaced a word",
+    "base": "eins zwei drei vier",
+    "server": "eins X vier",
+    "mine": "drei vier",
+    "result": "X vier"
+  },
+  {
+    "name": "emoji: replaced here, text inserted before it there",
+    "base": "a 😀 b",
+    "server": "a neu 😀 b",
+    "mine": "a 😁 b",
+    "result": "a neu 😁 b"
+  },
+  {
+    "name": "emoji: inserted before one with the same first half, others changed the text before it",
+    "base": "Hallo 😀",
+    "server": "Moin 😀",
+    "mine": "Hallo 😁😀",
+    "result": "Moin 😁😀"
+  },
+  {
+    "name": "emoji: inserted after one with the same second half",
+    "base": "x🐀y",
+    "server": "X🐀y",
+    "mine": "x🐀🠀y",
+    "result": "X🐀🠀y"
+  },
+  {
+    "name": "emoji: server has one of two",
+    "base": "x 😀 y\n",
+    "server": "x 😀😁 y\n",
+    "mine": "x 😀😁😂 y\n",
+    "result": "x 😀😁😂 y\n"
+  },
+  {
+    "name": "emoji: both inserted another one next to it",
+    "base": "😀",
+    "server": "😀😁",
+    "mine": "😀😂",
+    "result": "😀😂😁"
+  },
+  {
+    "name": "emoji: deleted here, replaced there",
+    "base": "a 😀 b",
+    "server": "a 😁 b",
+    "mine": "a  b",
+    "result": "a 😁 b"
+  },
+  {
+    "name": "emoji: inserts that share only halves have nothing in common",
+    "base": "🐀",
+    "server": "🐂🐀",
+    "mine": "😃🠂🐀",
+    "result": "😃🠂🐂🐀"
+  },
+  {
+    "name": "emoji: the text before one with the same first half was replaced",
+    "base": "😁b😀",
+    "server": "z😀",
+    "mine": "😁yb😀",
+    "result": "yz😀"
+  },
+  {
+    "name": "kept: text typed into a blank line, and a new blank line, around a line that others changed",
+    "base": "# Liste\nHaus streichen 10\n\nMilch 11\n\n",
+    "server": "# Liste\nHaus streichen 10\n\nMilch 77\n\n",
+    "mine": "# Liste\nHaus streichen 10\nbald\nMilch 11\n\n\n",
+    "result": "# Liste\nHaus streichen 10\nbald\nMilch 77\n\n\n"
+  },
+  {
+    "name": "kept: text typed around a line that others changed",
+    "base": "# Einkauf\n\nMilch 3\n\nBrot\n",
+    "server": "# Einkauf\n\nMilch 5\n\nBrot\n",
+    "mine": "# Einkauf\nfuer Samstag\nMilch 3 Liter\nvom Bauern\n\nBrot\n",
+    "result": "# Einkauf\nfuer Samstag\nMilch 5 Liter\nvom Bauern\n\nBrot\n"
+  },
+  {
+    "name": "kept: a line that others changed, with a new line between two equal ones",
+    "base": "x\nRegen 10\nRegen 11\n",
+    "server": "x\nRegen 1077\nRegen 11\n",
+    "mine": "x x\nRegen 10\nx\nRegen 11\n",
+    "result": "x x\nRegen 1077\nx\nRegen 11\n"
+  },
+  {
+    "name": "kept: a corrected letter in a line that was moved",
+    "base": "eins\nzwete\ndrei\n",
+    "server": "eins\nzweite\ndrei\n",
+    "mine": "eins\ndrei\nzwete\n",
+    "result": "eins\nzweite\ndrei\nzwete\n"
+  },
+  {
+    "name": "part: the next insert goes behind the one that is a part of the other one",
+    "base": "\n",
+    "server": "\nb\nb\n",
+    "mine": "b\n\naa",
+    "result": "\nb\nb\naa"
+  },
+  {
+    "name": "part: inserts that only have a part in common both stay as a whole",
+    "base": "a\n",
+    "server": "a\none three\n",
+    "mine": "a\none two\n",
+    "result": "a\none two\none three\n"
+  },
+  {
+    "name": "kept: a changed number, with a new blank line before it",
+    "base": "# Liste\nBrot 1\n\n",
+    "server": "# Liste\nBrot 92\n\n",
+    "mine": "# Liste\n\nBrot 1\nLiter Liter\n",
+    "result": "# Liste\n\nBrot 92\nLiter Liter\n"
+  },
+  {
+    "name": "kept: a changed number, with words typed into its line and a new line",
+    "base": "Regen 10\nRegen 11\n",
+    "server": "Regen 77\nRegen 11\n",
+    "mine": "Regen nachher 10\nmorgen\nRegen 11\n",
+    "result": "Regen nachher 77\nmorgen\nRegen 11\n"
+  },
+  {
+    "name": "kept: a changed number, with text typed around it and something else deleted",
+    "base": "x\nRegen 10\nRegen 11\nEnde gut\n",
+    "server": "x\nRegen 1077\nRegen 11\nEnde gut\n",
+    "mine": "x x\nRegen 10\nx\nRegen 11\nEnde\n",
+    "result": "x x\nRegen 10\nx\nRegen 1077\nRegen 11\nEnde\n"
+  },
+  {
+    "name": "order: what continues the word before goes first",
+    "base": "Garten 6",
+    "server": "Garten 65",
+    "mine": "Garten 6 Liter",
+    "result": "Garten 65 Liter"
+  },
+  {
+    "name": "order: what continues the word before goes first, typed here",
+    "base": "Garten 6",
+    "server": "Garten 6 Liter",
+    "mine": "Garten 65",
+    "result": "Garten 65 Liter"
+  },
+  {
+    "name": "order: what leads into the word after goes last",
+    "base": "6 Liter",
+    "server": "16 Liter",
+    "mine": "ca. 6 Liter",
+    "result": "ca. 16 Liter"
+  },
+  {
+    "name": "order: what leads into the word after goes last, typed here",
+    "base": "6 Liter",
+    "server": "ca. 6 Liter",
+    "mine": "16 Liter",
+    "result": "ca. 16 Liter"
+  },
+  {
+    "name": "order: both continue the word: mine first",
+    "base": "Garten 6",
+    "server": "Garten 65",
+    "mine": "Garten 67",
+    "result": "Garten 675"
+  },
+  {
+    "name": "order: neither continues the word: mine first",
+    "base": "Garten 6",
+    "server": "Garten 6!",
+    "mine": "Garten 6 Liter",
+    "result": "Garten 6 Liter!"
+  },
+  {
+    "name": "order: inside a word, when both rules disagree: mine first",
+    "base": "ab",
+    "server": "a-b",
+    "mine": "ax yb",
+    "result": "ax y-b"
+  },
+  {
+    "name": "kept: text typed around a line that others changed, and another line deleted",
+    "base": "# Liste\nHaus streichen 10\n\nMilch 11\n\nBrot\nalt\n",
+    "server": "# Liste\nHaus streichen 10\n\nMilch 77\n\nBrot\nalt\n",
+    "mine": "# Liste\nHaus streichen 10\nbald\nMilch 11\n\n\nBrot\n",
+    "result": "# Liste\nHaus streichen 10\nbald\nMilch 77\n\n\nBrot\n"
+  },
+  {
+    "name": "kept: words typed into a line that others changed, and another line deleted",
+    "base": "Regen 10\nBrot\nalt\n",
+    "server": "Regen 77\nBrot\nalt\n",
+    "mine": "Regen nachher 10\nmorgen\nBrot\n",
+    "result": "Regen nachher 77\nmorgen\nBrot\n"
+  },
+  {
+    "name": "kept: a changed number before a word, with text typed around it and something else deleted",
+    "base": "x\n10 Regen\n11 Regen\nEnde gut\n",
+    "server": "x\n1077 Regen\n11 Regen\nEnde gut\n",
+    "mine": "x x\n10 Regen\nx\n11 Regen\nEnde\n",
+    "result": "x x\n10 Regen\nx\n1077 Regen\n11 Regen\nEnde\n"
+  },
+  {
+    "name": "order: inside a word, when both rules disagree about the other one: mine first",
+    "base": "ab",
+    "server": "axb",
+    "mine": "a-b",
+    "result": "a-xb"
+  },
+  {
+    "name": "kept: a changed number, with a word typed into the blank line below and a line deleted",
+    "base": "Milch 10\n\nBrot 11\nEnde\nalt\n",
+    "server": "Milch 77\n\nBrot 11\nEnde\nalt\n",
+    "mine": "\nMilch 10\nbald\nBrot 11\nEnde\n",
+    "result": "Milch 77\n\nMilch 10\nbald\nBrot 11\nEnde\n"
+  },
+  {
+    "name": "moved: a line that others changed stays with their change",
+    "base": "Einkauf\nMilch 10\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch 77\nBrot holen\nEier\n",
+    "mine": "Einkauf\nBrot holen\nEier\nMilch 10\n",
+    "result": "Einkauf\nMilch 77\nBrot holen\nEier\nMilch 10\n"
+  },
+  {
+    "name": "moved: a line into which others put a word",
+    "base": "Einkauf\nMilch kaufen\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch bald kaufen\nBrot holen\nEier\n",
+    "mine": "Einkauf\nBrot holen\nEier\nMilch kaufen\n",
+    "result": "Einkauf\nMilch bald kaufen\nBrot holen\nEier\nMilch kaufen\n"
+  },
+  {
+    "name": "moved: a line of which others changed the first word",
+    "base": "Einkauf\nMilch kaufen\nBrot holen\nEier\n",
+    "server": "Einkauf\nSahne kaufen\nBrot holen\nEier\n",
+    "mine": "Einkauf\nBrot holen\nEier\nMilch kaufen\n",
+    "result": "Einkauf\nSahne kaufen\nBrot holen\nEier\nMilch kaufen\n"
+  },
+  {
+    "name": "moved: a line that others changed, with a new one in its place",
+    "base": "Einkauf\nMilch 10\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch 77\nBrot holen\nEier\n",
+    "mine": "Einkauf\nKaffee\nBrot holen\nEier\nMilch 10\n",
+    "result": "Einkauf\nKaffee\nMilch 77\nBrot holen\nEier\nMilch 10\n"
+  },
+  {
+    "name": "moved: two lines, with a new line of others between them",
+    "base": "Einkauf\nMilch 10\nMehl 3\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch 10\nTee\nMehl 3\nBrot holen\nEier\n",
+    "mine": "Einkauf\nBrot holen\nEier\nMilch 10\nMehl 3\n",
+    "result": "Einkauf\nTee\nBrot holen\nEier\nMilch 10\nMehl 3\n"
+  },
+  {
+    "name": "part: a letter that goes on with a word is no part of the next word",
+    "base": "die\nEnde\n",
+    "server": "Papier\nEnde\n",
+    "mine": "Anna die gestern\nEnde\n",
+    "result": "Anna Papier gestern\nEnde\n"
+  },
+  {
+    "name": "lines: I delete it, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add a line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nObst\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nObst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft 77\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others add words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft fuer Anna\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others add a line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nObst\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft\nObst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I move it, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\nMilch 10\n",
+    "result": "Butter\nMilch 77\nBrot\nEier\nMilch 10\n"
+  },
+  {
+    "name": "lines: I move it, others add words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\nMilch 10\n",
+    "result": "Butter\nMilch 10 fuer Anna\nBrot\nEier\nMilch 10\n"
+  },
+  {
+    "name": "lines: I move it, others add a line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nObst\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\nMilch 10\n",
+    "result": "Butter\nObst\nBrot\nEier\nMilch 10\n"
+  },
+  {
+    "name": "lines: I move it, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\nMilch 10\n",
+    "result": "Butter\nBrot\nEier\nMilch 10\n"
+  },
+  {
+    "name": "lines: I add one below, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10\nTee\nBrot\nEier\n",
+    "result": "Butter\nMilch 77\nTee\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I add one below, others add words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 fuer Anna\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10\nTee\nBrot\nEier\n",
+    "result": "Butter\nMilch 10 fuer Anna\nTee\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I add one below, others add a line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nObst\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10\nTee\nBrot\nEier\n",
+    "result": "Butter\nMilch 10\nTee\nObst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I add one below, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10\nTee\nBrot\nEier\n",
+    "result": "Butter\nTee\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I add words, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nMilch 10 bald holen\nBrot\nEier\n",
+    "result": "Butter\n bald holen\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I change a word, others delete the line",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nBrot\nEier\n",
+    "mine": "Butter\nHafermilch 10\nBrot\nEier\n",
+    "result": "Butter\nHafermilch\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others change the first word",
+    "base": "Einkauf\nMilch\nBrot\nEier\n",
+    "server": "Einkauf\nHafermilch\nBrot\nEier\n",
+    "mine": "Einkauf\nBrot\nEier\n",
+    "result": "Einkauf\nHafermilch\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add words and a line below",
+    "base": "Einkauf\nMilch\nBrot\nEier\n",
+    "server": "Einkauf\nMilch 3 Liter\nButter\nBrot\nEier\n",
+    "mine": "Einkauf\nBrot\nEier\n",
+    "result": "Einkauf\nMilch 3 Liter\nButter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add words and a line above",
+    "base": "Einkauf\nMilch\nBrot\nEier\n",
+    "server": "Einkauf\nButter\nMilch 3 Liter\nBrot\nEier\n",
+    "mine": "Einkauf\nBrot\nEier\n",
+    "result": "Einkauf\nButter\nMilch 3 Liter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others add a sentence",
+    "base": "Termine\n- Arzt am Montag\n- Schule\n",
+    "server": "Termine\n- Arzt am Montag um 10 Uhr, Karte mitnehmen\n- Schule\n",
+    "mine": "Termine\n- Schule\n",
+    "result": "Termine\n- Arzt am Montag um 10 Uhr, Karte mitnehmen\n- Schule\n"
+  },
+  {
+    "name": "lines: I replace two, others add one between them",
+    "base": "Einkauf\nMilch kaufen\nBrot holen\nEier\n",
+    "server": "Einkauf\nMilch kaufen\nButter holen\nBrot holen\nEier\n",
+    "mine": "Einkauf\nalles erledigt\nEier\n",
+    "result": "Einkauf\nalles erledigt\nButter holen\n\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others put another word in its place",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nObst\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nObst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others change one of its words",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nHafermilch 10\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I delete it, others put words in front",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nganz viel Milch 10\nBrot\nEier\n",
+    "mine": "Butter\nBrot\nEier\n",
+    "result": "Butter\nganz viel Milch 10\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace it, others put another word in its place",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nObst\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nBrot\nEier\n",
+    "result": "Butter\nSaft Obst\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I put a word in front, others add a line above",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nObst\nMilch 10\nBrot\nEier\n",
+    "mine": "Butter\nfrische Milch 10\nBrot\nEier\n",
+    "result": "Butter\nObst\nfrische Milch 10\nBrot\nEier\n"
+  },
+  {
+    "name": "lines: I replace two, others change a word",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 77\nBrot\nEier\n",
+    "mine": "Butter\nalles erledigt\nEier\n",
+    "result": "Butter\nalles erledigt\nMilch 77\n\nEier\n"
+  },
+  {
+    "name": "lines: I replace two, others add words and a line between them",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10 3 Liter\nObst\nBrot\nEier\n",
+    "mine": "Butter\nSaft\nEier\n",
+    "result": "Butter\nSaft\nMilch 10 3 Liter\nObst\n\nEier\n"
+  },
+  {
+    "name": "lines: I replace two, others add a line below",
+    "base": "Butter\nMilch 10\nBrot\nEier\n",
+    "server": "Butter\nMilch 10\nBrot\nObst\nEier\n",
+    "mine": "Butter\nSaft\nEier\n",
+    "result": "Butter\nSaft\nObst\nEier\n"
+  },
+  {
+    "name": "word: letters of the old words in the new one",
+    "base": "Butter\nBrot\nEier\n",
+    "server": "Butter\nBrot\nObst\nEier\n",
+    "mine": "Butter\nSaft holen\nEier\n",
+    "result": "Butter\nSaft holen\nObst\nEier\n"
+  },
+  {
+    "name": "lines: I delete two, others replace them with one",
+    "base": "Haus\nGarten und\nGarten\nheute\n",
+    "server": "Haus\ngestern Brot\nheute\n",
+    "mine": "Haus\nheute\n",
+    "result": "Haus\ngestern Brot\nheute\n"
+  },
+  {
+    "name": "own: I deleted a paragraph, which the server got, and added a blank line",
+    "base": "Anna bucht das Haus.\n\nAm Freitag gibt es Fisch.\n\nDer Hund kommt mit.\n",
+    "server": "Anna bucht das Haus.\n\nDer Hund kommt mit.\n",
+    "mine": "\nAnna bucht das Haus.\n\nDer Hund kommt mit.\n",
+    "result": "\nAnna bucht das Haus.\n\nDer Hund kommt mit.\n"
+  },
+  {
+    "name": "own: I add words, others only take an indent away",
+    "base": "- Zaun\n  - Farbe\n- Auto\n",
+    "server": "- Zaun\n- Farbe\n- Auto\n",
+    "mine": "- Zaun\n  - Farbe\n- Auto waschen\n",
+    "result": "- Zaun\n- Farbe\n- Auto waschen\n"
+  },
+  {
+    "name": "own: I add words, others only take marks away",
+    "base": "ein **Wort** da\n",
+    "server": "ein Wort da\n",
+    "mine": "ein **Wort** da neu\n",
+    "result": "ein Wort da neu\n"
+  },
+  {
+    "name": "word: I rewrite a sentence, others put a word into it",
+    "base": "Am Freitag gibt es Fisch.\n",
+    "server": "Am Freitag gibt es zusammen Fisch.\n",
+    "mine": "Oma kommt am Sonntag.\n",
+    "result": "Oma kommt am Sonntag zusammen .\n"
+  }
+]
