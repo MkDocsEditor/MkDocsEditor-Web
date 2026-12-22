@@ -1,16 +1,21 @@
 import type { Page } from '@playwright/test'
 
 import { expect, test } from './fixtures'
+import {
+  createDocument,
+  login,
+  openEditor,
+  serverFeatures,
+  skipWelcome,
+  testName,
+  userPage,
+} from './helpers'
+import { USERS } from './ports'
 import { accountMenu, ADMIN, devicePage, uniqueUsername } from './accounts'
-import { createDocument, login, openEditor, testName, userPage } from './helpers'
-import { BACKEND_URL, USERS } from './ports'
 
 /** Older backends lack this; the backend clone of CI follows its master branch. */
 async function requireFeature(feature: string): Promise<void> {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  test.skip(!info.features?.includes(feature), `the backend has no ${feature}`)
+  test.skip(!(await serverFeatures()).includes(feature), `the backend has no ${feature}`)
 }
 
 const LINES = Array.from({ length: 200 }, (_, i) => `Zeile ${i + 1}`).join('\n')
@@ -110,13 +115,9 @@ test.describe('join links', () => {
     await page.getByLabel('Username').fill(USERS.bob.username)
     await page.getByLabel('Password', { exact: true }).fill(USERS.bob.password)
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-    const later = page.getByTestId('passkey-step-later')
-    const notNow = page.getByTestId('android-hint-dismiss')
-    await expect(async () => {
-      if (await later.isVisible()) await later.click()
-      if (await notNow.isVisible()) await notNow.click()
-      await expect(page).toHaveURL(new RegExp(`/document/${id}`), { timeout: 1000 })
-    }).toPass({ timeout: 15_000 })
+    await skipWelcome(page, () =>
+      expect(page).toHaveURL(new RegExp(`/document/${id}`), { timeout: 1000 }),
+    )
     await expect(page.locator('.cm-content')).toBeVisible()
   })
 

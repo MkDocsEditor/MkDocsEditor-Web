@@ -238,7 +238,7 @@ Requirements: Node.js 22, and Go plus git for the end-to-end tests.
 ```bash
 npm install
 npm run dev          # dev server on http://localhost:5173, /api goes to the backend on :7413
-npm run lint         # ESLint, Stylelint, unused code (knip) and import cycles (dependency-cruiser)
+npm run lint         # ESLint, Stylelint, unused code (knip), import cycles (dependency-cruiser), copied code (jscpd)
 npm run format:check # Prettier
 npm run type-check   # vue-tsc
 npm run test:unit    # Vitest (unit and component tests)
@@ -269,7 +269,8 @@ The layers, from the bottom up. Each one only uses those below it, which ESLint 
 | `e2e/`                          | Playwright tests and the test backend setup                                             |
 
 Files may not import each other in a circle, also not for types only (`.dependency-cruiser.js`). Files,
-exports and dependencies nobody uses fail the lint as well (`knip.jsonc`).
+exports and dependencies nobody uses fail the lint as well (`knip.jsonc`), and so does more copied code
+than there is now (`threshold` in `.jscpd.json`, in percent of all lines): lower it when copies go.
 
 ### Design
 

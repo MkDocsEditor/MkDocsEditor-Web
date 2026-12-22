@@ -2,25 +2,19 @@ import { writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { expect, test } from './fixtures'
-import { settingsSection } from './accounts'
-import { MAIN_WIKI } from './backend'
 import {
   backendRequest,
   createDocument,
   documentContent,
   login,
   openEditor,
+  serverFeatures,
   testName,
   userPage,
 } from './helpers'
-import { BACKEND_URL, USERS } from './ports'
-
-async function features(): Promise<string[]> {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  return info.features ?? []
-}
+import { USERS } from './ports'
+import { settingsSection } from './accounts'
+import { MAIN_WIKI } from './backend'
 
 test('starts with the start page of the wiki, or with the files', async ({ page }) => {
   await login(page)
@@ -46,7 +40,7 @@ test('starts with the start page of the wiki, or with the files', async ({ page 
 })
 
 test('pins pages for oneself and for everyone', async ({ browser }, testInfo) => {
-  test.skip(!(await features()).includes('pins'), 'the backend has no pins')
+  test.skip(!(await serverFeatures()).includes('pins'), 'the backend has no pins')
   const name = testName('Angepinnt', testInfo)
   const id = await createDocument(name)
 
@@ -80,7 +74,7 @@ test('pins pages for oneself and for everyone', async ({ browser }, testInfo) =>
 })
 
 test('changes the order of the pins', async ({ browser }, testInfo) => {
-  test.skip(!(await features()).includes('pin-order'), 'the backend keeps no order of pins')
+  test.skip(!(await serverFeatures()).includes('pin-order'), 'the backend keeps no order of pins')
   const first = testName('Erster', testInfo)
   const second = testName('Zweiter', testInfo)
   const ids = [await createDocument(first), await createDocument(second)]
@@ -123,7 +117,7 @@ test('changes the order of the pins', async ({ browser }, testInfo) => {
 test('the feed says who changed which page, and opens it at the change', async ({
   browser,
 }, testInfo) => {
-  test.skip(!(await features()).includes('feed'), 'the backend has no feed')
+  test.skip(!(await serverFeatures()).includes('feed'), 'the backend has no feed')
   const name = testName('Neuigkeit', testInfo)
   // with the server's front matter: emptying it would be a change of its own in the feed
   const id = await createDocument(name, { frontMatter: true })
@@ -155,7 +149,7 @@ test('the feed says who changed which page, and opens it at the change', async (
   if (testInfo.project.name === 'desktop') {
     // split: both panes show the section; with changed lines from the server, the whole new text
     // is the change, from its first line
-    if (!(await features()).includes('feed-ranges'))
+    if (!(await serverFeatures()).includes('feed-ranges'))
       await expect(editorFlash.first()).toContainText('Zutaten')
     await expect(previewFlash).toHaveCount(1)
   }
@@ -177,7 +171,7 @@ test('the feed says who changed which page, and opens it at the change', async (
 })
 
 test('opens an edit at the lines it changed', async ({ browser }, testInfo) => {
-  test.skip(!(await features()).includes('feed-ranges'), 'the backend has no changed lines')
+  test.skip(!(await serverFeatures()).includes('feed-ranges'), 'the backend has no changed lines')
   const name = testName('Nachtrag', testInfo)
   // with the server's front matter: emptying it would be a change of its own in the feed
   const id = await createDocument(name, { frontMatter: true })
@@ -227,7 +221,10 @@ test('opens an edit at the lines it changed', async ({ browser }, testInfo) => {
 test('the dashboard shows the changes that lead to pages, all activity shows everything', async ({
   browser,
 }, testInfo) => {
-  test.skip(!(await features()).includes('feed-filters'), 'the backend does not filter the feed')
+  test.skip(
+    !(await serverFeatures()).includes('feed-filters'),
+    'the backend does not filter the feed',
+  )
   const kept = testName('Bleibt', testInfo)
   const gone = testName('Verschwindet', testInfo)
   // with the server's front matter: emptying it would be an edit, which is no creation

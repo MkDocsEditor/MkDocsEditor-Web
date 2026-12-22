@@ -15,6 +15,7 @@ import { useLiveStore } from '@/stores/live'
 import type { AudienceItem } from '@/stores/feedAudiences'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
 import { useTreeStore } from '@/stores/tree'
+import { withAudience } from '@/test/feedAudiences'
 import { createFetchMock, json } from '@/test/fetchMock'
 import type { RecordedRequest } from '@/test/fetchMock'
 import { sampleTree, user } from '@/test/fixtures'
@@ -60,22 +61,7 @@ async function setup({
     accounts: role === 'reader' ? [] : accounts,
   }
   const answer = (kind: 'section' | 'document', id: string, body: string | null) => {
-    const own =
-      body === null ? null : (JSON.parse(body) as { everyone?: boolean; accountIds?: string[] })
-    const setting = { everyone: own?.everyone === true, accountIds: own?.accountIds ?? [] }
-    if (kind === 'section') {
-      const rest = state.audiences.filter((a) => a.sectionId !== id)
-      state = {
-        ...state,
-        audiences: own ? [...rest, { sectionId: id, path: id, ...setting }] : rest,
-      }
-    } else {
-      const rest = (state.documents ?? []).filter((a) => a.documentId !== id)
-      state = {
-        ...state,
-        documents: own ? [...rest, { documentId: id, path: id, ...setting }] : rest,
-      }
-    }
+    state = withAudience(state, kind, id, body)
     return json(state)
   }
   const mock = createFetchMock({

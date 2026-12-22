@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto'
 
 import { expect, test } from './fixtures'
-import { confirmIfAsked, requireEndpoints } from './accounts'
+import { serverFeatures, skipWelcome, testName } from './helpers'
 import { BACKEND_URL, BROWSER_BACKEND_URL, USERS } from './ports'
-import { testName } from './helpers'
+import { confirmIfAsked, requireEndpoints } from './accounts'
 
 /** The local listener of a CLI like Claude Code; the test catches the redirect to it. */
 const CALLBACK = 'http://127.0.0.1:9/callback'
@@ -12,10 +12,7 @@ test('an MCP client connects with OAuth: sign in, allow, and revoke it in the se
   browser,
 }, testInfo) => {
   await requireEndpoints('/server-info/')
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  test.skip(!info.features?.includes('oauth'), 'the backend has no OAuth yet')
+  test.skip(!(await serverFeatures()).includes('oauth'), 'the backend has no OAuth yet')
   const user = USERS.bob
   const clientName = testName('OAuth client', testInfo)
 
@@ -55,13 +52,7 @@ test('an MCP client connects with OAuth: sign in, allow, and revoke it in the se
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   const client = page.getByTestId('oauth-client')
   // the welcome steps (passkey, on phones the Android app) come first and lead back here
-  const later = page.getByTestId('passkey-step-later')
-  const notNow = page.getByTestId('android-hint-dismiss')
-  await expect(async () => {
-    if (await later.isVisible()) await later.click()
-    if (await notNow.isVisible()) await notNow.click()
-    await expect(client).toBeVisible({ timeout: 1000 })
-  }).toPass({ timeout: 15_000 })
+  await skipWelcome(page, () => expect(client).toBeVisible({ timeout: 1000 }))
   await expect(client).toContainText(`calls itself ${clientName}`)
   await expect(page.getByTestId('oauth-target-host')).toHaveText('127.0.0.1:9')
 

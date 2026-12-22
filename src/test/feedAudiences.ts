@@ -25,6 +25,24 @@ export function folderAudience(sectionId: string, audience: 'everyone' | string[
     : { sectionId, path: sectionId, everyone: false, accountIds: audience }
 }
 
+/** What the server has after a write to a folder or page: `body` as sent, null to remove it. */
+export function withAudience(
+  state: FeedAudiences,
+  kind: 'section' | 'document',
+  id: string,
+  body: string | null,
+): FeedAudiences {
+  const own =
+    body === null ? null : (JSON.parse(body) as { everyone?: boolean; accountIds?: string[] })
+  const setting = { everyone: own?.everyone === true, accountIds: own?.accountIds ?? [] }
+  if (kind === 'section') {
+    const rest = state.audiences.filter((a) => a.sectionId !== id)
+    return { ...state, audiences: own ? [...rest, { sectionId: id, path: id, ...setting }] : rest }
+  }
+  const rest = (state.documents ?? []).filter((a) => a.documentId !== id)
+  return { ...state, documents: own ? [...rest, { documentId: id, path: id, ...setting }] : rest }
+}
+
 /** A request the test lets go when it wants, with what the server answers then. */
 export interface HeldRequest {
   request: RecordedRequest
@@ -51,25 +69,12 @@ export async function audienceServer({
   const held: HeldRequest[] = []
 
   function apply(request: RecordedRequest): void {
-    const [, kind, id] = new URL(request.url).pathname.split('/') as [string, string, string]
-    const body =
-      request.method === 'DELETE'
-        ? null
-        : (JSON.parse(String(request.body)) as { everyone?: boolean; accountIds?: string[] })
-    const setting = { everyone: body?.everyone === true, accountIds: body?.accountIds ?? [] }
-    if (kind === 'section') {
-      const rest = state.audiences.filter((a) => a.sectionId !== id)
-      state = {
-        ...state,
-        audiences: body ? [...rest, { sectionId: id, path: id, ...setting }] : rest,
-      }
-    } else {
-      const rest = (state.documents ?? []).filter((a) => a.documentId !== id)
-      state = {
-        ...state,
-        documents: body ? [...rest, { documentId: id, path: id, ...setting }] : rest,
-      }
-    }
+    const [, kind, id] = new URL(request.url).pathname.split('/') as [
+      string,
+      'section' | 'document',
+      string,
+    ]
+    state = withAudience(state, kind, id, request.method === 'DELETE' ? null : String(request.body))
   }
 
   function write(request: RecordedRequest): Response | Promise<Response> {
