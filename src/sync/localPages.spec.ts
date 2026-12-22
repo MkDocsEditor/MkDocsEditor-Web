@@ -254,6 +254,7 @@ describe('pages created in this browser', () => {
       ...file,
       reservationId: 'file-1',
       path: 'Garten/bild.png',
+      namedAt: Date.now() + 60_000,
       doneAt: Date.now() + 60_000,
     })
     // no link to it
@@ -261,6 +262,7 @@ describe('pages created in this browser', () => {
       ...file,
       reservationId: 'file-2',
       path: 'Garten/ohne-link.png',
+      namedAt: Date.now() + 60_000,
       doneAt: Date.now() + 60_000,
     })
     // the link was typed after the file got its new name
@@ -268,6 +270,7 @@ describe('pages created in this browser', () => {
       ...file,
       reservationId: 'file-3',
       path: 'Garten/anderes.png',
+      namedAt: Date.now() - 1_000,
       doneAt: Date.now() - 1_000,
     })
     await registerPages('Firefox', store)
@@ -321,6 +324,7 @@ describe('pages created in this browser', () => {
             sha256: 'a'.repeat(64),
             size: 1,
             owner: page.owner,
+            namedAt: doneAt,
             doneAt,
           },
           way === 'created again' ? [] : [{ id: page.reservationId, actorId: copy.actorId }],

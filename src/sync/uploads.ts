@@ -17,6 +17,7 @@ import {
   noteRebased,
   rebasedSince,
   rememberRenamed,
+  typedBefore,
   sendDue,
   unsentLinks,
 } from './renamedItems'
@@ -289,15 +290,27 @@ export function onReplaced(listener: (record: StagedUpload) => void): () => void
   return () => replaceListeners.delete(listener)
 }
 
+/** Whether the server answered with another name than the one asked for. */
+function hasOtherName(r: Pick<StagedUpload, 'path' | 'finalPath'>): boolean {
+  return !!r.finalPath && r.finalPath !== r.path
+}
+
 /** Whether the server created a finished file under another name than asked. */
 function isRenamed(r: StagedUpload): boolean {
-  return r.state === 'done' && r.mode === 'create' && !!r.finalPath && r.finalPath !== r.path
+  return r.state === 'done' && r.mode === 'create' && hasOtherName(r)
+}
+
+/** The path the server gave `r`, and when this browser first heard that it is another one. */
+function named(r: StagedUpload, finalPath: string | undefined): Partial<StagedUpload> {
+  if (!finalPath) return {}
+  if (!hasOtherName({ ...r, finalPath })) return { finalPath, namedAt: undefined }
+  return { finalPath, ...(hasOtherName(r) ? {} : { namedAt: Date.now() }) }
 }
 
 /** What stays of a renamed file (`renamedItems.ts`); marking it done was its last change. */
 function renamedOf(r: StagedUpload): Parameters<typeof rememberRenamed>[0] {
-  const { reservationId, type, path, sha256, size, mimeType, owner, updatedAt: doneAt } = r
-  return { reservationId, type, path, sha256, size, mimeType, owner, doneAt }
+  const { reservationId, type, path, sha256, size, mimeType, owner, namedAt } = r
+  return { reservationId, type, path, sha256, size, mimeType, owner, namedAt, doneAt: r.updatedAt }
 }
 
 /** The pages of `now` that the server did not hear of with `sent`, or with another actor. */
@@ -316,12 +329,11 @@ function unheard(
  */
 async function finish(record: StagedUpload, resource: ResourceModel | null): Promise<void> {
   const final = resource
-    ? { finalId: resource.id, finalPath: resource.path ?? record.finalPath }
+    ? { finalId: resource.id, ...named(record, resource.path ?? record.finalPath) }
     : {}
   const outcome = record.mode === 'replace' ? await replaceOutcome(record, resource) : {}
   // links that came with an actor since it was registered are corrected all the same
-  if ((final.finalPath ?? record.finalPath ?? record.path) !== record.path)
-    await nameNewActors([record], false)
+  if (hasOtherName({ ...record, ...final })) await nameNewActors([record], false)
   const marked = await update(record.reservationId, (r) =>
     r.state === 'cancelled' ? null : { state: 'done', ...final, ...outcome },
   )
@@ -350,7 +362,7 @@ async function finish(record: StagedUpload, resource: ResourceModel | null): Pro
 
 async function apply(record: StagedUpload, result: ReservationResult): Promise<void> {
   const final = {
-    ...(result.path ? { finalPath: result.path } : {}),
+    ...named(record, result.path),
     ...(result.id ? { finalId: result.id } : {}),
     ...(result.keptBoth ? { keptBoth: result.keptBoth } : {}),
     ...(result.recreated ? { recreated: true } : {}),
@@ -596,10 +608,12 @@ export async function pageActorChanged(page: RebasedPage): Promise<void> {
     if (record.mode !== 'create' || (!link && !record.documents.some((d) => d.id === id))) continue
     const changed = await update(record.reservationId, (r) => {
       if (r.state === 'cancelled' || r.state === 'done') return null
-      if (!r.documents.some((d) => d.id === id))
-        return {
-          linked: [...(r.linked ?? []).filter((d) => d.id !== id), { id, actorId, ...link }],
-        }
+      if (!r.documents.some((d) => d.id === id)) {
+        // a link typed once the file had another name can mean the one that has the name asked for
+        if (hasOtherName(r) && !typedBefore(page, r)) return null
+        const others = (r.linked ?? []).filter((d) => d.id !== id)
+        return { linked: [...others, { id, actorId, ...link }] }
+      }
       return {
         // a refused one waits for the user
         ...(r.state === 'rejected' ? {} : { state: 'staged' as const }),
@@ -1057,6 +1071,7 @@ async function stageCopy(
         dismissed: undefined,
         finalId: undefined,
         finalPath: undefined,
+        namedAt: undefined,
         keptBoth: undefined,
         recreated: undefined,
         notice: undefined,
@@ -1174,7 +1189,7 @@ export async function adoptReservations(
     await update(record.reservationId, (r) => {
       if (r.state === 'cancelled' || r.state === 'done') return null
       changed = true
-      return { finalPath: known.path, finalId: known.id }
+      return { ...named(r, known.path), finalId: known.id }
     })
   }
   return changed
@@ -1236,6 +1251,7 @@ export async function useMineInPages(
         dismissed: undefined,
         finalId: undefined,
         finalPath: undefined,
+        namedAt: undefined,
         keptBoth: undefined,
         recreated: undefined,
         notice: undefined,

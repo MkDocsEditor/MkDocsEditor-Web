@@ -41,6 +41,8 @@ export interface RenamedItem extends Pick<
   owner: UploadOwner
   /** When this browser heard that it is done, by its own clock. */
   doneAt: number
+  /** When it heard of the other name, for a file before it was sent. Not known in older entries. */
+  namedAt?: number
   /** Pages with a new actor the server has not heard of yet. */
   due?: ReservationDocument[]
 }
@@ -169,8 +171,13 @@ function linkFrom(page: RebasedPage, item: Pick<RenamedItem, 'path'>): Reservati
  * one later edit is enough to leave them alone: a link with the old name is better than a correct
  * one made wrong. (If the clock was set back in between, this can be wrong.)
  */
-function typedBefore(page: RebasedPage, item: Pick<RenamedItem, 'doneAt'>): boolean {
-  return page.typedAt !== undefined && page.typedAt <= item.doneAt
+export function typedBefore(page: RebasedPage, item: Pick<RenamedItem, 'namedAt'>): boolean {
+  return isBefore(page.typedAt, item)
+}
+
+/** Whether `time` is certainly from before this browser heard of the other name of `item`. */
+function isBefore(time: number | undefined, { namedAt }: Pick<RenamedItem, 'namedAt'>): boolean {
+  return time !== undefined && namedAt !== undefined && time <= namedAt
 }
 
 /**
@@ -185,8 +192,8 @@ export function rememberRenamed(
   const entry = read(PREFIX + item.reservationId) ?? item
   const missed = [...documents]
   for (const { page, owner, at } of rebased.values())
-    // what linked to it before it was done means it
-    if (sameOwner(owner, item.owner) && (at <= entry.doneAt || typedBefore(page, entry)))
+    // what linked to it before it had another name means it
+    if (sameOwner(owner, item.owner) && (isBefore(at, entry) || typedBefore(page, entry)))
       missed.push(...linkFrom(page, item))
   write(missed.length > 0 ? withDue(entry, missed) : entry)
 }
@@ -223,15 +230,15 @@ function settle(sent: RenamedItem): void {
 }
 
 /**
- * Whether the user typed in a due page after `doneAt`: its links can mean something else since then
- * (`typedBefore`), however long ago it was noted. Not known counts as later. Rejects when the copy
- * cannot be read now.
+ * Whether the user typed in a due page after `item` got its name: its links can mean something else
+ * since then (`typedBefore`), however long ago it was noted. Not known counts as later. Rejects
+ * when the copy cannot be read now.
  */
-async function typedLater(page: ReservationDocument, doneAt: number): Promise<boolean> {
+async function typedLater(page: ReservationDocument, item: RenamedItem): Promise<boolean> {
   const { store } = localCopies()
   for (const key of [page.id, typedCopyId(page.id, page.actorId)]) {
     const copy = await store.get(key, true)
-    if (copy && !((copy.actorTypedAt ?? copy.typedAt ?? Infinity) <= doneAt)) return true
+    if (copy && !isBefore(copy.actorTypedAt ?? copy.typedAt, item)) return true
   }
   return false
 }
@@ -242,7 +249,7 @@ async function sendable(item: RenamedItem): Promise<RenamedItem> {
   const later: ReservationDocument[] = []
   for (const page of item.due ?? []) {
     try {
-      ;((await typedLater(page, item.doneAt)) ? later : due).push(page)
+      ;((await typedLater(page, item)) ? later : due).push(page)
     } catch (error) {
       console.warn(`mkdocseditor: could not read when ${page.id} was edited, trying later`, error)
     }
