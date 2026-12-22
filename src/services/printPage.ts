@@ -23,6 +23,7 @@ import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
 import { pendingLabel, placeholderUrl } from '@/services/pendingUploads'
 import { cachedResourceObjectUrl, resourceObjectUrl } from '@/services/resourceUrls'
+import { trimEndOf } from '@/trim'
 
 /** The largest thumbnail of the backend: about 150 dpi across the text width of A4. */
 export const PRINT_THUMBNAIL_SIZE = 1024
@@ -316,7 +317,7 @@ function pictureHooks(
 
 /** The address of this web client, e.g. `https://wiki.example.com`. */
 function webClientUrl(): string {
-  return `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/+$/, '')
+  return trimEndOf(`${window.location.origin}${import.meta.env.BASE_URL}`, '/')
 }
 
 /**

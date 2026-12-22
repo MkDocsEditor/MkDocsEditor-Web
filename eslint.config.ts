@@ -3,6 +3,7 @@ import { defineConfigWithVueTs, vueTsConfigs } from '@vue/eslint-config-typescri
 import skipFormatting from 'eslint-config-prettier/flat'
 import type { AST, Linter, Rule } from 'eslint'
 import { globalIgnores } from 'eslint/config'
+import pluginSonar from 'eslint-plugin-sonarjs'
 import pluginVue from 'eslint-plugin-vue'
 import pluginVueA11y from 'eslint-plugin-vuejs-accessibility'
 
@@ -201,6 +202,15 @@ export default defineConfigWithVueTs(
       'vuejs-accessibility/mouse-events-have-key-events': 'off',
       'vuejs-accessibility/no-static-element-interactions': 'off',
     },
+  },
+
+  {
+    // A long text, also one somebody else wrote, must not hold up the browser. src/trim.ts helps.
+    name: 'app/regular-expressions',
+    files: ['src/**/*.{vue,ts}'],
+    ignores: ['**/*.spec.ts'],
+    plugins: { sonarjs: pluginSonar },
+    rules: { 'sonarjs/super-linear-regex': 'error' },
   },
 
   {

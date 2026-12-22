@@ -1,4 +1,5 @@
 import { local, readJson, remove, writeJson } from './storage'
+import { trimEndOf } from '@/trim'
 
 /**
  * Join links (`docs/auth.md`, "Access request and join link"):
@@ -13,7 +14,7 @@ export function joinPath(documentId: string, from?: string, instance?: string): 
 
 /** The link to share. This client is the host of the link, as `clientUrl` is on the server. */
 export function joinLink(documentId: string, from?: string, instance?: string): string {
-  const base = `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/+$/, '')
+  const base = trimEndOf(`${window.location.origin}${import.meta.env.BASE_URL}`, '/')
   return `${base}${joinPath(documentId, from, instance)}`
 }
 

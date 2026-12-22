@@ -84,11 +84,17 @@ function parseAscii(data: ArrayBuffer): Mesh {
   if (!/^\s*solid/i.test(text)) throw new StlError('This is not an STL model.')
   const positions: number[] = []
   const normals: number[] = []
-  const facet = /facet\s+normal\s+(\S+)\s+(\S+)\s+(\S+)([\s\S]*?)endfacet/gi
+  const facet = /facet\s+normal\s+(\S+)\s+(\S+)\s+(\S+)/gi
+  const facetEnd = /endfacet/gi
   const vertex = /vertex\s+(\S+)\s+(\S+)\s+(\S+)/gi
-  for (const match of text.matchAll(facet)) {
+  for (let match = facet.exec(text); match; match = facet.exec(text)) {
+    const start = facet.lastIndex
+    facetEnd.lastIndex = start
+    const end = facetEnd.exec(text)
+    if (!end) break
+    facet.lastIndex = facetEnd.lastIndex
     const n = [Number(match[1]), Number(match[2]), Number(match[3])]
-    const corners = [...match[4]!.matchAll(vertex)].map((v) => [
+    const corners = [...text.slice(start, end.index).matchAll(vertex)].map((v) => [
       Number(v[1]),
       Number(v[2]),
       Number(v[3]),

@@ -19,6 +19,7 @@ import {
   withPendingResources,
 } from '@/services/treeIndex'
 import type { LocalTreeItem, SearchHit, TreeIndex } from '@/services/treeIndex'
+import { trimEndOf, trimStartOf } from '@/trim'
 
 /**
  * The section/document/resource tree of the wiki: the server's, with the files of this browser
@@ -207,7 +208,7 @@ export const useTreeStore = defineStore('tree', () => {
 
   /** The item at a path relative to the docs folder (as the feed names them), if there is one. */
   function byPath(path: string): TreeItem | undefined {
-    const wanted = path.replace(/^\/+|\/+$/g, '')
+    const wanted = trimEndOf(trimStartOf(path, '/'), '/')
     for (const id of index.value.items.keys())
       if (pathOf(index.value, id) === wanted) return index.value.items.get(id)
     return undefined

@@ -30,6 +30,7 @@ import type {
   WhoAmI,
   WsTicket,
 } from './types'
+import { trimEndOf } from '@/trim'
 
 /** Builds a backend path; every interpolated value is URL encoded. */
 export function urlPath(strings: TemplateStringsArray, ...values: (string | number)[]): string {
@@ -130,7 +131,7 @@ export class ApiClient {
   onSessionEnded: (() => void) | undefined
 
   constructor(options: ApiClientOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '')
+    this.baseUrl = trimEndOf(options.baseUrl, '/')
     this.fetchFn = options.fetchFn ?? ((...args) => fetch(...args))
     this.ownFetch = options.fetchFn === undefined
     this.onSessionEnded = options.onSessionEnded

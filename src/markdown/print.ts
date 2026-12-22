@@ -9,6 +9,7 @@
  * folder print stay inside the document.
  */
 import { renderMarkdown } from './render'
+import { trimEndOf } from '@/trim'
 
 /** The header block above the page: title, then path, last change and address in small print. */
 export interface PrintHeader {
@@ -130,7 +131,8 @@ function isExternal(href: string): boolean {
 
 /** The path part of a link, without query and fragment, decoded where possible. */
 function linkPath(href: string): string {
-  const path = href.replace(/[?#].*$/, '')
+  const end = href.search(/[?#]/)
+  const path = end < 0 ? href : href.slice(0, end)
   try {
     return decodeURIComponent(path)
   } catch {
@@ -181,7 +183,7 @@ function linkCandidates(pagePath: string, href: string): string[] {
 
 /** The address of a page, file or folder in the web client. */
 function webClientAddress(webClientUrl: string, type: string, id: string): string {
-  return `${webClientUrl.replace(/\/+$/, '')}/${type}/${encodeURIComponent(id)}`
+  return `${trimEndOf(webClientUrl, '/')}/${type}/${encodeURIComponent(id)}`
 }
 
 /** Where a link to something in the wiki goes in the web client, or null; see `PrintLinks`. */
@@ -712,7 +714,8 @@ export async function prepareFolderForPrint(options: PrintFolderOptions): Promis
     rewriteLinks(root, options, header.path, (href) => {
       const target = printedPage(paths, header.path, href)
       if (target === null) return null
-      const fragment = /#(.+)$/.exec(href)?.[1]
+      const hash = href.indexOf('#')
+      const fragment = hash < 0 ? '' : href.slice(hash + 1)
       return `#${fragment ? pageScopedId(target, decodeFragment(fragment)) : pageId(target)}`
     })
     rootImageLinks(root, header.path)

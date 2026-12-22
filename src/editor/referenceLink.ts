@@ -4,6 +4,7 @@ import type { EditorState, Text, TransactionSpec } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
 import { parseFrontMatter } from '@/markdown/frontMatter'
+import { trimEndOf } from '@/trim'
 
 /**
  * Pasting a URL over selected text makes a reference-style link: `[Buch][buch]` in place of the
@@ -100,7 +101,7 @@ function definitionPlace(
   const prefix = prefixOf(end)
   return {
     at: doc.line(end).to,
-    insert: '\n' + prefix.replace(/[ \t]+$/, '') + '\n' + prefix + definition,
+    insert: '\n' + trimEndOf(prefix, ' \t') + '\n' + prefix + definition,
   }
 }
 
