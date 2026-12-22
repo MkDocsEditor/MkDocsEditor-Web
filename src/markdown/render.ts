@@ -131,7 +131,7 @@ function parseFenceInfo(info: string): FenceInfo {
     ? (/(?:^|\s)\.([\w#+.-]+)/.exec(body)?.[1] ?? '')
     : (/^[^\s{]*/.exec(body)?.[0] ?? '')
   const attrs = new Map<string, string>()
-  for (const match of body.matchAll(/([\w-]+)=(?:"([^"]*)"|'([^']*)'|(\S+))/g)) {
+  for (const match of body.matchAll(/(?<![\w-])([\w-]+)=(?:"([^"]*)"|'([^']*)'|(\S+))/g)) {
     attrs.set(match[1]!, match[2] ?? match[3] ?? match[4] ?? '')
   }
   const start = Number(attrs.get('linenums'))

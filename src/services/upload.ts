@@ -36,7 +36,7 @@ export function isGenericName(name: string): boolean {
   // the word alone, or with a number, date or time after it ("Screenshot 2026-12-21 at 10.00",
   // "Bildschirmfoto vom 2026-12-21")
   const word =
-    /^(image|img|screenshot|screen shot|bildschirmfoto|photo|foto|picture|bild|pasted image|pasted|clipboard|unnamed|untitled|file|download|blob)(?:[ _-]*(?:from|vom|von)?[ _-]*[(\d].*)?$/i
+    /^(image|img|screenshot|screen shot|bildschirmfoto|photo|foto|picture|bild|pasted image|pasted|clipboard|unnamed|untitled|file|download|blob)(?:[ _-]*(?:(?:from|vom|von)[ _-]*)?[(\d].*)?$/i
   return (
     word.test(stem) ||
     // camera and messenger names: IMG_1234, DSC01234, PXL_20261221_…, WhatsApp Image 2026-…

@@ -1,7 +1,19 @@
 import type { MarkdownIt } from 'markdown-it'
 
+import { trimEndOf } from '@/trim'
+
 const WELL_FORMED_END = /^[ \t]*(?:"[^"\n]*"[ \t]*|'[^'\n]*'[ \t]*|\([^()\n]*\)[ \t]*)?\)/
-const QUOTED_TITLE = /[ \t]+(?:"[^"\n]*"|'[^'\n]*')$/
+
+/** A destination without the quoted title at its end: `my image.png "Title"`. */
+function withoutTitle(text: string): string {
+  const quote = text.at(-1)
+  if (text.length < 2 || (quote !== '"' && quote !== "'")) return text
+  const open = text.lastIndexOf(quote, text.length - 2)
+  if (open < 1 || text.includes('\n', open)) return text
+  const before = text.slice(0, open)
+  const destination = trimEndOf(before, ' \t')
+  return destination === before ? text : destination
+}
 
 /** The position of the `)` that closes an inline destination starting at `start`, or -1. */
 function closingParen(src: string, start: number, max: number): number {
@@ -29,7 +41,7 @@ export function spacedLinksPlugin(md: MarkdownIt): void {
     if (strict.ok && WELL_FORMED_END.test(src.slice(strict.pos, max))) return strict
     const closing = closingParen(src, start, max)
     if (closing < 0) return strict
-    const destination = src.slice(start, closing).trimEnd().replace(QUOTED_TITLE, '')
+    const destination = withoutTitle(src.slice(start, closing).trimEnd())
     return {
       ok: true,
       pos: start + destination.length,

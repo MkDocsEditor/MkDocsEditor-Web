@@ -3,9 +3,11 @@
  * for Claude Code, other MCP clients and curl, with the URL and token filled in.
  */
 
+import { trimEndOf } from '@/trim'
+
 /** The MCP endpoint of the backend: `https://wiki.example.com/api/mcp`. */
 export function mcpUrl(backendUrl: string): string {
-  return `${backendUrl.replace(/\/+$/, '')}/mcp`
+  return `${trimEndOf(backendUrl, '/')}/mcp`
 }
 
 /** Single quotes for a POSIX shell, also around values with spaces or `$`. */

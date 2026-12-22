@@ -55,6 +55,8 @@ describe('upload helpers', () => {
       'Bildschirmfoto vom 2026-12-21 10-00-00.png',
       'Screenshot from 2026-12-21 10-00-00.png',
       'WhatsApp Image 2026-12-21 at 10.00.jpeg',
+      'Screenshot_from-2026.png',
+      'Foto von (3).jpg',
       'Foto.jpg',
       'download.pdf',
       '20261221_101010.jpg',
@@ -69,6 +71,7 @@ describe('upload helpers', () => {
       'Imagefilm.mp4',
       'Gartenplan.png',
       'Pizza 2.jpg',
+      'Foto von Oma 2.jpg',
       'Bilderrahmen 3.stl',
     ]
     expect(telling.filter((name) => isGenericName(name))).toEqual([])

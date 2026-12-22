@@ -7,6 +7,7 @@ import CopyField from '@/components/auth/CopyField.vue'
 import QrCode from '@/components/auth/QrCode.vue'
 import { roleLabel } from '@/services/accountRules'
 import { formatTime } from '@/services/time'
+import { trimEndOf } from '@/trim'
 
 const props = defineProps<{ link: CreatedLink | null; title: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -15,7 +16,7 @@ const emit = defineEmits<{ close: [] }>()
 const url = computed(() => {
   if (!props.link) return ''
   if (props.link.url) return props.link.url
-  const base = `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/+$/, '')
+  const base = trimEndOf(`${window.location.origin}${import.meta.env.BASE_URL}`, '/')
   return `${base}/${props.link.link.kind}#${props.link.token}`
 })
 </script>

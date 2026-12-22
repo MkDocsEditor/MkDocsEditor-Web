@@ -647,6 +647,11 @@ describe('webClientLink', () => {
     expect(asked).toEqual(['index.md'])
   })
 
+  it('leaves the query and the fragment out of the path', () => {
+    expect(resolveWikiPath('A/B.md', 'x%20y.md?a=1#b?c')).toBe('A/x y.md')
+    expect(resolveWikiPath('A/B.md', '#b')).toBe('A')
+  })
+
   it('has none for links out of the wiki', () => {
     expect(resolveWikiPath('A/B.md', '../../x.md')).toBeNull()
     expect(link('A/B.md', '../../x.md')).toBeNull()

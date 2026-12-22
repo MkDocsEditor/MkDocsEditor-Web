@@ -17,6 +17,7 @@ describe('renderMarkdown', () => {
     const titled = image('![Liste](a b.png "Der Titel")')
     expect(titled?.getAttribute('src')).toBe('a%20b.png')
     expect(titled?.getAttribute('title')).toBe('Der Titel')
+    expect(image('![Liste](a "b" c.png \'T\')')?.getAttribute('src')).toBe('a%20%22b%22%20c.png')
     expect(image('![Foto](Foto (2) neu.png)')?.getAttribute('src')).toBe('Foto%20(2)%20neu.png')
     expect(dom('[Seite](meine seite.md)').querySelector('a')?.getAttribute('href')).toBe(
       'meine%20seite.md',
@@ -67,6 +68,12 @@ describe('renderMarkdown', () => {
     expect(el.querySelector('code.language-python .hljs-built_in')).not.toBeNull()
     expect(el.querySelectorAll('pre code')[1]?.textContent).toBe('<b>x</b>\n')
     expect(el.querySelector('pre b')).toBeNull()
+  })
+
+  it('reads the title and the first line number of a code block', () => {
+    const el = dom('```js data-title="no" title="a b=c" linenums=7\nx\ny\n```')
+    expect(el.querySelector('.filename')?.textContent).toBe('a b=c')
+    expect(el.querySelector('.linenos')?.textContent).toBe('7\n8')
   })
 
   it.each([

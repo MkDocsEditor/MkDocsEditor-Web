@@ -42,6 +42,26 @@ describe('findReferences', () => {
     expect(text.slice(ref!.from, ref!.to)).toBe('./b c.png')
   })
 
+  it('finds the place of a destination that its title repeats', () => {
+    const text = '[a](b.md "b.md")'
+    expect(findReferences(text)).toMatchObject([{ destination: 'b.md', from: 4, to: 8 }])
+  })
+
+  it.each([
+    ['[a]( "b" )', ['link:"b"']],
+    ['[a](b "c" d)', ['link:b "c" d']],
+    ['[a](b\n"c")', ['link:b']],
+    ['[a](b\nc)', []],
+    ['[a](<b c> d)', ['link:<b c> d']],
+    ['[a](b\\) c)', ['link:b\\) c']],
+    ['[a](b (c (d)))', []],
+    ['[a]()', []],
+    ['[[a](b)', ['link:b']],
+    ['[a [b [c](d)', ['link:d']],
+  ])('reads the destination of %j', (text, expected) => {
+    expect(dests(text)).toEqual(expected)
+  })
+
   it('finds nested image links separately', () => {
     expect(dests('[![logo](img/logo.png)](index.md)')).toEqual([
       'image:img/logo.png',
@@ -83,5 +103,16 @@ describe('maskNonReferences', () => {
     expect(masked).toHaveLength(text.length)
     expect(masked.split('\n')).toHaveLength(4)
     expect(masked.trim()).toBe('y')
+  })
+
+  it.each([
+    ['a `b` c', 'a     c'],
+    ['a ``b ` c`` d', 'a           d'],
+    ['a ` b `` c', 'a ` b `` c'],
+    // the last backtick of a run that is never closed opens a span
+    ['a ``b` c', 'a `    c'],
+    ['`a``b`c', '      c'],
+  ])('blanks the code in %j', (text, masked) => {
+    expect(maskNonReferences(text)).toBe(masked)
   })
 })

@@ -256,6 +256,7 @@ The layers, from the bottom up. Each one only uses those below it, which ESLint 
 
 | Path                            | Contents                                                                                |
 | ------------------------------- | --------------------------------------------------------------------------------------- |
+| `src/trim.ts`                   | Trims characters off a text in linear time                                              |
 | `src/config.ts`                 | Runtime configuration                                                                   |
 | `src/api/`                      | REST client and types, account and admin endpoints                                      |
 | `src/services/`                 | Plain helpers without state of the app: search, tree index, names, passkeys, formatting |

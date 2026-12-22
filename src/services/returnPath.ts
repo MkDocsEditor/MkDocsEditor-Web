@@ -1,4 +1,5 @@
 import type { Router } from 'vue-router'
+import { trimEndOf } from '@/trim'
 
 /**
  * Where to go after the sign-in: `?next=` (from the login check of another site on this host,
@@ -35,7 +36,7 @@ export function returnPathOf(query: Record<string, unknown>): string {
  * `/site/`, share the host but are no route of the app; they need a page load.
  */
 export function isAppPath(router: Router, path: string): boolean {
-  const base = import.meta.env.BASE_URL.replace(/\/+$/, '')
+  const base = trimEndOf(import.meta.env.BASE_URL, '/')
   if (base && path !== base && !path.startsWith(`${base}/`)) return false
   const resolved = router.resolve(path.slice(base.length) || '/')
   // only the catch-all matches: no page of the app
@@ -45,7 +46,7 @@ export function isAppPath(router: Router, path: string): boolean {
 /** Goes to the path: a route of the app in place, anything else with a page load. */
 export async function goToReturnPath(router: Router, path: string): Promise<void> {
   if (isAppPath(router, path)) {
-    await router.replace(path.slice(import.meta.env.BASE_URL.replace(/\/+$/, '').length) || '/')
+    await router.replace(path.slice(trimEndOf(import.meta.env.BASE_URL, '/').length) || '/')
   } else {
     window.location.assign(path)
   }

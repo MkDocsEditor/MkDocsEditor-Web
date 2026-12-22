@@ -23,6 +23,8 @@ describe('QR code keys', () => {
     expect(suggestQrKey('Waschmaschine (Keller)')).toBe('waschmaschine-keller')
     expect(suggestQrKey('Größe & Füße')).toBe('groesse-fuesse')
     expect(suggestQrKey('Café')).toBe('cafe')
+    expect(suggestQrKey('--- (A) -- b ---')).toBe('a-b')
+    expect(suggestQrKey(`${'a'.repeat(63)} b`)).toBe('a'.repeat(63))
   })
 
   it('adds a front matter at the top', () => {

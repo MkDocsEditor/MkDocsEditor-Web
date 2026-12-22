@@ -74,6 +74,7 @@
     "dependency-cruiser": "18.9.1",
     "eslint": "10.14.0",
     "eslint-config-prettier": "10.1.8",
+    "eslint-plugin-sonarjs": "4.2.3",
     "eslint-plugin-vue": "10.12.0",
     "eslint-plugin-vuejs-accessibility": "2.6.3",
     "fake-indexeddb": "6.2.9",

@@ -1,3 +1,5 @@
+import { trimEndOf } from './trim'
+
 /**
  * Runtime configuration of the web client.
  *
@@ -19,13 +21,9 @@ const DEFAULT_CONFIG: AppConfig = {
   backendUrl: import.meta.env.VITE_BACKEND_URL || SAME_ORIGIN_BACKEND,
 }
 
-function stripTrailingSlash(url: string): string {
-  return url.replace(/\/+$/, '')
-}
-
 /** A backend URL, also a path like `/api`, as an absolute URL against the app's origin. */
 function absoluteBackendUrl(url: string): string {
-  return stripTrailingSlash(new URL(url, window.location.origin).href)
+  return trimEndOf(new URL(url, window.location.origin).href, '/')
 }
 
 /** Merges a parsed `config.json` with the defaults and normalizes the URLs. */

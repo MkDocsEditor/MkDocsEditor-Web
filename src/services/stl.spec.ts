@@ -32,6 +32,12 @@ describe('parseStl', () => {
     expect(boundsOf(mesh)).toEqual({ min: [0, 0, 0], max: [10, 10, 5] })
   })
 
+  it('leaves out a triangle at the end of an ASCII model that is cut off', () => {
+    const text = new TextDecoder().decode(asciiStl()).toUpperCase().replace('SOLID', 'solid')
+    const cut = text.slice(0, text.lastIndexOf('ENDFACET'))
+    expect(parseStl(new TextEncoder().encode(cut).buffer).triangles).toBe(11)
+  })
+
   it('refuses what is no model', () => {
     expect(() => parseStl(new TextEncoder().encode('hello').buffer as ArrayBuffer)).toThrow(
       StlError,
