@@ -23,6 +23,7 @@ const today = localDay(Date.now())
 const lastDay = computed(() => (props.max ? localDay(Date.parse(props.max)) : undefined))
 
 const tooLate = computed(
+  // eslint-disable-next-line sonarjs/strings-comparison -- both are days like 2026-12-22
   () => choice.value === 'date' && !!lastDay.value && date.value > lastDay.value,
 )
 const dateError = computed(() => {
