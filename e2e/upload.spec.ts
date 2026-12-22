@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 
+import { expect, test } from './fixtures'
 import { createAccount, uniqueUsername } from './accounts'
 import {
   backendRequest,

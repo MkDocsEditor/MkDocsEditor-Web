@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from './fixtures'
 import { createAccount, logout, uniqueUsername } from './accounts'
 import {
   backendRequest,

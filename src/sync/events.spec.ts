@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { MockInstance } from 'vitest'
+
 import type { SocketLike } from '@/sync/socket'
 
 import { connectEvents } from './events'
@@ -35,8 +37,16 @@ class FakeSocket implements SocketLike {
 }
 
 describe('connectEvents', () => {
-  beforeEach(() => vi.useFakeTimers())
-  afterEach(() => vi.useRealTimers())
+  let random: MockInstance<() => number>
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // the whole backoff
+    random = vi.spyOn(Math, 'random').mockReturnValue(0)
+  })
+  afterEach(() => {
+    random.mockRestore()
+    vi.useRealTimers()
+  })
 
   function setup(wsTicket = vi.fn(async (): Promise<{ ticket: string }> => ({ ticket: 't-1' }))) {
     const sockets: FakeSocket[] = []
@@ -276,7 +286,7 @@ describe('connectEvents', () => {
       expect(fixture.sockets).toHaveLength(1)
       // the first attempt was a moment ago, and new attempts are limited to one per 2 s
       await vi.advanceTimersByTimeAsync(100)
-      globalThis.dispatchEvent(new Event('online'))
+      globalThis.dispatchEvent(new Event('focus'))
       await vi.advanceTimersByTimeAsync(0)
       expect(fixture.sockets).toHaveLength(1)
       await vi.advanceTimersByTimeAsync(2_000)
@@ -293,6 +303,59 @@ describe('connectEvents', () => {
       document.dispatchEvent(new Event('visibilitychange'))
       await vi.advanceTimersByTimeAsync(0)
       expect(wsTicket.mock.calls.length).toBe(calls + 1)
+      fixture.connection.close()
+    })
+
+    it('reconnects at once when the network is back, right after a failed attempt', async () => {
+      const fixture = setup(vi.fn(async () => Promise.reject(new Error('down'))))
+      // attempts at 0, 1, 3, 8 and 18 s; the next one is 30 s later
+      await vi.advanceTimersByTimeAsync(18_100)
+      const calls = fixture.wsTicket.mock.calls.length
+      fixture.wsTicket.mockImplementation(async () => ({ ticket: 't-2' }))
+      globalThis.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fixture.wsTicket.mock.calls.length).toBe(calls + 1)
+      expect(fixture.sockets).toHaveLength(1)
+      fixture.connection.close()
+    })
+
+    it('replaces an attempt that hangs since before the network was back', async () => {
+      const wsTicket = vi
+        .fn(async () => ({ ticket: 't' }))
+        .mockImplementationOnce(() => new Promise<never>(() => undefined))
+      const fixture = setup(wsTicket)
+      await vi.advanceTimersByTimeAsync(100)
+      globalThis.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wsTicket).toHaveBeenCalledTimes(2)
+      expect(fixture.sockets).toHaveLength(1)
+      fixture.connection.close()
+    })
+
+    it('a page coming back right after an attempt waits 2 s, not the long backoff', async () => {
+      const fixture = setup(vi.fn(async () => Promise.reject(new Error('down'))))
+      await vi.advanceTimersByTimeAsync(18_100)
+      const calls = fixture.wsTicket.mock.calls.length
+      globalThis.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(1_800)
+      expect(fixture.wsTicket.mock.calls.length).toBe(calls)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(fixture.wsTicket.mock.calls.length).toBe(calls + 1)
+      fixture.connection.close()
+    })
+
+    it('backs off while the server is down, a random part shorter', async () => {
+      random.mockReturnValue(0.5)
+      const fixture = setup(vi.fn(async () => Promise.reject(new Error('down'))))
+      const start = Date.now()
+      const at: number[] = []
+      fixture.wsTicket.mockImplementation(async () => {
+        at.push(Date.now() - start)
+        throw new Error('down')
+      })
+      await vi.advanceTimersByTimeAsync(40_000)
+      // three quarters of 1, 2, 5, 10 and 30 s
+      expect(at).toEqual([750, 2_250, 6_000, 13_500, 36_000])
       fixture.connection.close()
     })
 

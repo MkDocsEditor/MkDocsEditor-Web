@@ -1,10 +1,10 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
-import { expect, test } from '@playwright/test'
 import type { BrowserContext, Page } from '@playwright/test'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
+import { expect, test } from './fixtures'
 import { backendRequest, createDocument, login, testName, uploadResource } from './helpers'
 
 /** The shared print fixture (`docs/pdf.md` of the backend, section 10). */

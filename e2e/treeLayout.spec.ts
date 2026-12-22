@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from './fixtures'
 import { backendRequest, createDocument, login, testName, uploadResource } from './helpers'
 
 async function folder(parent: string, name: string): Promise<string> {

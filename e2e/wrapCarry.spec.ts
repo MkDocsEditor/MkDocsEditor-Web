@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from './fixtures'
 import { BACKEND_URL, USERS } from './ports'
 import { backendRequest, createDocument, openEditor, testName, userPage } from './helpers'
 

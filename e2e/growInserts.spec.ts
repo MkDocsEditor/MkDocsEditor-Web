@@ -1,10 +1,51 @@
-import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
 
+import { expect, test } from './fixtures'
 import { createDocument, editorText, openEditor, testName, typeAt, userPage } from './helpers'
 import { USERS } from './ports'
 
-/** How long an insert of others grows (appearance.ts). */
-const GROW_MS = 120
+/**
+ * Records where "Ende" is drawn at the start, in the middle and at the end of every growth of
+ * inserted text. The growth is a Web Animation, set to these times by hand: which frames a busy
+ * machine draws while it runs (120 ms) does not matter.
+ */
+async function recordGrowths(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const growths: number[][] = []
+    const left = () => {
+      const line = document.querySelector('.cm-line')!
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.textContent!.indexOf('Ende')
+        if (at < 0 || node.parentElement?.closest('.cm-remote-caret')) continue
+        const range = document.createRange()
+        range.setStart(node, at)
+        range.setEnd(node, at + 1)
+        return range.getBoundingClientRect().left
+      }
+      return NaN
+    }
+    Object.assign(window, { growths, left })
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args)
+      if (this.matches('[data-grow]'))
+        // once the editor has set its start time, and before anything is painted
+        queueMicrotask(() => {
+          const start = animation.startTime
+          const duration = Number(animation.effect!.getComputedTiming().duration)
+          growths.push(
+            [0, duration / 4, duration].map((time) => {
+              animation.currentTime = time
+              return left()
+            }),
+          )
+          animation.startTime = start
+        })
+      return animation
+    }
+  })
+}
 
 test('text after an insert of others moves smoothly to its place', async ({
   browser,
@@ -18,59 +59,27 @@ test('text after an insert of others moves smoothly to its place', async ({
   await typeAt(alice, 'end', 'Anfang Ende')
   await expect.poll(() => editorText(bob)).toBe('Anfang Ende')
   // what alice typed has grown to its place
-  await bob.waitForTimeout(500)
+  await expect(bob.locator('[data-grow]')).toHaveCount(0)
+  await recordGrowths(bob)
+  // of the text itself: the line also has the label of alice's cursor, which gets short after a while
+  const place = () => bob.evaluate(() => (window as unknown as { left(): number }).left())
+  const before = await place()
 
-  // where "Ende" is drawn on bob's screen, each frame right before it is painted, until it is
-  // where it ends up
-  const lefts = bob.evaluate(
-    () =>
-      new Promise<{ x: number; time: number }[]>((resolve) => {
-        const seen: { x: number; time: number }[] = []
-        const probe = document.body.appendChild(document.createElement('div'))
-        probe.style.cssText = 'position:fixed;top:0;left:0;height:1px'
-        let flip = false
-        let frameTime = performance.now()
-        const end = performance.now() + 10_000
-        const observer = new ResizeObserver(() => {
-          const line = document.querySelector('.cm-line')!
-          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
-          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-            const at = node.textContent!.indexOf('Ende')
-            if (at < 0 || node.parentElement?.closest('.cm-remote-caret')) continue
-            const range = document.createRange()
-            range.setStart(node, at)
-            range.setEnd(node, at + 1)
-            seen.push({ x: Math.round(range.getBoundingClientRect().left), time: frameTime })
-          }
-          // moved, and still for 30 frames since
-          const moved = seen.some((s) => s.x > seen[0]!.x + 2)
-          const still = seen.length > 30 && seen.slice(-30).every((s) => s.x === seen.at(-1)!.x)
-          if ((moved && still) || performance.now() > end) {
-            observer.disconnect()
-            resolve(seen)
-          } else
-            requestAnimationFrame((t) => {
-              frameTime = t
-              probe.style.width = (flip = !flip) ? '1px' : '2px'
-            })
-        })
-        observer.observe(probe)
-      }),
-  )
   await alice.keyboard.press('ControlOrMeta+Home')
   for (let i = 0; i < 7; i++) await alice.keyboard.press('ArrowRight')
   await alice.keyboard.insertText('in der Mitte ')
-  const seen = await lefts
-  const first = seen[0]!.x
-  const last = seen.at(-1)!.x
-  expect(last).toBeGreaterThan(first)
-  // places between the old and the new one: it moved, not jumped; a machine too busy to draw a
-  // frame while it grows cannot show that
-  const arrived = seen.findIndex((s) => s.x > first + 2)
-  const during = seen.filter((s, i) => i >= arrived && s.time < seen[arrived - 1]!.time + GROW_MS)
-  if (during.length > 0) expect(seen.some((s) => s.x > first + 2 && s.x < last - 2)).toBe(true)
-  else testInfo.annotations.push({ type: 'note', description: 'no frame while the text grew' })
   await expect.poll(() => editorText(bob)).toBe('Anfang in der Mitte Ende')
+  await expect(bob.locator('[data-grow]')).toHaveCount(0)
+  const moved = (await place()) - before
+  expect(moved).toBeGreaterThan(20)
+
+  const growths = await bob.evaluate(() => (window as unknown as { growths: number[][] }).growths)
+  expect(growths).toHaveLength(1)
+  const [first, middle, last] = growths[0]!
+  // it starts where it was, and moves to its new place instead of jumping there
+  expect(last! - first!).toBeGreaterThan(moved * 0.9)
+  expect(middle!).toBeGreaterThan(first! + 2)
+  expect(middle!).toBeLessThan(last! - 2)
 })
 
 test('an insert of others shows at once when edits of others are not animated', async ({

@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from './fixtures'
 import { backendRequest, login, testName } from './helpers'
 
 test('a search shows up in the history of the same account on another device', async ({

@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 
+import { expect, test } from './fixtures'
 import { backendRequest, bearerToken, createDocument, login, menuAction, testName } from './helpers'
 import { BACKEND_URL, E2E_USER } from './ports'
 

@@ -1,4 +1,5 @@
 import type { MovedItem } from '@/api'
+import { withJitter } from './backoff'
 import { CLOSE_HEARTBEAT_TIMEOUT, CLOSE_TICKET_REFUSED, SOCKET_OPEN, browserSocket } from './socket'
 import type { SocketLike } from './socket'
 import { watchPage } from './pageEvents'
@@ -99,9 +100,19 @@ export function connectEvents(options: EventsOptions): EventsConnection {
     if (Date.now() - lastSent >= timing.heartbeatMs) send({ type: 'heartbeat' })
   }
 
+  function clearReconnectTimer(): void {
+    if (reconnectTimer) clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+
+  /** Reconnects after the backoff. */
   function scheduleReconnect(): void {
     if (closed || reconnectTimer) return
-    const delay = timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!
+    reconnectIn(withJitter(timing.backoffMs[Math.min(attempt, timing.backoffMs.length - 1)]!))
+  }
+
+  function reconnectIn(delay: number): void {
+    clearReconnectTimer()
     attempt++
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
@@ -142,8 +153,11 @@ export function connectEvents(options: EventsOptions): EventsConnection {
     }
   }
 
-  /** The page came back or the network changed: check now, the timers may not have run. */
-  function checkConnection(): void {
+  /**
+   * The page came back or the network changed: check now, the timers may not have run. `online`:
+   * the browser says that there is a network again, so what failed or hangs is no reason to wait.
+   */
+  function checkConnection(online: boolean): void {
     if (closed) return
     const now = Date.now()
     if (socket && connectingSince === null) {
@@ -152,21 +166,20 @@ export function connectEvents(options: EventsOptions): EventsConnection {
       abandonConnection()
     }
     attempt = 0
-    if (now - lastAttemptAt < timing.retryNowMs) {
-      if (connectingSince === null) scheduleReconnect()
+    if (!online && now - lastAttemptAt < timing.retryNowMs) {
+      // at the first moment allowed, not after the backoff
+      if (connectingSince === null) reconnectIn(lastAttemptAt + timing.retryNowMs - now)
       return
     }
     if (connectingSince !== null) abandonConnection()
-    if (reconnectTimer) clearTimeout(reconnectTimer)
-    reconnectTimer = null
+    clearReconnectTimer()
     void open()
   }
 
   /** Ends the connection handling for good. */
   function stop(): void {
     closed = true
-    if (reconnectTimer) clearTimeout(reconnectTimer)
-    reconnectTimer = null
+    clearReconnectTimer()
     clearInterval(ticker)
     stopWatchingPage()
   }
@@ -273,7 +286,8 @@ export function connectEvents(options: EventsOptions): EventsConnection {
 
   const ticker = setInterval(tick, Math.min(timing.heartbeatMs, 1_000))
   const stopWatchingPage = watchPage({
-    onWake: checkConnection,
+    onWake: () => checkConnection(false),
+    onOnline: () => checkConnection(true),
     onOffline: () => {
       doubted = true
     },

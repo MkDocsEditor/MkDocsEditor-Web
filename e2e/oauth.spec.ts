@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from './fixtures'
 import { confirmIfAsked, requireEndpoints } from './accounts'
 import { BACKEND_URL, BROWSER_BACKEND_URL, USERS } from './ports'
 import { testName } from './helpers'

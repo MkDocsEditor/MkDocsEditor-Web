@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
+import { expect, test } from './fixtures'
 import { accountMenu, ADMIN, devicePage, uniqueUsername } from './accounts'
 import { createDocument, login, openEditor, testName, userPage } from './helpers'
 import { BACKEND_URL, USERS } from './ports'
