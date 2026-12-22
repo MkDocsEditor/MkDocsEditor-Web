@@ -8,6 +8,7 @@ import { loadAutomerge } from './automerge'
 import type { Automerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
 import { rebaseChanges } from './rebase'
+import type { RebasedPage } from './renamedItems'
 import {
   accountStore,
   keptCopies,
@@ -61,11 +62,15 @@ function client(
     features?: readonly string[]
     automerge?: typeof Automerge
     account?: string
+    pathOf?: () => string
+    onActorChanged?: (page: RebasedPage) => void
   } = {},
 ) {
   const session = createAutomergeSession({
     documentId: options.documentId ?? server.documentId,
     onRenamed: options.onRenamed,
+    pathOf: options.pathOf,
+    onActorChanged: options.onActorChanged,
     features: Promise.resolve(options.features ?? []),
     automerge: options.automerge ?? A,
     api: server.api(username),
@@ -290,6 +295,79 @@ describe('Automerge session', () => {
       expect(anna.session.getText()).toBe(server.text)
     })
     expect(anna.mirror).toBe(anna.session.getText())
+  })
+
+  it('tells the new actor of its unsynced edits, and where the page was when they were made', async () => {
+    const server = new FakeSyncServer(A, 'eins\n')
+    const store = memoryStore()
+    let path = 'Garten/Plan.md'
+    const changed: RebasedPage[] = []
+    const options = {
+      pathOf: () => path,
+      onActorChanged: (page: RebasedPage) => changed.push(page),
+    }
+    const first = client(server, 'anna', store, options)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', '[Beete](Beete.md)')
+    // the tree is loaded again before the page connects, and the user types on
+    path = 'Archiv/Plan.md'
+    const before = Date.now()
+    first.insert('end', '!')
+    first.session.close()
+    await vi.waitFor(async () => expect((await store.get('doc-1'))?.path).toBe('Garten/Plan.md'))
+    const typedAt = (await store.get('doc-1'))!.typedAt!
+    expect(typedAt).toBeGreaterThanOrEqual(before)
+
+    server.offline = false
+    server.restartWithNewEpoch('eins\n')
+    const again = client(server, 'anna', store, options)
+    await online(again)
+    expect(changed).toEqual([
+      {
+        id: 'doc-1',
+        actorId: again.session.linkSource()!.actorId,
+        text: 'eins\n[Beete](Beete.md)!',
+        paths: ['Garten/Plan.md', 'Archiv/Plan.md'],
+        // of the user's edit, not of the rebase
+        typedAt,
+      },
+    ])
+    // once all is synced, the next edits start where the page is now
+    await vi.waitFor(() => expect(again.session.status.value.unsynced).toBe(false))
+    await vi.waitFor(async () => expect((await store.get('doc-1'))?.typedAt).toBeUndefined())
+    again.insert('end', 'x')
+    await vi.waitFor(async () => expect((await store.get('doc-1'))?.path).toBe('Archiv/Plan.md'))
+  })
+
+  it('keeps the time of the unsynced edits through a second epoch and changes of others', async () => {
+    const server = new FakeSyncServer(A, 'eins\n')
+    const store = memoryStore()
+    const changed: RebasedPage[] = []
+    const options = { onActorChanged: (page: RebasedPage) => changed.push(page) }
+    const first = client(server, 'anna', store, options)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', 'zwei')
+    first.session.close()
+    await first.session.released
+    // typed long ago
+    const typedAt = 1_000
+    await store.put({ ...(await store.get('doc-1'))!, typedAt })
+
+    // the server takes no changes meanwhile, so the edit stays unsynced
+    server.offline = false
+    server.readOnlyUsers.add('anna')
+    server.restartWithNewEpoch('eins\nvon Git\n')
+    const again = client(server, 'anna', store, options)
+    await online(again)
+    server.restartWithNewEpoch('eins\nvon Git\nnoch mehr\n')
+    await vi.waitFor(() => expect(changed).toHaveLength(2))
+    expect(changed.map((page) => page.typedAt)).toEqual([typedAt, typedAt])
   })
 
   it('leaves a caret in text that stayed at its text when the server starts a new epoch', async () => {
@@ -1581,13 +1659,17 @@ describe('Automerge session: stored copy and other tabs', () => {
   })
 
   /** The stored copy of a page as another tab left it, which this tab gets once `free` is called. */
-  async function besideAnotherTab(server: FakeSyncServer, typed = '') {
+  async function besideAnotherTab(
+    server: FakeSyncServer,
+    typed = '',
+    onActorChanged?: (page: RebasedPage) => void,
+  ) {
     const store = memoryStore()
     const first = client(server, 'anna', store)
     await online(first)
     let blocked = true
     const gated = { ...store, claim: async (id: string) => (blocked ? null : store.claim(id)) }
-    const second = client(server, 'anna', gated, { timing: { retryClaimMs: 0 } })
+    const second = client(server, 'anna', gated, { timing: { retryClaimMs: 0 }, onActorChanged })
     await online(second)
     server.offline = true
     server.disconnectAll()
@@ -1613,9 +1695,30 @@ describe('Automerge session: stored copy and other tabs', () => {
     expect(second.session.status.value.onlyInTab).toBe(true)
   })
 
+  it('keeps the later time of the unsynced edits of two tabs', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n')
+    const typedAt = Date.now() + 60_000
+    await store.put({ ...(await store.get('doc-1'))!, typedAt })
+    second.insert(0, 'x')
+    free()
+    await vi.waitFor(() => expect(second.session.getText()).toBe('xText\nvon Tab 1\n'))
+    await vi.waitFor(async () => {
+      const stored = (await store.get('doc-1'))!
+      expect(content(stored)).toBe('xText\nvon Tab 1\n')
+      expect(stored.typedAt).toBe(typedAt)
+    })
+  })
+
   it('applies the edits of a stored copy that it gets after a new epoch started', async () => {
     const server = new FakeSyncServer(A, 'Zeile 1\nZeile 2\n')
-    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    // later than what this tab types below
+    const typedAt = Date.now() + 60_000
+    await store.put({ ...(await store.get('doc-1'))!, typedAt })
     server.restartWithNewEpoch('von Git\nZeile 1\nZeile 2\n')
     server.offline = false
     await vi.waitFor(() => expect(second.session.getText()).toContain('von Git'))
@@ -1624,6 +1727,8 @@ describe('Automerge session: stored copy and other tabs', () => {
     second.insert(0, 'x')
     await vi.waitFor(() => expect(server.text).toBe('xvon Git\nZeile 1\nZeile 2\nvon Tab 1\n'))
     expect(second.mirror).toBe(server.text)
+    // the later time of the two tabs
+    expect(changed.at(-1)!.typedAt).toBe(typedAt)
     await vi.waitFor(async () => {
       const stored = (await store.get('doc-1'))!
       expect(stored.epoch).toBe(server.epoch)

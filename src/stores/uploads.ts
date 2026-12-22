@@ -29,6 +29,7 @@ import { useNotifyStore } from '@/stores/notify'
 import { useTransfersStore } from '@/stores/transfers'
 import type { TransferHandle } from '@/stores/transfers'
 import { useTreeStore } from '@/stores/tree'
+import { dueItems } from '@/sync/renamedItems'
 import { onQueueOutdated, sameOwner, uploadQueue } from '@/sync/uploadQueue'
 import type { StagedUpload } from '@/sync/uploadQueue'
 import {
@@ -107,7 +108,9 @@ export function pendingResource(record: StagedUpload): ResourceModel {
       ...(record.mode === 'create' && record.finalPath && record.finalPath !== record.path
         ? {
             requestedPath: record.path,
-            documentIds: record.documents.flatMap((d) => (d.id ? [d.id] : [])),
+            documentIds: [...record.documents, ...(record.linked ?? [])].flatMap((d) =>
+              d.id ? [d.id] : [],
+            ),
           }
         : {}),
     },
@@ -388,7 +391,9 @@ export const useUploadsStore = defineStore('uploads', () => {
         await reviveLost()
         await refresh()
         const cancels = (await uploadQueue().all()).some((r) => r.state === 'cancelled')
-        if (!cancels && !records.value.some((r) => r.state !== 'rejected')) return
+        const waiting = records.value.some((r) => r.state !== 'rejected')
+        // due: links to a renamed file or page the server still has to correct
+        if (!cancels && !waiting && dueItems().length === 0) return
         let label = ''
         const outcome = await useTransfersStore().track('Uploading', (handle: TransferHandle) =>
           runUploads({

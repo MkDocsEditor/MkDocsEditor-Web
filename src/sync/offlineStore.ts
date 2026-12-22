@@ -27,6 +27,10 @@ export interface StoredCopy {
    * the base of its rebase, so the local text survives as it is.
    */
   serverHeadsUnusable?: boolean
+  /** The path the page had when its oldest unsynced edits were made: their links start there. */
+  path?: string
+  /** When the user typed the newest unsynced edit; missing when there is none, or not known. */
+  typedAt?: number
   /** For display and debugging. */
   savedAt: number
 }
