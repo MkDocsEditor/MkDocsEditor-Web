@@ -95,6 +95,10 @@ export class FakeSyncServer {
   readOnlyUsers = new Set<string>()
   /** Actor ids bound to another user: hello is refused like on the real server. */
   readonly foreignActors = new Set<string>()
+  /** So many sync messages cannot be applied: the server closes with 4400. */
+  refuseSyncs = 0
+  /** What it says then. */
+  refusal = 'unable to apply the sync message'
   ticketsIssued = 0
   /** Sockets the server is closing: what they still send is ignored, as by the real server. */
   private readonly closing = new WeakSet<FakeSocket>()
@@ -213,19 +217,27 @@ export class FakeSyncServer {
     }
     if (message.type === 'sync-request') {
       const bytes = new Uint8Array(Buffer.from(String(message.syncMessage), 'base64'))
-      if (this.readOnlyUsers.has(connection.user.username)) {
-        // readers sync against a shadow in the real server; here we just ignore their changes
-        const [, state] = this.A.receiveSyncMessage(
-          this.A.clone(this.doc),
-          connection.syncState!,
-          bytes,
-        )
-        connection.syncState = state
-        socket.deliver({ type: 'error', code: 'read-only', message: 'read only' })
-      } else {
-        const [doc, state] = this.A.receiveSyncMessage(this.doc, connection.syncState!, bytes)
-        this.doc = doc
-        connection.syncState = state
+      try {
+        if (this.refuseSyncs > 0 && this.refuseSyncs--) throw new Error('refused by the test')
+        if (this.readOnlyUsers.has(connection.user.username)) {
+          // readers sync against a shadow in the real server; here we just ignore their changes
+          const [, state] = this.A.receiveSyncMessage(
+            this.A.clone(this.doc),
+            connection.syncState!,
+            bytes,
+          )
+          connection.syncState = state
+          socket.deliver({ type: 'error', code: 'read-only', message: 'read only' })
+        } else {
+          const [doc, state] = this.A.receiveSyncMessage(this.doc, connection.syncState!, bytes)
+          this.doc = doc
+          connection.syncState = state
+        }
+      } catch {
+        socket.deliver({ type: 'error', code: 'bad-request', message: this.refusal })
+        this.drop(socket)
+        this.closeSoon(socket, 4400)
+        return
       }
       this.syncAll()
     } else if (message.type === 'presence') {

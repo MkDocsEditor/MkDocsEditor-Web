@@ -252,6 +252,9 @@ export function indexedDbStore(): OfflineStore {
     database.createObjectStore(STORE, { keyPath: 'documentId' }),
   )
   const fallback = memoryStore()
+  let writes = 0
+  /** Which write the copy in memory is from: one can fail while an older one is still under way. */
+  const inMemory = new Map<string, number>()
 
   async function keys(): Promise<string[]> {
     try {
@@ -267,8 +270,8 @@ export function indexedDbStore(): OfflineStore {
     persistent: true,
     async get(id, strict) {
       // a write that failed went to memory, also while reading works
-      const inMemory = await fallback.get(id)
-      if (inMemory) return inMemory
+      const unstored = await fallback.get(id)
+      if (unstored) return unstored
       try {
         return (await withStore('readonly', (s) => s.get(id))) as StoredCopy | undefined
       } catch (error) {
@@ -278,17 +281,23 @@ export function indexedDbStore(): OfflineStore {
       }
     },
     async put(copy) {
+      const id = copy.documentId
+      const write = ++writes
       try {
         await withStore('readwrite', (s) => s.put(copy))
-        await fallback.delete(copy.documentId)
-        return true
       } catch (error) {
         console.warn('mkdocseditor: could not store a local copy, keeping it in memory', error)
+        inMemory.set(id, write)
         await fallback.put(copy)
         return false
       }
+      if ((inMemory.get(id) ?? 0) > write) return false
+      inMemory.delete(id)
+      await fallback.delete(id)
+      return true
     },
     async delete(id) {
+      inMemory.delete(id)
       await fallback.delete(id)
       try {
         await withStore('readwrite', (s) => s.delete(id))

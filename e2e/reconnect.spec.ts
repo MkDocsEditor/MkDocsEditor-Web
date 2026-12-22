@@ -14,6 +14,7 @@ import {
   userPage,
 } from './helpers'
 import { USERS } from './ports'
+import { readStoredCopy, restoreStoredCopy, storedCopyText } from './storedCopies'
 import { dropDocumentSocket, installBackgroundTab, setBackground, trackSockets } from './tabs'
 
 test.describe('a tab in the background', () => {
@@ -137,6 +138,31 @@ test.describe('"Kept copies"', () => {
     await expect(first.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
     for (const tab of [first, second, third])
       await expect(tab.getByTestId('kept-copies')).toHaveCount(0)
+  })
+})
+
+test.describe('a stored copy without the last edits the server got', () => {
+  test('sends what was typed into it since', async ({ browser }, testInfo) => {
+    const id = await createDocument(testName('Abgestuerzt', testInfo))
+    const page = await userPage(browser, USERS.alice, testInfo.project.use)
+    await openEditor(page, id)
+    await typeAt(page, 'end', 'Server.')
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await expect.poll(() => storedCopyText(page, id)).toBe('Server.')
+    const earlier = (await readStoredCopy(page, id))!
+    await typeAt(page, 'end', ' Gesendet.')
+    await expect.poll(() => documentContent(id)).toBe('Server. Gesendet.')
+    await expect.poll(() => storedCopyText(page, id)).toBe('Server. Gesendet.')
+
+    const next = await page.context().newPage()
+    await page.close()
+    await next.goto('/')
+    await restoreStoredCopy(next, id, earlier, 'Offline. ')
+    await openEditor(next, id)
+    await expect.poll(() => documentContent(id)).toBe('Offline. Server. Gesendet.')
+    await expect.poll(() => editorText(next)).toBe('Offline. Server. Gesendet.')
+    await expect(next.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await expect(next.getByTestId('kept-copies')).toHaveCount(0)
   })
 })
 

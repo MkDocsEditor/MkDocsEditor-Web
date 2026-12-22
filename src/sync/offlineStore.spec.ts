@@ -166,6 +166,21 @@ describe('offline store in IndexedDB', () => {
     expect((await store.get('d'))?.savedAt).toBe(3)
   })
 
+  it('keeps the newer copy in memory when an older write ends after it failed', async () => {
+    const store = indexedDbStore()
+    // opens the database
+    await store.put(copy('d'))
+    const slow = store.put({ ...copy('d'), savedAt: 2 })
+    await Promise.resolve()
+    const puts = failPuts()
+    expect(await store.put({ ...copy('d'), savedAt: 3 })).toBe(false)
+    expect(await slow).toBe(false)
+    expect((await store.get('d'))?.savedAt).toBe(3)
+    puts.mockRestore()
+    expect(await store.put({ ...copy('d'), savedAt: 4 })).toBe(true)
+    expect((await store.get('d'))?.savedAt).toBe(4)
+  })
+
   it('deletes a copy only while it is the version that was read', async () => {
     const store = accountStore(indexedDbStore(), 'anna')
     await store.put({ ...copy('d'), savedAt: 2 })

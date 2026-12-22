@@ -15,6 +15,9 @@ import { findReferences } from '@/markdown/references'
 import { linkedPath } from '@/services/treeIndex'
 
 import { accountKey } from './account'
+import { unsentAuthors } from './automerge'
+import type { AutomergeApi, DocContent } from './automerge'
+import type { StoredCopy } from './offlineStore'
 import { refusedForGood } from './refusals'
 import { sameOwner } from './uploadQueue'
 import type { UploadOwner } from './uploadQueue'
@@ -25,7 +28,7 @@ const KEEP_MS = 29 * 24 * 60 * 60 * 1000
 /** Items per call the server takes. */
 const BATCH = 100
 /** The pages an item may name (`documents`). */
-const MAX_DOCUMENTS = 100
+export const MAX_DOCUMENTS = 100
 
 /** What a repeated registration of a done item needs. */
 export interface RenamedItem extends Pick<
@@ -63,14 +66,44 @@ export function linksOf(
   paths: readonly (string | undefined)[],
 ): Map<string, { path: string; destination: string }> {
   const links = new Map<string, { path: string; destination: string }>()
+  for (const { target, path, destination } of targetsOf(text, paths))
+    if (!links.has(target)) links.set(target, { path, destination })
+  return links
+}
+
+function targetsOf(text: string, paths: readonly (string | undefined)[]) {
   const references = findReferences(text)
-  for (const path of new Set(paths)) {
-    if (!path) continue
+  return [...new Set(paths)].flatMap((path) => {
+    if (!path) return []
     const folder = path.split('/').slice(0, -1).join('/')
-    for (const { destination } of references) {
+    return references.flatMap(({ destination, from, to }) => {
       const target = linkedPath(folder, destination)
-      if (target !== null && !links.has(target)) links.set(target, { path, destination })
-    }
+      return target === null ? [] : [{ target, path, destination, from, to }]
+    })
+  })
+}
+
+/**
+ * The links of the stored copy `copy` of page `id` to the items at `wanted`, by path, in the form a
+ * registration names them: once for each actor that typed one the server may not have.
+ */
+export function unsentLinks(
+  A: AutomergeApi,
+  id: string,
+  copy: StoredCopy,
+  paths: readonly (string | undefined)[],
+  wanted: { has(path: string): boolean },
+): Map<string, ReservationDocument[]> {
+  const doc = A.load<DocContent>(copy.bytes)
+  const authorsOf = unsentAuthors(A, doc, copy)
+  const links = new Map<string, ReservationDocument[]>()
+  for (const { target, path, destination, from, to } of targetsOf(doc.content, paths)) {
+    if (!wanted.has(target)) continue
+    const documents = links.get(target) ?? []
+    links.set(target, documents)
+    for (const actorId of authorsOf(from, to))
+      if (!documents.some((d) => d.actorId === actorId))
+        documents.push({ id, actorId, path, destination })
   }
   return links
 }
@@ -165,6 +198,11 @@ export function noteRebased(page: RebasedPage, owner: UploadOwner): void {
     const documents = linkFrom(page, item)
     if (documents.length > 0) write(withDue(item, documents))
   }
+}
+
+/** Whether page `id` was rebased after `time`: a copy from before does not have its new actor. */
+export function rebasedSince(id: string, time: number): boolean {
+  return Array.from(rebased.values()).some(({ page, at }) => page.id === id && at >= time)
 }
 
 /** The items the server has to hear of again. */

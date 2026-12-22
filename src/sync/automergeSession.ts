@@ -5,7 +5,7 @@ import type { AuthorshipResponse, WsTicket } from '@/api'
 
 import { createAuthors } from './authors'
 import { createConnection } from './connection'
-import { sameHeads } from './automerge'
+import { isDuplicateSeq, sameHeads } from './automerge'
 import type { AmDoc, Automerge, AutomergeApi, DocContent } from './automerge'
 import type { OfflineStore, StoredCopy } from './offlineStore'
 import { isPlaceholderEpoch, placeholderEpoch } from './pageQueue'
@@ -179,6 +179,9 @@ const TOO_LARGE_MESSAGE =
   'The server does not take the changes of this page: they are too large. They stay in this ' +
   'browser – copy the text if you want to keep it.'
 
+/** What the server says (`bad-request`) when Automerge does not take the changes of this copy. */
+const UNAPPLICABLE = 'unable to apply the sync message'
+
 /** 16 random bytes as lower-case hex, the format of Automerge actor ids. */
 const randomActorId = randomHexId
 
@@ -227,6 +230,16 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   let refused = false
   /** The next initial content replaces the local copy, because its edits are not ours to send. */
   let discardLocalEdits = false
+  /**
+   * The actor of the next edit, in a page from a stored copy. The copy can lack the last changes of
+   * its own actor: a tab that ends sends them and may not store them. An edit under the same number
+   * could never be merged with them.
+   */
+  let nextActorId: string | null = null
+  /** The server has other changes under numbers of this copy: it starts on the server's document. */
+  let unmergeable = false
+  /** Whether it did that already, and the server has not taken the edits since. */
+  let startedOver = false
   /** Says that edits were set aside instead of merged or sent; shown until the session ends. */
   let keptMessage: string | undefined
   /** A text beside the copy did not come in, and may never do. */
@@ -280,6 +293,8 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       return taken
     },
     onClaimed: () => void takeTyped(),
+    // a tab that crashed, or that the browser dropped from its history, told nobody of its text
+    onVisible: () => options.leftText?.announce(documentId),
     waiting: () => doc === null,
     unsynced: () => status.value.unsynced,
     onStorage: ({ unreadable, durable }) => {
@@ -318,12 +333,14 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       }
       if (instanceColor.value) hello.instanceColor = instanceColor.value
       // the placeholder of a page the server does not have yet is never sent
-      if (doc && epoch && !headsUnusable && !isPlaceholderEpoch(epoch)) hello.epoch = epoch
+      if (doc && epoch && !headsUnusable && !unmergeable && !isPlaceholderEpoch(epoch))
+        hello.epoch = epoch
       return hello
     },
     onState: (state) => setStatus({ connection: state }),
     onNewSocket: () => {
       serverError = undefined
+      serverErrorText = undefined
     },
     onMessage: receive,
     onClose: handleClose,
@@ -362,7 +379,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   function updateUnsynced(): void {
     const unsynced = doc ? !sameHeads(A.getHeads(doc), serverHeads) : false
     if (unsynced !== status.value.unsynced) setStatus({ unsynced })
-    if (!unsynced) typedAt = undefined
+    if (!unsynced) {
+      typedAt = undefined
+      startedOver = false
+    }
     if (adopting && !unsynced && status.value.connection === 'online') {
       adopting = false
       options.localPages?.synced(documentId).catch((error: unknown) => {
@@ -453,8 +473,27 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     if (copy.isUnowned) copy.leaveUnowned()
     else if (status.value.unsynced) tellKept(FOREIGN, copy.setAside())
     actorId = randomActorId()
+    nextActorId = null
     epoch = null
     discardLocalEdits = true
+  }
+
+  /** Before each edit: a page from a stored copy goes on under a new actor. */
+  function takeNextActor(): void {
+    if (nextActorId === null) return
+    actorId = nextActorId
+    nextActorId = null
+  }
+
+  /**
+   * The edits of this copy cannot be merged with the server's document, which has other changes
+   * under the same numbers. The next connection loads that document and applies them to it. False
+   * when it did so before and the server still does not take them, or there are none.
+   */
+  function startOver(): boolean {
+    if (startedOver || !status.value.unsynced) return false
+    unmergeable = true
+    return true
   }
 
   function fail(message: string, failure?: SessionStatus['failure']): void {
@@ -491,6 +530,11 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
         fail(DELETED_MESSAGE, 'deleted')
         return
       case CLOSE_PROTOCOL_ERROR:
+        // whoever gets the other's changes first finds that they do not go together
+        if (serverErrorText === UNAPPLICABLE && startOver()) {
+          connection.scheduleReconnect()
+          return
+        }
         fail('Connection error (protocol). Please reload the page.', 'refused')
         return
       case CLOSE_RATE_LIMITED:
@@ -568,8 +612,16 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     }
     const before = text()
     const other = A.load<DocContent>(existing.bytes, { actor: existing.actorId })
+    let merged: AmDoc
+    try {
+      merged = A.merge(doc, other)
+    } catch (error) {
+      if (!isDuplicateSeq(error)) throw error
+      console.warn('mkdocseditor: another copy has other changes of the same actor', error)
+      return rebaseStoredCopy(existing)
+    }
     if (!sameHeads(A.getHeads(other), existing.serverHeads)) joinTypedAt(existing)
-    doc = A.merge(doc, other)
+    doc = merged
     // What the server had when that copy was written is not unsynced here either: a rebase onto a
     // new epoch would insert it a second time.
     if (!existing.serverHeadsUnusable && !headsUnusable && A.hasHeads(doc, existing.serverHeads)) {
@@ -628,7 +680,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     // the server may have started a new epoch meanwhile
     if (closed || typed.epoch !== epoch) return
     try {
-      await mergeStoredCopy(typed)
+      if (!(await mergeStoredCopy(typed))) return
       copy.include(typed)
       copy.schedule()
     } catch (error) {
@@ -683,10 +735,20 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     setStatus({ takesIn: copy.isUnowned ? undefined : takesNone ? null : (epoch ?? undefined) })
   }
 
-  /** The unsynced edits of a stored copy of an older epoch come into the current document. */
+  /**
+   * The unsynced edits of a stored copy that cannot be merged (of an older epoch, or with other
+   * changes of the same actor) come into the current document.
+   */
   function rebaseStoredCopy(existing: StoredCopy): boolean | Promise<boolean> {
     const old = A.load<DocContent>(existing.bytes)
-    const base = existing.serverHeadsUnusable ? null : textAt(old, existing.serverHeads)
+    const base = existing.serverHeadsUnusable
+      ? null
+      : textAt(
+          old,
+          existing.epoch === epoch
+            ? commonHeads(old, doc!, existing.serverHeads)
+            : existing.serverHeads,
+        )
     if (base === null) {
       if (old.content === text()) return true
       return keepAside(UNMERGED, existing)
@@ -695,6 +757,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     const rebased = rebaseChanges(base, diffText(base, old.content), before)
     if (rebased.length > 0) {
       joinTypedAt(existing)
+      takeNextActor()
       doc = A.change(doc!, (d) => {
         for (const c of rebased) A.splice(d, ['content'], c.from, c.to - c.from, c.insert)
       })
@@ -703,7 +766,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       scheduleFlush()
     }
     // the files linked in these edits belong to this session's actor now
-    if (epoch !== null) actorChanged(existing.path)
+    if (epoch !== null) actorChanged(existing.path, rebased.length > 0)
     return true
   }
 
@@ -713,14 +776,17 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     typedAt = Math.max(own, other.typedAt ?? Infinity)
   }
 
-  /** The unsynced edits belong to a new actor now; `path`: where the page was when they were made. */
-  function actorChanged(path: string | undefined): void {
+  /**
+   * The unsynced edits belong to a new actor now; `path`: where the page was when they were made.
+   * Without any (`carried`), nothing of the new actor is from before.
+   */
+  function actorChanged(path: string | undefined, carried: boolean): void {
     options.onActorChanged?.({
       id: documentId,
       actorId,
       text: text(),
       paths: [path, options.pathOf?.(documentId)],
-      typedAt,
+      typedAt: carried ? typedAt : undefined,
     })
   }
 
@@ -811,8 +877,10 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
 
   /** Editing works offline on a persisted copy; the server merges it after the reconnect. */
   function adoptStoredCopy(stored: StoredCopy): void {
-    doc = A.load<DocContent>(stored.bytes, { actor: stored.actorId })
     actorId = stored.actorId
+    // a page the server does not have yet is only here, with all its changes
+    nextActorId = isPlaceholderEpoch(stored.epoch) ? null : randomActorId()
+    doc = A.load<DocContent>(stored.bytes, { actor: nextActorId ?? actorId })
     epoch = stored.epoch
     serverHeads = stored.serverHeads
     editedAt = stored.path
@@ -842,6 +910,18 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
   function textAt(old: AmDoc, heads: readonly string[]): string | null {
     if (heads.length === 0 || !A.hasHeads(old, [...heads])) return null
     return A.view(old, [...heads]).content
+  }
+
+  /**
+   * The heads of what two documents of one epoch have in common: `heads`, which both have, and the
+   * changes of `mine` after them that `other` has too.
+   */
+  function commonHeads(mine: AmDoc, other: AmDoc, heads: readonly string[]): string[] {
+    const later = A.getChangesMetaSince(mine, [...heads])
+    const common = later.filter(({ hash }) => A.hasHeads(other, [hash]))
+    // what a common change builds on is common too
+    const followed = new Set(common.flatMap(({ deps }) => deps))
+    return [...heads, ...common.map(({ hash }) => hash)].filter((hash) => !followed.has(hash))
   }
 
   /**
@@ -901,7 +981,7 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     const before = text()
     /** The set-aside copy of a record without an owner, which stays until that copy is safe. */
     let keptUnowned: Promise<boolean | null> | null = null
-    if (doc && epoch === serverEpoch && !headsUnusable) {
+    if (doc && epoch === serverEpoch && !headsUnusable && !unmergeable) {
       // Same lineage: keep our copy (with offline edits) and let the sync loop merge.
     } else {
       const loaded = A.load<DocContent>(fromBase64(message.documentState ?? ''), {
@@ -911,10 +991,13 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       /** The copy set aside: whether it outlives this tab, null if it could not be kept. */
       let kept: Promise<boolean | null> | null = null
       if (doc && !discardLocalEdits) {
-        // The server started a new epoch: re-apply our unsynced edits onto its new document.
+        // The server started a new epoch, or has changes that do not go together with ours:
+        // re-apply our unsynced edits onto its document.
         // Without usable server heads (a page created here), the server's text is the base: the
         // local text survives as it is.
-        const base = headsUnusable ? loaded.content : textAt(doc, serverHeads)
+        const base = headsUnusable
+          ? loaded.content
+          : textAt(doc, epoch === serverEpoch ? commonHeads(doc, loaded, serverHeads) : serverHeads)
         if (base !== null) {
           const unsynced = diffText(base, doc.content)
           const rebased = rebaseChanges(base, unsynced, loaded.content)
@@ -934,11 +1017,14 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
       }
       const previousActor = doc ? actorId : null
       actorId = A.getActorId(next)
+      nextActorId = null
+      startedOver = unmergeable
+      unmergeable = false
       serverHeads = A.getHeads(loaded)
       doc = next
       epoch = serverEpoch
       if (previousActor !== null && previousActor !== actorId && !otherTabsCopy)
-        actorChanged(editedAt)
+        actorChanged(editedAt, next !== loaded)
       authors.reset()
       // a new lineage: announced changes and their hashes mean nothing here
       agentChanges.clear()
@@ -1004,11 +1090,25 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     return found
   }
 
+  function receiveSync(
+    current: AmDoc,
+    state: Automerge.SyncState,
+    message: Uint8Array,
+  ): [AmDoc, Automerge.SyncState] {
+    try {
+      const [next, nextState] = A.receiveSyncMessage(current, state, message)
+      return [next, nextState]
+    } catch (error) {
+      if (isDuplicateSeq(error)) startOver()
+      throw error
+    }
+  }
+
   function onSyncMessage(encoded: string): void {
     if (!doc || !syncState) return
     const before = doc
     // Slow on long pages: see "Known issues" in the README (automerge#1591).
-    const [nextDoc, nextState] = A.receiveSyncMessage(doc, syncState, fromBase64(encoded))
+    const [nextDoc, nextState] = receiveSync(doc, syncState, fromBase64(encoded))
     doc = nextDoc
     syncState = nextState
     // Empty while the first round of a new sync state runs. That says nothing about the server,
@@ -1264,12 +1364,14 @@ export function createAutomergeSession(options: AutomergeSessionOptions): Docume
     released: copy.released,
     getText: text,
     sharedRevision: () => (serverHeads.length > 0 ? [...serverHeads].sort().join('.') : null),
-    linkSource: () => (epoch ? { documentId, actorId } : null),
+    // the link is an edit itself
+    linkSource: () => (epoch ? { documentId, actorId: nextActorId ?? actorId } : null),
     applyLocalChanges(changes) {
       if (!doc || changes.length === 0) return
       if (readOnly || status.value.connection === 'closed') return
       if (editedAt === undefined || !status.value.unsynced) editedAt = options.pathOf?.(documentId)
       typedAt = Date.now()
+      takeNextActor()
       doc = A.change(doc, (d) => {
         for (const c of changes) A.splice(d, ['content'], c.from, c.to - c.from, c.insert)
       })
