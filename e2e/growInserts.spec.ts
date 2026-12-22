@@ -12,7 +12,6 @@ import { USERS } from './ports'
 async function recordGrowths(page: Page): Promise<void> {
   await page.evaluate(() => {
     const growths: number[][] = []
-    Object.assign(window, { growths })
     const left = () => {
       const line = document.querySelector('.cm-line')!
       const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
@@ -26,6 +25,7 @@ async function recordGrowths(page: Page): Promise<void> {
       }
       return NaN
     }
+    Object.assign(window, { growths, left })
     const animate = Element.prototype.animate
     Element.prototype.animate = function (...args) {
       const animation = animate.apply(this, args)
@@ -60,14 +60,10 @@ test('text after an insert of others moves smoothly to its place', async ({
   await expect.poll(() => editorText(bob)).toBe('Anfang Ende')
   // what alice typed has grown to its place
   await expect(bob.locator('[data-grow]')).toHaveCount(0)
-  const place = () =>
-    bob.locator('.cm-line').evaluate((line) => {
-      const range = document.createRange()
-      range.selectNodeContents(line)
-      return range.getBoundingClientRect().right
-    })
-  const before = await place()
   await recordGrowths(bob)
+  // of the text itself: the line also has the label of alice's cursor, which gets short after a while
+  const place = () => bob.evaluate(() => (window as unknown as { left(): number }).left())
+  const before = await place()
 
   await alice.keyboard.press('ControlOrMeta+Home')
   for (let i = 0; i < 7; i++) await alice.keyboard.press('ArrowRight')

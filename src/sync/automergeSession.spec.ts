@@ -596,9 +596,9 @@ describe('Automerge session: staying connected', () => {
   })
 
   it.each([
-    ['online', 60_000, 'at once'],
-    ['focus', 300, 'as soon as another attempt is allowed'],
-  ])('%s right after an attempt ends a long backoff (%i ms), %s', async (event, retryNowMs) => {
+    ['online', 60_000, 1],
+    ['focus', 300, 0],
+  ])('%s right after an attempt ends a long backoff', async (event, retryNowMs, atOnce) => {
     const server = new FakeSyncServer(A, 'Text')
     const anna = client(server, 'anna', memoryStore(), {
       timing: { backoffMs: [60_000], retryNowMs },
@@ -608,7 +608,8 @@ describe('Automerge session: staying connected', () => {
     await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('offline'))
     const tickets = server.ticketsIssued
     globalThis.dispatchEvent(new Event(event))
-    if (event === 'focus') expect(server.ticketsIssued).toBe(tickets)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(server.ticketsIssued).toBe(tickets + atOnce)
     await online(anna)
     expect(server.ticketsIssued).toBe(tickets + 1)
   })

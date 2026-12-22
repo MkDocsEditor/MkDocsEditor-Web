@@ -266,7 +266,7 @@ test('a taken name: both pages are kept, links of this browser follow, and the p
 test('a folder someone else created meanwhile: the folders merge, and the open one follows', async ({
   page,
 }, testInfo) => {
-  const name = testName('Gemeinsam', testInfo)
+  const name = testName('Gemeinsamer Ordner', testInfo)
   await login(page)
   await openFiles(page)
   await goOffline(page)
@@ -325,7 +325,7 @@ test('discarding: a page the server never saw goes, one it has already stays', a
 test('a page deleted on the server before this browser heard of it can be created again', async ({
   page,
 }, testInfo) => {
-  const name = testName('Geloescht', testInfo)
+  const name = testName('Offline geloescht', testInfo)
   await login(page)
   const restore = await cutRegistrations(page, 'lose-answer')
   await openFiles(page)
@@ -462,7 +462,7 @@ test('text typed while the answer is on its way arrives although the page is clo
 test('a refused page stays in the tree when its folder was renamed, and its notice discards it', async ({
   page,
 }, testInfo) => {
-  const name = testName('Umzug', testInfo)
+  const name = testName('Umzug offline', testInfo)
   const section = await newFolder(name)
   await login(page)
   await cutRegistrations(page, { status: 403 })
