@@ -7,12 +7,14 @@ import { formatSize } from '@/services/icons'
 import { MessageError } from '@/services/messageError'
 import { loadedModelFile } from '@/services/models'
 import { pendingLabel } from '@/services/pendingUploads'
+import { openingKeepsBytes } from '@/services/previewBytes'
 import { encodeSegment } from '@/services/linkPath'
 import { plural } from '@/services/names'
 import {
   cachedResourceObjectUrl,
   forgetLocalUrl,
   isResourceLoaded,
+  objectUrlBlob,
   resourceBlob,
   seedResourceUrl,
   setLocalBytes,
@@ -57,7 +59,10 @@ const OFFLINE_MAX_BYTES = 64 * 1024 * 1024
 const LIMIT_KEY = 'mkdocseditor-max-upload-bytes'
 
 /** Offline, a replace needs the file here: it names the version it replaces by its hash. */
-const REPLACE_NEEDS_FILE = 'Open the file once while online to replace it offline.'
+function replaceNeedsFile(resource: ResourceModel): string {
+  const verb = openingKeepsBytes(resource) ? 'Open' : 'Download'
+  return `${verb} the file once while online to replace it offline.`
+}
 
 /** Who inserts the link to the new files: the session of a page. */
 export interface LinkSource {
@@ -545,7 +550,7 @@ export const useUploadsStore = defineStore('uploads', () => {
     const cached = cachedResourceObjectUrl(resource)
     if (cached) {
       try {
-        return await (await fetch(await cached)).blob()
+        return await objectUrlBlob(await cached)
       } catch (error) {
         console.warn('mkdocseditor: the loaded version of a file is gone, it is downloaded', error)
       }
@@ -555,7 +560,7 @@ export const useUploadsStore = defineStore('uploads', () => {
     } catch (error) {
       if (!(error instanceof ApiError && error.isNetworkError)) throw error
       console.warn('mkdocseditor: could not download the version of a file to replace', error)
-      throw new MessageError(REPLACE_NEEDS_FILE)
+      throw new MessageError(replaceNeedsFile(resource))
     }
   }
 
@@ -629,7 +634,7 @@ export const useUploadsStore = defineStore('uploads', () => {
       stagedReplace(resource.id) !== undefined ||
       isResourceLoaded(resource) ||
       loadedModelFile(resource) !== undefined
-    return known ? undefined : REPLACE_NEEDS_FILE
+    return known ? undefined : replaceNeedsFile(resource)
   }
 
   /**

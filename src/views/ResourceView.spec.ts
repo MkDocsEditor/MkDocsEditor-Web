@@ -79,6 +79,14 @@ async function setup(id: string, { treeFirst = false } = {}) {
     },
     {
       type: 'resource',
+      id: 'r-log',
+      name: 'server.log',
+      filesize: 6 * 1024 * 1024,
+      modtime: '',
+    },
+    { type: 'resource', id: 'r-archiv', name: 'Fotos.zip', filesize: 9, modtime: '' },
+    {
+      type: 'resource',
       id: 'r-riesig',
       name: 'riesig.stl',
       filesize: 60 * 1024 * 1024,
@@ -88,6 +96,7 @@ async function setup(id: string, { treeFirst = false } = {}) {
   const mock = createFetchMock({
     'GET /section/': () => json(tree),
     'GET /resource/r-text/content/': () => new Response('Hallo Welt'),
+    'GET /resource/r-log/content/': () => new Response('Zeile 1'),
     'GET /resource/r-apfel/content/': () => new Response('png'),
     'GET /resource/r-diagram/content/': () => new Response(SVG),
     'GET /resource/r-cube/content/': () =>
@@ -102,7 +111,13 @@ async function setup(id: string, { treeFirst = false } = {}) {
     'DELETE /resource/r-text/': () => new Response(null, { status: 204 }),
   })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
-  URL.createObjectURL = vi.fn(() => 'blob:apfel')
+  let kept = new Blob()
+  URL.createObjectURL = vi.fn((blob: Blob) => {
+    kept = blob
+    return 'blob:apfel'
+  })
+  // reads the bytes behind the object URL
+  vi.stubGlobal('fetch', () => Promise.resolve({ blob: () => Promise.resolve(kept) }))
   // coming from another page of the app, the tree is there before the page
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -119,6 +134,7 @@ async function setup(id: string, { treeFirst = false } = {}) {
 
 describe('ResourceView', () => {
   afterEach(() => {
+    vi.unstubAllGlobals()
     document.body.innerHTML = ''
   })
 
@@ -148,15 +164,30 @@ describe('ResourceView', () => {
     wrapper.unmount()
   })
 
-  it('says why a file whose bytes are not here cannot be replaced offline', async () => {
-    const { wrapper } = await setup('r-riesig')
+  it('shows a large text file without keeping it in memory', async () => {
+    const { wrapper } = await setup('r-log')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="resource-preview"]').text()).toBe('Zeile 1'),
+    )
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    useLiveStore().connectionLost = true
+    await flushPromises()
+    // opening it again does not help
+    expect(wrapper.get('[data-testid="resource-replace-blocked"]').text()).toBe(
+      'Download the file once while online to replace it offline.',
+    )
+    wrapper.unmount()
+  })
+
+  it.each(['r-riesig', 'r-archiv'])('says why %s cannot be replaced offline', async (id) => {
+    const { wrapper } = await setup(id)
     const button = () => wrapper.get('[data-testid="resource-replace"]')
     expect(button().attributes('disabled')).toBeUndefined()
     useLiveStore().connectionLost = true
     await flushPromises()
     expect(button().attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-testid="resource-replace-blocked"]').text()).toBe(
-      'Open the file once while online to replace it offline.',
+      'Download the file once while online to replace it offline.',
     )
     wrapper.unmount()
   })

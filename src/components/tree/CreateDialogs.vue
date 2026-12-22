@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { loadRouteLocation, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api'
 import type { ResourceModel, SectionModel } from '@/api'
 
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import NameDialog from '@/components/common/NameDialog.vue'
 import { MessageError } from '@/services/messageError'
 import { openWhileSet } from '@/services/dialogTarget'
 import { stripMarkdownExtension } from '@/services/names'
 import { markCreated } from '@/services/newDocument'
+import { resourceVersion } from '@/services/resourceUrls'
 import { useItemActionsStore } from '@/stores/itemActions'
 import { nameOf, useLocalPagesStore } from '@/stores/localPages'
 import type { Creating } from '@/stores/itemActions'
@@ -129,11 +131,14 @@ watch(
 // a new version of a file, chosen like files to upload
 const replacementInput = ref<HTMLInputElement | null>(null)
 let replacementTarget: ResourceModel | null = null
+/** The version of the file when the picker opened: only that one is replaced without a question. */
+let replacementVersion = ''
 watch(
   () => actions.choosingReplacementFor,
   (resource) => {
     if (!resource) return
     replacementTarget = resource
+    replacementVersion = resourceVersion(currentFile(resource))
     actions.choosingReplacementFor = null
     replacementInput.value?.click()
   },
@@ -144,7 +149,38 @@ function onReplacementChosen(event: Event): void {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file && replacementTarget) void actions.replace(replacementTarget, file)
+  if (file && replacementTarget) replaceUnlessChanged(replacementTarget, file, replacementVersion)
+}
+
+/** The file as the tree knows it now. */
+function currentFile(resource: ResourceModel): ResourceModel {
+  const item = tree.get(resource.id)
+  return item?.type === 'resource' ? item : resource
+}
+
+/** A new version of the file that arrived while the picker was open, and the file chosen. */
+const changedFile = ref<{ resource: ResourceModel; file: File; version: string } | null>(null)
+const changedOpen = ref(false)
+
+/**
+ * Replaces `resource` with `file` if it is still at `version`, the one the user knew. A newer one
+ * would be replaced without anyone having seen it, so that asks first.
+ */
+function replaceUnlessChanged(resource: ResourceModel, file: File, version: string): void {
+  const now = currentFile(resource)
+  if (resourceVersion(now) === version) {
+    void actions.replace(now, file)
+    return
+  }
+  changedFile.value = { resource: now, file, version: resourceVersion(now) }
+  changedOpen.value = true
+}
+
+function onReplaceChanged(): void {
+  const changed = changedFile.value
+  // it may have changed again while the question was open: that asks again, once this dialog closed
+  if (changed)
+    void nextTick(() => replaceUnlessChanged(changed.resource, changed.file, changed.version))
 }
 
 function onFilesChosen(event: Event): void {
@@ -186,5 +222,13 @@ function onFilesChosen(event: Event): void {
     hidden
     data-testid="replace-file-input"
     @change="onReplacementChosen"
+  />
+  <ConfirmDialog
+    v-model="changedOpen"
+    :title="`“${changedFile?.resource.name}” has changed`"
+    text="A new version of this file arrived while you chose yours. Replace the new version?"
+    confirm-text="Replace"
+    danger
+    @confirm="onReplaceChanged"
   />
 </template>

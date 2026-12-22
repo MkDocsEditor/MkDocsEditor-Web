@@ -128,6 +128,30 @@ test('replaces a file with a new version: it keeps its name and id', async ({ pa
   await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(2)
 })
 
+test('asks again when a new version arrives while the file picker is open', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Rueckfrage', testInfo)
+  await newFolder(name)
+  await serverFile(`${name}/Hof.png`, PNG_1)
+  const file = (await folder(name)).resources[0]!
+
+  await login(page)
+  await openFile(page, file.id, 1)
+  await page.getByTestId('resource-replace').click()
+  // another device changes the file before one is chosen
+  await serverFile(`${name}/Hof.png`, PNG_3, PNG_1)
+  const image = page.getByTestId('resource-preview').locator('img').first()
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(3)
+  await page
+    .getByTestId('replace-file-input')
+    .setInputFiles({ name: 'Hof.png', mimeType: 'image/png', buffer: PNG_2 })
+  await expect(page.getByText('“Hof.png” has changed')).toBeVisible()
+  expect(await content(file.id)).toEqual(PNG_3)
+  await page.getByTestId('confirm-button').click()
+  await expect.poll(() => content(file.id), { timeout: 30_000 }).toEqual(PNG_2)
+})
+
 test('a file replaced offline that someone changed meanwhile keeps both, with a notice', async ({
   page,
 }, testInfo) => {
