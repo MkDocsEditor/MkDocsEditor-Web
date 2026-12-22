@@ -2012,6 +2012,58 @@ describe('Automerge session: a stored copy that cannot be used', () => {
     expect(await store.keptKeys()).toHaveLength(1)
   })
 
+  it('merges text again that the page had before it was typed', async () => {
+    const server = new FakeSyncServer(A, 'Zum Bahnhof\n')
+    const store = memoryStore()
+    await typedBeside(server, store, 'Zum Bahnhof ')
+    await store.delete('doc-1')
+    server.offline = false
+    await online(client(server, 'anna', store))
+    await vi.waitFor(() => expect(server.text).toBe('Zum Bahnhof Zum Bahnhof\n'))
+  })
+
+  it('removes a copy whose changes an earlier session merged already', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await typedBeside(server, store, 'Zum Bahnhof ')
+    server.offline = false
+    const durable = { ...store, put: async (c: StoredCopy) => (await store.put(c), true) }
+    // the browser stops before the copy beside the record is deleted
+    const cut = client(server, 'anna', { ...durable, deleteVersion: async () => undefined })
+    await vi.waitFor(() => expect(server.text).toBe('Zum Bahnhof Text\nnicht verloren\n'))
+    cut.session.close()
+    await cut.session.released
+    expect(await store.keptKeys()).toHaveLength(1)
+    await online(client(server, 'anna', durable))
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+    expect(server.text).toBe('Zum Bahnhof Text\nnicht verloren\n')
+  })
+
+  for (const [what, typed, pasted, text] of [
+    ['does not double text the user copied by hand', 'Zum Bahnhof ', true, 'Zum Bahnhof Text\n'],
+    ['merges a few letters that are in the page', 'ex', true, 'exexText\n'],
+    ['merges text that is not in the page', 'Zum Bahnhof ', false, 'Zum Bahnhof neu Text\n'],
+  ] as const) {
+    it(`${what} from beside the record`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      await typedBeside(server, store, typed)
+      await store.delete('doc-1')
+      // read-only then, so it stayed under "Kept copies"; the user copied it into the page since
+      server.externalEdit((before) => (pasted ? typed : 'neu ') + before)
+      server.offline = false
+      const third = client(server, 'anna', {
+        ...store,
+        put: async (c: StoredCopy) => (await store.put(c), true),
+      })
+      await online(third)
+      await new Promise((r) => setTimeout(r, 200))
+      expect(server.text).toHaveLength(text.length)
+      expect([...server.text].sort()).toEqual([...text].sort())
+      expect(await store.keptKeys()).toHaveLength(what.startsWith('does not') ? 1 : 0)
+    })
+  }
+
   it('keeps what was typed beside the record until the page with it is stored', async () => {
     const server = new FakeSyncServer(A, 'Text\n')
     const store = memoryStore()
