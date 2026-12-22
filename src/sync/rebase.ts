@@ -1,27 +1,12 @@
-import { applyChanges, changesOf, diffForMerge, onlyInserts } from './session'
+import { onTop } from './onTop'
+import { changesApart } from './replaced'
+import type { Replaced } from './replaced'
+import { applyChanges, diffForMerge } from './session'
 import type { TextChange } from './session'
+import { ENDS_WITH_WORD, endingWord, STARTING_WORD, STARTS_WITH_WORD, WORDS } from './words'
 
 /** The most an insert by others can be to go with the text around it that a change removes. */
 const MAX_FRAGMENT = 24
-
-/** Letters and digits; everything else separates words. */
-const WORDS = /[\p{L}\p{Nd}\p{M}]+/gu
-
-const STARTING_WORD = /^[\p{L}\p{Nd}\p{M}]*/u
-
-const WORD_CHARACTER = /^[\p{L}\p{Nd}\p{M}]$/u
-
-/** Where the letters and digits at the end of `text` start. */
-function endingWord(text: string): number {
-  let at = text.length
-  while (at > 0) {
-    // both halves of a surrogate pair
-    const before = /[\udc00-\udfff]/.test(text[at - 1]!) && at > 1 ? at - 2 : at - 1
-    if (!WORD_CHARACTER.test(text.slice(before, at))) break
-    at = before
-  }
-  return at
-}
 
 interface Range {
   from: number
@@ -62,9 +47,6 @@ function hasInOrder(line: string, [one, other]: readonly [string, string]): bool
   const at = line.indexOf(one)
   return at >= 0 && line.includes(other, at + one.length)
 }
-
-const STARTS_WITH_WORD = /^[\p{L}\p{Nd}\p{M}]/u
-const ENDS_WITH_WORD = /[\p{L}\p{Nd}\p{M}]$/u
 
 /**
  * Whether `theirs` goes before `mine`, both inserted into `base` at `at`: only when it goes on with
@@ -391,32 +373,6 @@ function insertsOf(base: string, changes: readonly TextChange[]): (Insert | null
   })
 }
 
-/**
- * The changes from `target` to `mine` when `mine` only adds words to it and has nothing of what is
- * gone there: the server has an earlier version of my text, and nothing can get lost.
- */
-function onTop(base: string, mine: string, target: string): TextChange[] | null {
-  const count = (text: string) => {
-    const counts = new Map<string, number>()
-    for (const [word] of text.matchAll(WORDS)) counts.set(word, (counts.get(word) ?? 0) + 1)
-    return counts
-  }
-  const there = count(target)
-  const own = count(mine)
-  let isWordGone = false
-  for (const [word, n] of count(base)) {
-    const left = there.get(word) ?? 0
-    if (left >= n) continue
-    // it is gone there, and still here
-    if ((own.get(word) ?? 0) > left) return null
-    isWordGone = true
-  }
-  // others only took marks or white space away, like the ** around a word, or an indent
-  if (!isWordGone && !onlyInserts(base, target)) return null
-  const diffs = onlyInserts(target, mine)
-  return diffs && changesOf(diffs, target, mine)
-}
-
 /** What an insert of mine and one of others in the same place have in common, if anything. */
 interface Common {
   at: number
@@ -440,7 +396,8 @@ function commonInsert(base: string, mine: Insert, theirs: Insert): Common | null
     const own = rotated(mine.insert, at - mine.from)
     const part = rotated(theirs.insert, at - theirs.from)
     // letters that go on with a word are no part of text next to it: "die" to "dier" and "die gern"
-    if (isMineShorter ? goesFirst(base, at, part, own) : goesFirst(base, at, own, part)) continue
+    if (goesFirst(base, at, own, part)) continue
+    if (isMineShorter && goesFirst(base, at, part, own)) continue
     if (part.includes(own)) return { at, part, before: '', after: '' }
     const start = own.indexOf(part)
     if (start < 0) continue
@@ -510,12 +467,15 @@ function withoutKnown(
  * tell where each one goes. The Android app has the same rules (`TextRebase.kt`):
  *
  * - When my text has all of `target` in it, in order, and no word that is gone there, my text is the
- *   result: the server has an earlier version of it (`onTop`).
+ *   result: the server has an earlier version of it. So it is when `target` only has fewer lines than
+ *   `synced`. In both cases all that is gone there, also marks and blank lines, must be gone in my
+ *   text too, in the same place (`onTop`).
  * - A change that `target` has as well counts once. So does new text of which `target` has a part in
  *   the same place, or the other way round, unless the shorter one is only white space.
  * - New text goes before what others inserted at the same place, and before what they put in the
  *   place of the text around it. But of two inserts, one that continues the word before it goes
- *   first, and one that continues in the word after it goes last (`goesFirst`). What replaces text stays behind what they inserted before that.
+ *   first, and one that continues in the word after it goes last (`goesFirst`). What replaces text
+ *   stays behind what they inserted before that.
  * - When both replaced the same word, both versions of the word stay, apart by a space, or by a line
  *   break when one of them has one. So do several versions of others in one replacement.
  * - Only text of `synced` is removed. What others inserted into it stays, after the new text. But a
@@ -528,6 +488,9 @@ function withoutKnown(
  *   that is there twice is better than a part of it in another line.
  * - Text for a line that others deleted, and text before a new line of others, ends with a line
  *   break. Nothing of others gets into a new word (`withoutChance`).
+ * - Words of both that end up next to each other are kept apart, by a line break in a blank line,
+ *   else by a space (`changesApart`). So is text that others typed into a blank line that is removed:
+ *   it keeps its line, and so does the next one.
  *
  * Known limits, as nothing tells who typed what `target` has: the same edit of two people in the
  * same place counts once. That is right for a line in a list, but when both add an "I" to the tally
@@ -543,8 +506,8 @@ export function rebaseChanges(
   target: string,
 ): TextChange[] {
   if (unsynced.length === 0) return []
-  const done = onTop(synced, applyChanges(synced, unsynced), target)
-  if (done) return done
+  const newer = onTop(synced, applyChanges(synced, unsynced), target)
+  if (newer) return newer
   const {
     base,
     mine: missing,
@@ -559,12 +522,7 @@ export function rebaseChanges(
     shifts.push(shifts.at(-1)! + insert.length - (to - from))
   }
 
-  const result: TextChange[] = []
-  let shift = 0
-  const push = (at: number, length: number, insert: string) => {
-    result.push({ from: at + shift, to: at + shift + length, insert })
-    shift += insert.length - length
-  }
+  const result: Replaced[] = []
 
   const typedLines = unsynced.flatMap(({ insert }) => insert.split('\n')).filter(Boolean)
   const isTypedAgain = (range: Range, within: Range) =>
@@ -579,7 +537,9 @@ export function rebaseChanges(
   const contains = (outer: Range, inner: Range) => inner.from >= outer.from && inner.to <= outer.to
   /** Whether `change` removes all of `line`, or all but the line break when it replaces several. */
   const isWhole = (change: TextChange, line: Range) => {
-    if (base[line.to - 1] !== '\n' || !base.slice(line.from, line.to).trim()) return false
+    if (line.from === line.to || base[line.to - 1] !== '\n') return false
+    const isBlank = !base.slice(line.from, line.to).trim()
+    if (isBlank && (line.to - line.from > 1 || change.insert)) return false
     const isReplaced = !!change.insert && base.slice(change.from, change.to).includes('\n')
     return contains(change, isReplaced ? { from: line.from, to: line.to - 1 } : line)
   }
@@ -632,6 +592,9 @@ export function rebaseChanges(
 
   let first = 0
   const changes = withWhole(base, mine, words)
+  /** The last character of my text before each change. */
+  let before: string | undefined
+  let done = 0
   for (const [index, change] of changes.entries()) {
     // the first one that is not entirely before: only an insert right there is not when this is
     // one, or when it is a part of a removed line
@@ -640,6 +603,11 @@ export function rebaseChanges(
       if (to > change.from || (from === change.from && change.from === change.to)) break
       if (isInFront(change, others[first]!)) break
     }
+    const next = changes[index + 1]
+    if (change.from > done) before = base[change.from - 1]
+    done = change.to
+    const isNextInsert = next?.from === change.to && next.insert !== ''
+    const after = (isNextInsert ? undefined : base[change.to]) ?? next?.insert[0]
     let i = first
     const other = others[i]
     const isSamePlace =
@@ -718,7 +686,6 @@ export function rebaseChanges(
     // text for a line that others removed does not run into the next line, nor into a new one
     const following = others[i]
     if (insert && !insert.endsWith('\n')) {
-      const next = changes[index + 1]
       const isLast = !next || base.slice(change.to, next.from).includes('\n')
       const isRemoved =
         removesLineAt(change.to, others[i - 1]) || removesLineAt(change.to, following)
@@ -727,8 +694,9 @@ export function rebaseChanges(
       if ((isLast && isRemoved) || isNewNext) insert += '\n'
     }
     const length = removed[0]?.at === at ? removed.shift()!.length : 0
-    if (length > 0 || insert) push(at, length, insert)
-    for (const rest of removed) push(rest.at, rest.length, rest.insert)
+    if (length > 0 || insert) result.push({ at, length, insert, before, after })
+    before = change.insert.at(-1) ?? before
+    for (const rest of removed) result.push({ ...rest, before, after })
   }
-  return result
+  return changesApart(result, target)
 }
