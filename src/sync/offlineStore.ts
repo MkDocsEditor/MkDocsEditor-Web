@@ -33,6 +33,11 @@ export interface StoredCopy {
 
 export interface OfflineStore {
   /**
+   * Whether the store writes to the browser's storage at all. When it does and a `put` resolves to
+   * false, an older record elsewhere is all that outlives the tab: `movedSafely`.
+   */
+  readonly persistent: boolean
+  /**
    * Reads a copy. Undefined without one, and also when reading failed; `strict` rejects then, for
    * callers that must not take an error for a missing copy.
    */
@@ -54,10 +59,19 @@ export interface OfflineStore {
   claim(documentId: string): Promise<(() => void) | null>
 }
 
+/**
+ * Whether the record a copy was moved from can go, by what the `put` under the new id said. On a
+ * full disk the new copy is only in memory, so the old record stays.
+ */
+export function movedSafely(store: OfflineStore, durable: boolean): boolean {
+  return durable || !store.persistent
+}
+
 export function memoryStore(): OfflineStore {
   const records = new Map<string, StoredCopy>()
   const claimed = new Set<string>()
   return {
+    persistent: false,
     get: async (id) => records.get(id),
     put: async (copy) => {
       records.set(copy.documentId, { ...copy, bytes: copy.bytes.slice() })
@@ -78,6 +92,7 @@ export function memoryStore(): OfflineStore {
 
 const ACCOUNT_PREFIX = 'account:'
 const REFUSED_PREFIX = 'refused:'
+const TYPED_SUFFIX = '.typed'
 
 /**
  * Where a copy goes that was set aside: its actor was refused, or a new epoch could not take in
@@ -87,10 +102,18 @@ export function refusedCopyId(documentId: string, actorId: string): string {
   return `${REFUSED_PREFIX}${actorId}:${documentId}`
 }
 
-/** The actor and document of an id from `refusedCopyId`, or null for any other id. */
+/**
+ * Where a session keeps its edits while the record of the page cannot be read. "Kept copies" shows
+ * it too, but its key is its own: the session deletes it, and never a copy it set aside for good.
+ */
+export function typedCopyId(documentId: string, actorId: string): string {
+  return refusedCopyId(documentId, `${actorId}${TYPED_SUFFIX}`)
+}
+
+/** The actor (with the suffix of `typedCopyId`) and document of an id of a copy set aside, or null for any other id. */
 export function parseRefusedCopyId(id: string): { actorId: string; documentId: string } | null {
   if (!id.startsWith(REFUSED_PREFIX)) return null
-  // the actor id is hex, so the first colon ends it; the document id may have colons itself
+  // the actor id has no colon, so the first one ends it; the document id may have colons itself
   const rest = id.slice(REFUSED_PREFIX.length)
   const colon = rest.indexOf(':')
   return colon < 0 ? null : { actorId: rest.slice(0, colon), documentId: rest.slice(colon + 1) }
@@ -111,8 +134,11 @@ export async function moveKeptCopies(
     if (parsed?.documentId !== oldId) continue
     const copy = await store.get(key)
     if (!copy) continue
-    await store.put({ ...copy, documentId: refusedCopyId(newId, parsed.actorId) })
-    await store.delete(key)
+    const durable = await store.put({
+      ...copy,
+      documentId: refusedCopyId(newId, parsed.actorId),
+    })
+    if (movedSafely(store, durable)) await store.delete(key)
   }
 }
 
@@ -150,6 +176,7 @@ export async function keptCopies(
 export function accountStore(inner: OfflineStore, accountId: string): OfflineStore {
   const prefix = `${ACCOUNT_PREFIX}${encodeURIComponent(accountId)}:`
   return {
+    persistent: inner.persistent,
     get: async (id, strict) => {
       const copy = await inner.get(prefix + id, strict)
       return copy && { ...copy, documentId: id }
@@ -206,6 +233,7 @@ export function indexedDbStore(): OfflineStore {
   }
 
   return {
+    persistent: true,
     async get(id, strict) {
       // a write that failed went to memory, also while reading works
       const inMemory = await fallback.get(id)

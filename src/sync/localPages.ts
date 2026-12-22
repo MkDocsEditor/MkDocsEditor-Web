@@ -18,7 +18,7 @@ import { loadAutomerge, sameHeads } from './automerge'
 import type { AmDoc, AutomergeApi, DocContent } from './automerge'
 import { randomHexId } from './instance'
 import { localCopies } from './localCopies'
-import { moveKeptCopies } from './offlineStore'
+import { movedSafely, moveKeptCopies } from './offlineStore'
 import type { OfflineStore, StoredCopy } from './offlineStore'
 import { isPlaceholderEpoch, landedElsewhere, pageQueue, placeholderEpoch } from './pageQueue'
 import type { PageChange, StagedPage } from './pageQueue'
@@ -292,6 +292,8 @@ async function prepare(
   let copy: StoredCopy | undefined
   try {
     copy = await store.get(record.reservationId, true)
+    // on a full disk its move to the new id was only in the memory of a tab that is gone
+    for (const id of [...(record.formerIds ?? [])].reverse()) copy ??= await store.get(id, true)
   } catch (error) {
     // it may be readable the next time: the page stays staged
     console.warn(`mkdocseditor: could not read the new page ${record.reservationId}`, error)
@@ -583,6 +585,7 @@ export async function finishRenew(
   const record = await pageQueue().get(reservationId)
   if (!record?.renewTo) return false
   const newId = record.renewTo
+  let durable: boolean | null = null
   if (record.type === 'document') {
     // the tab that has the text moves it
     if (await inOtherTab(record)) return false
@@ -595,7 +598,7 @@ export async function finishRenew(
       const copy = await store.get(reservationId, true)
       if (copy) {
         // written under the new id before the old record goes: a crash leaves two, never none
-        await store.put({
+        durable = await store.put({
           ...copy,
           documentId: newId,
           epoch: placeholderEpoch(newId),
@@ -603,13 +606,14 @@ export async function finishRenew(
           serverHeadsUnusable: undefined,
           savedAt: Date.now(),
         })
-        await store.delete(reservationId)
+        if (movedSafely(store, durable)) await store.delete(reservationId)
       }
     } finally {
       release()
     }
   }
   await completeRenew(reservationId)
+  if (durable !== null) await noteStored(newId, durable)
   return true
 }
 
@@ -769,6 +773,8 @@ async function finishDiscard(record: StagedPage, store: OfflineStore): Promise<v
     await store.delete(record.reservationId)
     // its copy may be on the way to a new id
     if (record.renewTo) await store.delete(record.renewTo)
+    // left when the disk was full while the page got its new id
+    for (const id of record.formerIds ?? []) await store.delete(id)
   }
   await pageQueue().remove(record.reservationId)
 }
@@ -801,6 +807,12 @@ export async function cleanUpPages(store: OfflineStore = localCopies().store): P
     }
     // text typed since the registration still has to go
     if (record.unsent) continue
+    // left when the disk was full while the page got its new id
+    if (own && record.type === 'document')
+      for (const id of record.formerIds ?? [])
+        await store.delete(id).catch((error: unknown) => {
+          console.warn(`mkdocseditor: could not clean up the local copy ${id}`, error)
+        })
     // its notice is still open
     if (landedElsewhere(record) && !record.dismissed) continue
     const joined = record.finalId !== undefined && record.finalId !== record.reservationId

@@ -191,6 +191,56 @@ describe('a page of this browser the server does not have yet', () => {
     expect((await pageQueue().get(newId))!.state).toBe('staged')
   })
 
+  it('tells when the copy under its new id is only in memory, and keeps the old one', async () => {
+    let full = false
+    const disk: OfflineStore = {
+      ...store,
+      persistent: true,
+      put: async (copy) => (await store.put(copy), !full),
+    }
+    const page = await createLocalPage('Seite.md', disk)
+    const oldId = page.reservationId
+    expect(page.memoryTab).toBeUndefined()
+    const { session } = open(new FakeSyncServer(A, '', oldId), disk, oldId)
+    await session.ready
+    full = true
+    const newId = (await renew(oldId, disk))!
+    await vi.waitFor(async () => expect((await pageQueue().get(newId))?.memoryTab).toBeTruthy())
+    expect(await store.get(oldId)).toBeDefined()
+    full = false
+    session.applyLocalChanges([{ from: 0, to: 0, insert: 'Neu\n' }])
+    await vi.waitFor(async () => expect(await store.get(oldId)).toBeUndefined())
+    await vi.waitFor(async () => expect((await pageQueue().get(newId))!.memoryTab).toBeUndefined())
+  })
+
+  it('does not take in a late copy that the server does not have yet', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const id = page.reservationId
+    const server = new FakeSyncServer(A, 'Server\n', id)
+    // its record is done, but the answer is not in the copy: the server's text is not known here
+    await pageQueue().patch(id, { state: 'done', epoch: 'epoch-new', heads: [] })
+    server.offline = true
+    let broken = true
+    let reads = 0
+    const failing: OfflineStore = {
+      ...store,
+      get: async (key, strict) => {
+        if (!broken) return (reads++, store.get(key, strict))
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { session } = open(server, failing, id, undefined, 5)
+    await vi.waitFor(() => expect(session.status.value.unreadable).toBe(true))
+    broken = false
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(session.getText()).toBe('')
+    expect(isPlaceholderEpoch((await store.get(id))!.epoch)).toBe(true)
+    error.mockRestore()
+  })
+
   it('is read-only in a second tab while the first one has its copy', async () => {
     const page = await createLocalPage('Seite.md', store)
     const id = page.reservationId
@@ -348,6 +398,28 @@ describe('a page of this browser the server does not have yet', () => {
       await send()
       expect(await unsentPages()).toEqual([])
       expect(server.text).toContain('Spaeter')
+    })
+
+    it('stays marked while its copy cannot be read', async () => {
+      const { id, server } = await closedPage()
+      await cleanUpPages(store)
+      const failing: OfflineStore = {
+        ...store,
+        get: async (key, strict) => {
+          if (strict) throw new Error('read failed')
+          return undefined
+        },
+      }
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      await sendUnsent({
+        store: failing,
+        openSession: (page) => open(server, failing, page).session,
+        now: true,
+      }).catch(() => undefined)
+      expect((await unsentPages()).map((r) => r.reservationId)).toEqual([id])
+      warn.mockRestore()
+      error.mockRestore()
     })
 
     it('stays marked when an open page closes before it could send it', async () => {

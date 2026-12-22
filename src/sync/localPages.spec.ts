@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { ApiClient, setApiClient } from '@/api'
 import type { ReservationResult } from '@/api'
 import { createFetchMock, json } from '@/test/fetchMock'
+import { installLocks } from '@/test/locks'
 
 import { loadAutomerge } from './automerge'
 import type { Automerge, DocContent } from './automerge'
@@ -14,6 +15,7 @@ import {
   createLocalPage,
   discardPage,
   isUnsent,
+  localPageText,
   onPages,
   registerPages,
   renew,
@@ -498,6 +500,74 @@ describe('pages created in this browser', () => {
     await store.put({ ...copy, documentId: refusedCopyId(page.reservationId, 'ab12') })
     const newId = (await renew(page.reservationId, store))!
     expect(await store.keptKeys()).toEqual([refusedCopyId(newId, 'ab12')])
+  })
+
+  it('keeps the old copy when the disk is full during the move to a new id', async () => {
+    const calls = serve()
+    let full = false
+    const disk: OfflineStore = {
+      ...store,
+      persistent: true,
+      put: async (copy) => (await store.put(copy), !full),
+    }
+    const page = await createLocalPage('Seite.md', disk)
+    const oldId = page.reservationId
+    expect(page.memoryTab).toBeUndefined()
+    full = true
+    const newId = (await renew(oldId, disk))!
+    expect(await store.get(oldId)).toBeDefined()
+    expect((await pageQueue().get(newId))!.memoryTab).toBeTruthy()
+
+    // that tab is gone, with what it had in memory: the text goes to the server from the old copy
+    await store.delete(newId)
+    await pageQueue().patch(newId, { memoryTab: undefined })
+    full = false
+    await registerPages('Firefox', disk)
+    expect(calls.flat().map((i) => i.reservationId)).toEqual([newId])
+    expect(calls[0]![0]!.documentState).toBeTruthy()
+    await cleanUpPages(disk)
+    expect(await store.get(oldId)).toBeUndefined()
+  })
+
+  it('discards also the copy such a move left under the old id', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const full: OfflineStore = {
+      ...store,
+      persistent: true,
+      put: async (copy) => (await store.put(copy), false),
+    }
+    const newId = (await renew(page.reservationId, full))!
+    expect(await store.keys()).toHaveLength(2)
+    await discardPage(newId, async () => undefined, full)
+    expect(await store.keys()).toEqual([])
+  })
+
+  it('leaves the move to the tab that has the text only in memory', async () => {
+    const { locks, uninstall } = installLocks()
+    const page = await createLocalPage('Seite.md', store)
+    const id = page.reservationId
+    await pageQueue().patch(id, { memoryTab: 'other-tab' })
+    const release = locks.hold('mkdocseditor-tab-other-tab')
+    try {
+      await renew(id, store)
+      expect((await pageQueue().get(id))!.renewTo).toBeTruthy()
+      expect(await store.get(id)).toBeDefined()
+    } finally {
+      release()
+      uninstall()
+    }
+  })
+
+  it('says when the text of a page cannot be read, instead of that it is gone', async () => {
+    const page = await createLocalPage('Seite.md', store)
+    const failing: OfflineStore = {
+      ...store,
+      get: async (_id, strict) => {
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    await expect(localPageText(page.reservationId, failing)).rejects.toThrow('read failed')
   })
 
   it('lets files wait also while the server refuses their page', async () => {

@@ -48,8 +48,13 @@ export async function countUnsyncedCopies(
   for (const store of movableCopies()) {
     for (const id of await store.keys()) {
       if (open.has(id)) continue
-      const copy = await store.get(id)
-      if (copy) copies.push(copy)
+      try {
+        const copy = await store.get(id, true)
+        if (copy) copies.push(copy)
+      } catch (error) {
+        console.warn(`mkdocseditor: could not read the stored copy of ${id}`, error)
+        unsynced.add(id)
+      }
     }
   }
   if (copies.length > 0) {
@@ -71,7 +76,9 @@ export async function countUnsyncedCopies(
 export interface KeptCopyText {
   key: string
   savedAt: number
-  text: string
+  /** Null for a damaged copy, which no browser can show; its `bytes` may still be of use. */
+  text: string | null
+  bytes: Uint8Array
 }
 
 /**
@@ -84,15 +91,13 @@ export async function keptCopiesOf(documentId: string): Promise<KeptCopyText[]> 
   const A = await loadAutomerge()
   const texts: KeptCopyText[] = []
   for (const copy of copies) {
+    let text: string | null = null
     try {
-      texts.push({
-        key: copy.key,
-        savedAt: copy.savedAt,
-        text: A.load<DocContent>(copy.bytes).content,
-      })
+      text = A.load<DocContent>(copy.bytes).content
     } catch (error) {
       console.warn(`mkdocseditor: could not read the kept copy ${copy.key}`, error)
     }
+    texts.push({ key: copy.key, savedAt: copy.savedAt, text, bytes: copy.bytes })
   }
   return texts
 }
