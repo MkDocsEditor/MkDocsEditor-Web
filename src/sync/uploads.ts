@@ -609,10 +609,9 @@ export async function pageActorChanged(page: RebasedPage): Promise<void> {
     const changed = await update(record.reservationId, (r) => {
       if (r.state === 'cancelled' || r.state === 'done') return null
       if (!r.documents.some((d) => d.id === id)) {
+        // a link typed once the file had another name can mean the one that has the name asked for
+        if (hasOtherName(r) && !typedBefore(page, r)) return null
         const others = (r.linked ?? []).filter((d) => d.id !== id)
-        // once the file has another name, a new link can mean the one that has the name asked for
-        const isNoted = others.length < (r.linked?.length ?? 0)
-        if (hasOtherName(r) && !(isNoted && typedBefore(page, r))) return null
         return { linked: [...others, { id, actorId, ...link }] }
       }
       return {

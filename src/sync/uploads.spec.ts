@@ -834,6 +834,22 @@ describe('uploads', () => {
       },
     )
 
+    it('has its link corrected when it was typed before the new name was known', async () => {
+      const items = server(['d-1', 'd-2'])
+      const typedAt = Date.now()
+      await stage('r-1', bytes(10), [own])
+      await registerStaged()
+      await pageActorChanged({ ...linking('d-2'), typedAt })
+      // a reload: only what is stored is left
+      forgetRebased()
+      expect(await runUploads()).toBe('finished')
+      await uploadGate()
+      expect(items.map((item) => item.documents)).toEqual([
+        [own],
+        [{ id: 'd-2', actorId: 'b-2', ...link }],
+      ])
+    })
+
     it('leaves a noted page as it was when more was typed there under the new name', async () => {
       server(['d-1', 'd-2'])
       await stage('r-1', bytes(10), [own])
