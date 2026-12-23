@@ -17,10 +17,12 @@ import { useTreeStore } from '@/stores/tree'
 const props = defineProps<{ tab?: 'broken' | 'unused' }>()
 
 const tree = useTreeStore()
-const tab = ref<'broken' | 'unused'>(props.tab ?? 'broken')
+// the watcher below follows the address
+// eslint-disable-next-line vue/no-setup-props-reactivity-loss
+const shownTab = ref<'broken' | 'unused'>(props.tab ?? 'broken')
 watch(
   () => props.tab,
-  (next) => (tab.value = next ?? 'broken'),
+  (next) => (shownTab.value = next ?? 'broken'),
 )
 
 const broken = ref<BrokenReference[] | null>(null)
@@ -84,7 +86,7 @@ function resourcePath(resource: ResourceModel): string {
         />
       </template>
     </PageHeader>
-    <v-tabs v-model="tab" class="mb-4">
+    <v-tabs v-model="shownTab" class="mb-4">
       <v-tab value="broken" data-testid="tab-broken">
         Broken links
         <v-chip v-if="broken" size="x-small" class="ms-2">{{ broken.length }}</v-chip>
@@ -97,7 +99,7 @@ function resourcePath(resource: ResourceModel): string {
 
     <v-alert v-if="failure" type="warning" :text="failure" class="mb-4" />
 
-    <template v-if="tab === 'broken'">
+    <template v-if="shownTab === 'broken'">
       <v-empty-state
         v-if="broken && broken.length === 0"
         :icon="mdiLinkVariantOff"

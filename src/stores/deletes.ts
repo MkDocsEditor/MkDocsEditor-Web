@@ -53,6 +53,13 @@ export const useDeletesStore = defineStore('deletes', () => {
     })
   }
 
+  /** `run` for timers and listeners: a failure is logged, the next event tries again. */
+  function runSoon(): void {
+    run().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not send the deletes', error)
+    })
+  }
+
   /** Sends what is queued; a call while it runs makes it run once more. */
   function run(): Promise<void> {
     if (running) {
@@ -72,12 +79,21 @@ export const useDeletesStore = defineStore('deletes', () => {
             console.warn('mkdocseditor: could not load the tree after a delete', error)
           })
         if (outcome === 'offline' || outcome === 'failed')
-          retryTimer = setTimeout(() => void run(), RETRY_MS)
+          retryTimer = setTimeout(runSoon, RETRY_MS)
         // another tab sends: once it is done, whatever is left goes from here
-        if (outcome === 'busy') void deleteRunnerFree().then(() => run())
+        if (outcome === 'busy') waitForRunner()
       } while (again)
     })().finally(() => (running = null))
     return running
+  }
+
+  /** Runs again once the tab that sends now is done. */
+  function waitForRunner(): void {
+    deleteRunnerFree()
+      .then(run)
+      .catch((error: unknown) => {
+        console.warn('mkdocseditor: could not send the deletes after another tab', error)
+      })
   }
 
   /** Starts watching the queue and sending; once, when the wiki is shown. */
@@ -85,12 +101,12 @@ export const useDeletesStore = defineStore('deletes', () => {
     if (started) return
     started = true
     deleteQueue().onChange(refreshSoon)
-    window.addEventListener('online', () => void run())
+    window.addEventListener('online', runSoon)
     // the live connection is back, or another account signed in
     watch(
       () => [useLiveStore().connectionLost, useAuthStore().user?.id] as const,
       ([lost]) => {
-        if (!lost) void run()
+        if (!lost) runSoon()
         else refreshSoon()
       },
     )
@@ -98,7 +114,7 @@ export const useDeletesStore = defineStore('deletes', () => {
       .then(run)
       .catch((error: unknown) => {
         console.warn('mkdocseditor: could not send the deletes', error)
-        useNotifyStore().error(error, 'Could not send the deleted files', () => void run())
+        useNotifyStore().error(error, 'Could not send the deleted files', runSoon)
       })
   }
 
@@ -106,7 +122,7 @@ export const useDeletesStore = defineStore('deletes', () => {
   async function queue(file: Parameters<typeof queueDelete>[0]): Promise<void> {
     await queueDelete(file)
     await refresh()
-    void run()
+    runSoon()
   }
 
   /**
@@ -117,7 +133,11 @@ export const useDeletesStore = defineStore('deletes', () => {
     try {
       await deleteAnyway(key)
     } catch (error) {
-      useNotifyStore().error(error, 'Delete failed', () => void deleteNow(key))
+      useNotifyStore().error(error, 'Delete failed', () => {
+        deleteNow(key).catch((failure: unknown) => {
+          console.warn('mkdocseditor: could not send the deletes', failure)
+        })
+      })
     }
     await refresh()
     await run()
@@ -129,5 +149,5 @@ export const useDeletesStore = defineStore('deletes', () => {
     await refresh()
   }
 
-  return { records, notices, start, run, queue, deleteNow, keep }
+  return { records, notices, start, run, runSoon, queue, deleteNow, keep }
 })

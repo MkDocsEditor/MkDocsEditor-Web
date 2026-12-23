@@ -3,6 +3,8 @@
  * summary (`docs/dashboard.md` of MkDocsEditor-Backend, "Changed lines").
  */
 
+import { atxHeading } from './atxHeading'
+
 export interface ChangeRange {
   /** 1-based first changed line of the text after the edit. */
   line: number
@@ -45,7 +47,6 @@ export async function textHash(text: string): Promise<string | undefined> {
     .join('')
 }
 
-const ATX = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/
 const FENCE = /^ {0,3}(```|~~~)/
 
 /** The ATX headings of the text as the backend recognizes them, with 1-based lines. */
@@ -67,8 +68,8 @@ export function atxHeadings(text: string): { text: string; line: number }[] {
       continue
     }
     if (fence) continue
-    const match = ATX.exec(line)
-    if (match) headings.push({ text: (match[1] ?? '').trim(), line: i + 1 })
+    const heading = atxHeading(line)
+    if (heading) headings.push({ text: (heading.text ?? '').trim(), line: i + 1 })
   }
   return headings
 }

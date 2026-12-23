@@ -25,8 +25,14 @@ import { downloadResource } from '@/composables/downloadResource'
 import { openFile } from '@/composables/useOpenFile'
 import { SHOW_IN_TREE_KEY, showInTree } from '@/composables/showInTree'
 import { shortcutLabel } from '@/editor/formatting'
-import { resourceBlob, resourceObjectUrl, resourceVersion } from '@/services/resourceUrls'
-import { useMovedRedirect } from '@/composables/useMovedRedirect'
+import {
+  cachedResourceObjectUrl,
+  objectUrlBlob,
+  resourceBlob,
+  resourceObjectUrl,
+  resourceVersion,
+} from '@/services/resourceUrls'
+import { openingKeepsBytes, previewOf } from '@/services/previewBytes'
 import { ModelError, isModel, isScad, loadModel, modelRevision } from '@/services/models'
 import { MAX_STL_BYTES, boundsOf, formatDimensions, sizeOf } from '@/services/stl'
 import type { Mesh } from '@/services/stl'
@@ -53,6 +59,7 @@ const uploads = useUploadsStore()
 const auth = useAuthStore()
 /** Rename and move need the server (`docs/offline-resources.md` section 15). */
 const offline = computed(() => uploads.serverUnreachable())
+const replaceBlocked = computed(() => resource.value && uploads.replaceBlocked(resource.value))
 const router = useRouter()
 const showInTreeShortcut = shortcutLabel(SHOW_IN_TREE_KEY)
 
@@ -63,12 +70,6 @@ const resource = computed(() => {
 /** A file the server does not have yet: shown from this browser, without server calls. */
 const pending = computed(() => resource.value?.pending)
 const STAGED = 'staged:'
-const lookingUp = useMovedRedirect(
-  () => props.id,
-  'resource',
-  () =>
-    !!tree.root && !tree.loading && resource.value === undefined && !props.id.startsWith(STAGED),
-)
 // a staged file got its id from the server: the view follows
 watch(
   () => [props.id, uploads.records] as const,
@@ -168,15 +169,18 @@ watch(
     // another browser has the bytes of a file it still uploads: nothing to show yet
     if (item.pending?.uploader) return
     try {
-      if (showsModel.value && !scad.value) {
-        // the model is all there is to show
-      } else if (kind.value === 'text') {
-        const blob = await transfers.track(`Loading “${item.name}”`, (t) =>
-          resourceBlob(item, t.progress),
+      const preview = previewOf(item)
+      if (preview === 'text') {
+        // kept for a replace offline, which names the version it replaces; a large one is not
+        const kept = openingKeepsBytes(item) || cachedResourceObjectUrl(item) !== undefined
+        const blob = await transfers.track(`Loading “${item.name}”`, async (t) =>
+          kept
+            ? objectUrlBlob(await resourceObjectUrl(item, t.progress))
+            : resourceBlob(item, t.progress),
         )
         const text = await blob.slice(0, MAX_TEXT).text()
         if (current()) previewText.value = text
-      } else if (['image', 'pdf', 'video', 'audio'].includes(kind.value)) {
+      } else if (preview === 'url') {
         const url = await transfers.track(`Loading “${item.name}”`, (t) =>
           resourceObjectUrl(item, t.progress),
         )
@@ -331,6 +335,7 @@ async function copyPath(): Promise<void> {
         <v-btn
           v-if="auth.role !== 'reader'"
           :prepend-icon="mdiFileReplaceOutline"
+          :disabled="!!replaceBlocked"
           data-testid="resource-replace"
           @click="actions.chooseReplacement(resource)"
         >
@@ -362,6 +367,13 @@ async function copyPath(): Promise<void> {
         >
           Delete
         </v-btn>
+        <p
+          v-if="auth.role !== 'reader' && replaceBlocked"
+          class="w-100 text-body-small text-medium-emphasis"
+          data-testid="resource-replace-blocked"
+        >
+          {{ replaceBlocked }}
+        </p>
       </div>
 
       <v-card variant="outlined" class="mb-4">
@@ -469,7 +481,7 @@ async function copyPath(): Promise<void> {
     </template>
 
     <v-empty-state
-      v-else-if="!tree.loading && tree.root && !lookingUp"
+      v-else-if="!tree.loading && tree.root"
       title="Not found"
       text="This file does not exist (any more)."
     >

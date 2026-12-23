@@ -1,17 +1,12 @@
 import { onBeforeUnmount, shallowReactive, watch } from 'vue'
 
+import type { SyntaxSpan } from '@/editor/syntaxSpans'
+
 /**
  * The syntax highlighting of the pages of search results, made one page at a time after the
  * results are on screen: typing never waits for it, and an excerpt shows plain text until its
  * page is done. The highlighter is loaded on first use (it brings the editor's parsers).
  */
-
-/** A piece of a page with the classes of the editor's highlight style. */
-export interface SyntaxSpan {
-  from: number
-  to: number
-  classes: string
-}
 
 /** The spans of `spans` within `from`..`to`, cut to it and moved to start at 0. */
 export function spansIn(spans: SyntaxSpan[], from: number, to: number): SyntaxSpan[] {
@@ -41,11 +36,6 @@ function remember(id: string, text: string, spans: SyntaxSpan[] | null): void {
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
 }
 
-/** Forgets the highlighted pages (for tests). */
-export function clearSyntaxHighlights(): void {
-  cache.clear()
-}
-
 export function useSyntaxHighlights(pages: () => { id: string; text: string }[]): {
   spansOf: (id: string, text: string) => SyntaxSpan[] | null | undefined
 } {
@@ -59,7 +49,15 @@ export function useSyntaxHighlights(pages: () => { id: string; text: string }[])
     clearTimeout(timer)
     if (todo.length === 0) return
     highlighter ??= import('@/editor/syntaxSpans')
-    const { syntaxSpans } = await highlighter
+    let syntaxSpans: Highlighter['syntaxSpans']
+    try {
+      ;({ syntaxSpans } = await highlighter)
+    } catch (error) {
+      // the excerpts stay plain text; the next results try again, which some browsers may only do after a reload
+      highlighter = null
+      console.warn('mkdocseditor: could not load the syntax highlighting', error)
+      return
+    }
     const next = (i: number) => {
       if (mine !== run || i >= todo.length) return
       const { id, text } = todo[i]!

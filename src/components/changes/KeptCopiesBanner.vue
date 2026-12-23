@@ -10,7 +10,7 @@ import { ref, watch } from 'vue'
 
 import AppDialog from '@/components/common/AppDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import { copyText, downloadText } from '@/services/clipboard'
+import { copyText, downloadBytes, downloadText } from '@/services/clipboard'
 import { formatDate } from '@/services/time'
 import { useNotifyStore } from '@/stores/notify'
 import { discardKeptCopy, keptCopiesOf } from '@/sync/localCopies'
@@ -25,7 +25,9 @@ const props = defineProps<{
   documentId: string
   /** The file name of the page, for downloads. */
   name: string
-  /** Read the copies again when this changes (the session's `keptVersion`). */
+  /** Which texts the page still takes in by itself (`SessionStatus.takesIn`): they are not shown. */
+  takesIn?: string | null
+  /** Read the copies again when this changes (the session's `keptVersion` and `leftTexts`). */
   refresh?: unknown
 }>()
 
@@ -40,17 +42,18 @@ let loads = 0
 async function load(): Promise<void> {
   const seq = ++loads
   try {
-    const found = await keptCopiesOf(props.documentId)
+    const found = await keptCopiesOf(props.documentId, props.takesIn)
     if (seq === loads) copies.value = found
   } catch (error) {
     console.error('mkdocseditor: could not read the kept copies', error)
   }
 }
-watch(() => [props.documentId, props.refresh], load, { immediate: true })
+watch(() => [props.documentId, props.takesIn, props.refresh], load, { immediate: true })
 
 const when = (copy: KeptCopyText) => formatDate(new Date(copy.savedAt).toISOString())
 
 async function copy(kept: KeptCopyText): Promise<void> {
+  if (kept.text === null) return
   if (await copyText(kept.text)) notify.success('Copied the kept text.')
   else notify.error('The browser did not allow copying. Download the text instead.')
 }
@@ -58,12 +61,13 @@ async function copy(kept: KeptCopyText): Promise<void> {
 function download(kept: KeptCopyText): void {
   const stamp = new Date(kept.savedAt).toISOString().slice(0, 16).replace(/[:T]/g, '-')
   const base = (props.name.split('/').pop() ?? props.name).replace(/\.md$/, '')
-  downloadText(`${base} (kept ${stamp}).md`, kept.text)
+  if (kept.text === null) downloadBytes(`${base} (damaged ${stamp}).automerge`, kept.bytes)
+  else downloadText(`${base} (kept ${stamp}).md`, kept.text)
 }
 
 async function discard(kept: KeptCopyText): Promise<void> {
   try {
-    await discardKeptCopy(kept.key)
+    await discardKeptCopy(props.documentId, kept.key)
   } catch (error) {
     console.error('mkdocseditor: could not discard a kept copy', error)
     notify.error('Could not discard the kept copy.')
@@ -99,11 +103,20 @@ function askDiscard(kept: KeptCopyText): void {
       Copy or download what you need, then discard it.
     </div>
     <div v-for="kept in copies" :key="kept.key" class="kept-copy" data-testid="kept-copy">
-      <span class="flex-grow-1">From {{ when(kept) }}</span>
-      <v-btn variant="text" size="small" data-testid="kept-view" @click="viewing = kept">
+      <span class="flex-grow-1">
+        From {{ when(kept) }}{{ kept.text === null ? ', damaged: it cannot be shown' : '' }}
+      </span>
+      <v-btn
+        v-if="kept.text !== null"
+        variant="text"
+        size="small"
+        data-testid="kept-view"
+        @click="viewing = kept"
+      >
         View
       </v-btn>
       <v-btn
+        v-if="kept.text !== null"
         variant="text"
         size="small"
         :prepend-icon="mdiContentCopy"

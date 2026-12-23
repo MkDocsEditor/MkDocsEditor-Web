@@ -113,12 +113,33 @@ describe('offline deletes', () => {
 
   it('forgets a file that is gone already', async () => {
     serve({
-      'GET /resource/f-1/backlinks/': () => json({ message: 'not found' }, 404),
-      'DELETE /resource/f-1/': () => json({ message: 'not found' }, 404),
+      'GET /resource/f-1/backlinks/': () => json({ code: 'not-found' }, 404),
+      'DELETE /resource/f-1/': () => json({ code: 'not-found' }, 404),
     })
     await queueDelete(file)
     expect(await runDeletes()).toEqual({ deleted: 1, outcome: 'finished' })
     expect(await ownDeletes()).toEqual([])
+  })
+
+  it.each([404, 408])('sends nothing when a proxy answers for the links (%i)', async (status) => {
+    const mock = serve({
+      'GET /resource/f-1/backlinks/': () => json({ message: 'proxy' }, status),
+      'DELETE /resource/f-1/': () => new Response(null, { status: 204 }),
+    })
+    await queueDelete(file)
+    expect(await runDeletes()).toEqual({ deleted: 0, outcome: 'failed' })
+    expect(mock.requests.filter((r) => r.method === 'DELETE')).toEqual([])
+    expect((await ownDeletes())[0]!.state).toBe('queued')
+  })
+
+  it.each([404, 408])('keeps the delete when a proxy answers it (%i)', async (status) => {
+    serve({
+      'GET /resource/f-1/backlinks/': () => json({ backlinks: [] }),
+      'DELETE /resource/f-1/': () => json({ message: 'proxy' }, status),
+    })
+    await queueDelete(file)
+    expect(await runDeletes()).toEqual({ deleted: 0, outcome: 'failed' })
+    expect((await ownDeletes())[0]!.state).toBe('queued')
   })
 
   it('keeps a file deleted offline that a page links to by now, and names the page', async () => {

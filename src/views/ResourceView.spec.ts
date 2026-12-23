@@ -6,6 +6,8 @@ import { defineComponent, h } from 'vue'
 import { ApiClient, setApiClient } from '@/api'
 import { showInTreeRequest } from '@/composables/showInTree'
 import { clearModels } from '@/services/models'
+import { clearResourceUrls, resourceObjectUrl } from '@/services/resourceUrls'
+import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { createFetchMock, json } from '@/test/fetchMock'
@@ -29,6 +31,8 @@ const SVG = '<svg xmlns="http://www.w3.org/2000/svg"/>'
 
 async function setup(id: string, { treeFirst = false } = {}) {
   clearModels()
+  URL.revokeObjectURL = vi.fn()
+  clearResourceUrls()
   const tree = sampleTree()
   tree.resources.push({
     type: 'resource',
@@ -75,6 +79,14 @@ async function setup(id: string, { treeFirst = false } = {}) {
     },
     {
       type: 'resource',
+      id: 'r-log',
+      name: 'server.log',
+      filesize: 6 * 1024 * 1024,
+      modtime: '',
+    },
+    { type: 'resource', id: 'r-archiv', name: 'Fotos.zip', filesize: 9, modtime: '' },
+    {
+      type: 'resource',
       id: 'r-riesig',
       name: 'riesig.stl',
       filesize: 60 * 1024 * 1024,
@@ -84,6 +96,7 @@ async function setup(id: string, { treeFirst = false } = {}) {
   const mock = createFetchMock({
     'GET /section/': () => json(tree),
     'GET /resource/r-text/content/': () => new Response('Hallo Welt'),
+    'GET /resource/r-log/content/': () => new Response('Zeile 1'),
     'GET /resource/r-apfel/content/': () => new Response('png'),
     'GET /resource/r-diagram/content/': () => new Response(SVG),
     'GET /resource/r-cube/content/': () =>
@@ -98,7 +111,13 @@ async function setup(id: string, { treeFirst = false } = {}) {
     'DELETE /resource/r-text/': () => new Response(null, { status: 204 }),
   })
   setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: mock.fetchFn }))
-  URL.createObjectURL = vi.fn(() => 'blob:apfel')
+  let kept = new Blob()
+  URL.createObjectURL = vi.fn((blob: Blob) => {
+    kept = blob
+    return 'blob:apfel'
+  })
+  // reads the bytes behind the object URL
+  vi.stubGlobal('fetch', () => Promise.resolve({ blob: () => Promise.resolve(kept) }))
   // coming from another page of the app, the tree is there before the page
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -110,11 +129,12 @@ async function setup(id: string, { treeFirst = false } = {}) {
   })
   await useTreeStore().load()
   await flushPromises()
-  return { ...result, ...mock, tree }
+  return { ...result, ...mock, tree, pinia }
 }
 
 describe('ResourceView', () => {
   afterEach(() => {
+    vi.unstubAllGlobals()
     document.body.innerHTML = ''
   })
 
@@ -124,6 +144,70 @@ describe('ResourceView', () => {
     expect(wrapper.find('[data-testid="resource-path"]').text()).toContain('notes.txt')
     await vi.waitFor(() =>
       expect(wrapper.find('[data-testid="resource-preview"]').text()).toBe('Hallo Welt'),
+    )
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['a text file', 'r-text'],
+    ['a picture', 'r-apfel'],
+    ['a model', 'r-cube'],
+  ])('can replace %s offline that was open before', async (_, id) => {
+    const { wrapper } = await setup(id)
+    useLiveStore().connectionLost = true
+    await vi.waitFor(() =>
+      expect(
+        wrapper.get('[data-testid="resource-replace"]').attributes('disabled'),
+      ).toBeUndefined(),
+    )
+    expect(wrapper.find('[data-testid="resource-replace-blocked"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows a large text file without keeping it in memory', async () => {
+    const { wrapper } = await setup('r-log')
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="resource-preview"]').text()).toBe('Zeile 1'),
+    )
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    useLiveStore().connectionLost = true
+    await flushPromises()
+    // opening it again does not help
+    expect(wrapper.get('[data-testid="resource-replace-blocked"]').text()).toBe(
+      'Download the file once while online to replace it offline.',
+    )
+    wrapper.unmount()
+  })
+
+  it('shows a large text file from the bytes a download left here', async () => {
+    const { wrapper, requests, pinia, tree } = await setup('r-log')
+    const downloads = () => requests.filter((r) => r.url.includes('/r-log/content/')).length
+    expect(downloads()).toBe(1)
+    wrapper.unmount()
+    const log = tree.resources.find((r) => r.id === 'r-log')!
+    await resourceObjectUrl(log)
+    expect(downloads()).toBe(2)
+    const again = await mountWithPlugins(WithDialogs, {
+      props: { id: 'r-log' },
+      initialPath: '/resource/r-log',
+      pinia,
+    })
+    await vi.waitFor(() =>
+      expect(again.wrapper.find('[data-testid="resource-preview"]').text()).toBe('Zeile 1'),
+    )
+    expect(downloads()).toBe(2)
+    again.wrapper.unmount()
+  })
+
+  it.each(['r-riesig', 'r-archiv'])('says why %s cannot be replaced offline', async (id) => {
+    const { wrapper } = await setup(id)
+    const button = () => wrapper.get('[data-testid="resource-replace"]')
+    expect(button().attributes('disabled')).toBeUndefined()
+    useLiveStore().connectionLost = true
+    await flushPromises()
+    expect(button().attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="resource-replace-blocked"]').text()).toBe(
+      'Download the file once while online to replace it offline.',
     )
     wrapper.unmount()
   })

@@ -1,0 +1,9 @@
+{
+  "path": ["src", "e2e", "scripts"],
+  "mode": "weak",
+  "minTokens": 50,
+  "minLines": 5,
+  "ignore": ["src/test/data/**", "src/markdown/print.css"],
+  "reporters": ["console"],
+  "threshold": 1.1
+}

@@ -62,9 +62,25 @@ export async function storedCopyText(
   documentId: string,
   aside = false,
 ): Promise<string | null> {
-  const bytes = await page.evaluate(
+  const copy = await readStoredCopy(page, documentId, aside)
+  return copy ? A.load<{ content: string }>(new Uint8Array(copy.bytes)).content : null
+}
+
+interface CopyInStore {
+  actorId: string
+  serverHeads: string[]
+  bytes: number[]
+}
+
+/** The stored copy of a document, or the one set aside (`aside`); null without one. */
+export function readStoredCopy(
+  page: Page,
+  documentId: string,
+  aside = false,
+): Promise<CopyInStore | null> {
+  return page.evaluate(
     ([id, wantAside]) =>
-      new Promise<number[] | null>((resolve, reject) => {
+      new Promise<CopyInStore | null>((resolve, reject) => {
         const open = indexedDB.open('mkdocseditor')
         open.onerror = () => reject(open.error as Error)
         open.onsuccess = () => {
@@ -73,17 +89,44 @@ export async function storedCopyText(
           all.onerror = () => reject(all.error as Error)
           all.onsuccess = () => {
             open.result.close()
-            const copies = all.result as { documentId: string; bytes: Uint8Array }[]
+            const copies = all.result as (Omit<CopyInStore, 'bytes'> & {
+              documentId: string
+              bytes: Uint8Array
+            })[]
             const copy = copies.find(
               (c) => c.documentId.endsWith(id) && c.documentId.includes('refused:') === wantAside,
             )
-            resolve(copy ? [...copy.bytes] : null)
+            resolve(
+              copy
+                ? {
+                    actorId: copy.actorId,
+                    serverHeads: copy.serverHeads,
+                    bytes: [...copy.bytes],
+                  }
+                : null,
+            )
           }
         }
       }),
     [documentId, aside] as const,
   )
-  return bytes ? A.load<{ content: string }>(new Uint8Array(bytes)).content : null
+}
+
+/**
+ * Puts an earlier state of the stored copy of a document back, with `text` typed at its start by
+ * the same actor: what older versions had after the browser ended before it stored the last edits.
+ */
+export function restoreStoredCopy(
+  page: Page,
+  documentId: string,
+  { actorId, serverHeads, bytes }: CopyInStore,
+  text: string,
+): Promise<void> {
+  const doc = A.change(
+    A.load<{ content: string }>(new Uint8Array(bytes), { actor: actorId }),
+    (d) => A.splice(d, ['content'], 0, 0, text),
+  )
+  return patchStoredCopy(page, documentId, { actorId, serverHeads, bytes: [...A.save(doc)] })
 }
 
 /** Replaces the server heads of the stored copy of a document (not of a copy set aside). */
@@ -92,8 +135,21 @@ export function setStoredServerHeads(
   documentId: string,
   heads: string[],
 ): Promise<void> {
+  return patchStoredCopy(page, documentId, { serverHeads: heads })
+}
+
+/** Damages the stored copy of a document (not a copy set aside): Automerge cannot load it. */
+export function damageStoredCopy(page: Page, documentId: string): Promise<void> {
+  return patchStoredCopy(page, documentId, { damaged: true })
+}
+
+function patchStoredCopy(
+  page: Page,
+  documentId: string,
+  patch: Partial<CopyInStore> & { damaged?: boolean },
+): Promise<void> {
   return page.evaluate(
-    ([id, serverHeads]) =>
+    ([id, { damaged, bytes, ...fields }]) =>
       new Promise<void>((resolve, reject) => {
         const open = indexedDB.open('mkdocseditor')
         open.onerror = () => reject(open.error as Error)
@@ -112,7 +168,12 @@ export function setStoredServerHeads(
               reject(new Error(`no stored copy of ${id}`))
               return
             }
-            store.put({ ...copy, serverHeads })
+            store.put({
+              ...copy,
+              ...fields,
+              ...(bytes ? { bytes: new Uint8Array(bytes) } : {}),
+              ...(damaged ? { bytes: new Uint8Array([1, 2, 3, 4]) } : {}),
+            })
           }
           all.onerror = () => reject(all.error as Error)
           transaction.onerror = () => reject(transaction.error as Error)
@@ -122,6 +183,6 @@ export function setStoredServerHeads(
           }
         }
       }),
-    [documentId, heads] as const,
+    [documentId, patch] as const,
   )
 }

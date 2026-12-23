@@ -1,6 +1,14 @@
 import { expect, test } from './fixtures'
-import { BACKEND_URL, USERS } from './ports'
-import { backendRequest, createDocument, openEditor, testName, userPage } from './helpers'
+import { agentToken, callTool } from './agentTools'
+import {
+  caretRests,
+  createDocument,
+  openEditor,
+  serverFeatures,
+  testName,
+  userPage,
+} from './helpers'
+import { USERS } from './ports'
 
 interface Frame {
   time: number
@@ -18,21 +26,12 @@ interface Frame {
 test('the cursor of an agent goes over a wrap like that of somebody who types', async ({
   browser,
 }, testInfo) => {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  test.skip(!info.features?.includes('agent-focus'), 'the backend has no agent focus yet')
+  test.skip(!(await serverFeatures()).includes('agent-focus'), 'the backend has no agent focus yet')
   test.setTimeout(60_000)
 
   const user = USERS.bob
   const name = testName('Wrapping agent', testInfo)
-  const created = await backendRequest(
-    'POST',
-    '/account/tokens/',
-    { name, scope: 'write', expiresInDays: 1 },
-    user,
-  )
-  const { token } = (await created.json()) as { token: string }
+  const token = await agentToken(name, user)
   const id = await createDocument(testName('Wrap carry', testInfo))
   const page = await userPage(browser, USERS.alice, testInfo.project.use)
   await openEditor(page, id)
@@ -70,27 +69,13 @@ test('the cursor of an agent goes over a wrap like that of somebody who types', 
   const text = 'Ein Agent schreibt diesen Absatz live, Wort für Wort, über das Ende der Zeile. '
     .repeat(4)
     .trim()
-  const answer = await fetch(`${BACKEND_URL}/mcp`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: {
-        name: 'edit_document',
-        arguments: { document: id, edits: [{ old: '', new: text }], live: true },
-      },
-    }),
-  })
-  expect(answer.ok, await answer.clone().text()).toBe(true)
+  const edits = [{ old: '', new: text }]
+  await callTool(token, 'edit_document', { document: id, edits, live: true })
   await expect(page.locator('.cm-unrevealed')).toBeVisible()
   await expect(page.locator('.cm-unrevealed')).toHaveCount(0, { timeout: 10_000 })
-  await page.waitForTimeout(500)
+  // the last text has faded in and grown, and the cursor rests at its end
+  await expect(page.locator('[data-appear], [data-grow]')).toHaveCount(0)
+  await caretRests(page)
   const frames = await page.evaluate(() => {
     const w = window as unknown as { frames: Frame[]; stop: boolean }
     w.stop = true

@@ -188,6 +188,8 @@ The app reads `config.json` next to `index.html` at start:
 | ------------ | -------------------------- | -------------------------------------------------------------------- |
 | `backendUrl` | `MKDOCSEDITOR_BACKEND_URL` | Base URL of the backend; empty means `/api` on the client's own host |
 
+When the file does not come within a few seconds, the app starts with the last one the browser got, if there is one.
+
 The Docker image also takes `MKDOCSEDITOR_ASSETLINKS_JSON` for Android App Links (see below).
 
 For local development nothing needs configuring: the dev server passes `/api` on to a backend
@@ -236,7 +238,7 @@ Requirements: Node.js 22, and Go plus git for the end-to-end tests.
 ```bash
 npm install
 npm run dev          # dev server on http://localhost:5173, /api goes to the backend on :7413
-npm run lint         # ESLint
+npm run lint         # ESLint, Stylelint, unused code (knip), import cycles (dependency-cruiser), copied code (jscpd)
 npm run format:check # Prettier
 npm run type-check   # vue-tsc
 npm run test:unit    # Vitest (unit and component tests)
@@ -254,6 +256,7 @@ The layers, from the bottom up. Each one only uses those below it, which ESLint 
 
 | Path                            | Contents                                                                                |
 | ------------------------------- | --------------------------------------------------------------------------------------- |
+| `src/trim.ts`                   | Trims characters off a text in linear time                                              |
 | `src/config.ts`                 | Runtime configuration                                                                   |
 | `src/api/`                      | REST client and types, account and admin endpoints                                      |
 | `src/services/`                 | Plain helpers without state of the app: search, tree index, names, passkeys, formatting |
@@ -264,6 +267,10 @@ The layers, from the bottom up. Each one only uses those below it, which ESLint 
 | `src/editor/`                   | CodeMirror editor, its binding to the session, remote cursors, uploads                  |
 | `src/views/`, `src/components/` | Pages and UI components (`auth/`, `account/`, `admin/` for the account system)          |
 | `e2e/`                          | Playwright tests and the test backend setup                                             |
+
+Files may not import each other in a circle, also not for types only (`.dependency-cruiser.js`). Files,
+exports and dependencies nobody uses fail the lint as well (`knip.jsonc`), and so does more copied code
+than there is now (`threshold` in `.jscpd.json`, in percent of all lines): lower it when copies go.
 
 ### Design
 

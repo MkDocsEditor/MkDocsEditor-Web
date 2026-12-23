@@ -8,12 +8,15 @@ import type { Reservation, ResourceModel } from '@/api'
 import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
+import { deleteQueue } from '@/sync/deletes'
 import { uploadQueue } from '@/sync/uploadQueue'
-import { currentOwner } from '@/sync/uploads'
+import { currentOwner, sha256Hex } from '@/sync/uploads'
 import { createFetchMock, json, reservationsRoute } from '@/test/fetchMock'
 import type { RecordedRequest } from '@/test/fetchMock'
 import { sampleTree } from '@/test/fixtures'
 
+import { clearResourceUrls, isResourceLoaded, seedResourceUrl } from '@/services/resourceUrls'
+import { useDeletesStore } from './deletes'
 import { useUploadsStore } from './uploads'
 
 const done: ResourceModel = {
@@ -75,6 +78,56 @@ describe('uploads store', () => {
     expect(mock.requests.filter((r) => r.url.endsWith('/section/'))).toHaveLength(2)
   })
 
+  it.each([
+    ['neu.png', 3, true],
+    ['Halter.stl', 3, true],
+    ['Halter.stl', 60 * 1024 * 1024, false],
+    ['Liste.txt', 6 * 1024 * 1024, false],
+    ['Fotos.zip', 3, false],
+  ])('keeps the bytes of %s (%i bytes) after its upload: %s', async (name, filesize, kept) => {
+    const resource = { ...done, name, path: `Rezepte/Kuchen/${name}`, filesize }
+    backend({
+      'PUT /reservations/r-1-0000-0000-0000-000000000000/content/': () => json(resource, 201),
+    })
+    URL.createObjectURL = vi.fn(() => 'blob:1')
+    URL.revokeObjectURL = vi.fn()
+    clearResourceUrls()
+    await useTreeStore().load()
+    const uploads = useUploadsStore()
+    uploads.start()
+    await uploads.stage('s-kuchen', [new File(['abc'], name)])
+    await uploads.run()
+    await flushPromises()
+    expect(uploads.records).toEqual([])
+    expect(isResourceLoaded(resource as ResourceModel)).toBe(kept)
+    clearResourceUrls()
+  })
+
+  it('sends the files once the live connection is back, not only on `online`', async () => {
+    let offline = true
+    const { routes, items } = reservationsRoute()
+    backend({
+      'POST /reservations/': (request: RecordedRequest) =>
+        offline ? Promise.reject(new TypeError('offline')) : routes['POST /reservations/'](request),
+      'PUT /reservations/r-1-0000-0000-0000-000000000000/content/': () => json(done, 201),
+    })
+    await useTreeStore().load()
+    const live = useLiveStore()
+    const uploads = useUploadsStore()
+    uploads.start()
+    live.connectionLost = true
+    await uploads.stage('s-kuchen', [png()])
+    await uploads.run()
+    // too early: the server cannot be reached yet
+    window.dispatchEvent(new Event('online'))
+    await uploads.run()
+    expect(uploads.records).toHaveLength(1)
+    offline = false
+    live.connectionLost = false
+    await vi.waitFor(() => expect(uploads.records).toEqual([]))
+    expect(items).toHaveLength(1)
+  })
+
   it('refuses files above the limit of the server', async () => {
     backend({ 'GET /server-info/': () => json({ maxUploadBytes: 2 }) })
     await useTreeStore().load()
@@ -98,7 +151,7 @@ describe('uploads store', () => {
   })
 
   it('counts the files of other accounts and discards them', async () => {
-    backend()
+    backend({ 'DELETE /reservations/r-other/': () => json({ code: 'not-found' }, 404) })
     const now = Date.now()
     await uploadQueue().put({
       reservationId: 'r-other',
@@ -117,9 +170,9 @@ describe('uploads store', () => {
     const uploads = useUploadsStore()
     await uploads.refresh()
     expect(uploads.records).toEqual([])
-    expect(uploads.foreignText).toBe('1 file of another account is waiting in this browser.')
+    expect(uploads.foreign.map((r) => r.reservationId)).toEqual(['r-other'])
     await uploads.discardForeign()
-    expect(uploads.foreignText).toBe('')
+    expect(uploads.foreign).toEqual([])
     expect(await uploadQueue().all()).toEqual([])
   })
 
@@ -162,7 +215,7 @@ describe('uploads store', () => {
   })
 
   it('counts files for other servers apart and keeps them out of Discard', async () => {
-    backend()
+    backend({ 'DELETE /reservations/r-other/': () => json({ code: 'not-found' }, 404) })
     const now = Date.now()
     const record = {
       type: 'resource' as const,
@@ -188,7 +241,7 @@ describe('uploads store', () => {
     })
     const uploads = useUploadsStore()
     await uploads.refresh()
-    expect(uploads.foreignText).toBe('1 file of another account is waiting in this browser.')
+    expect(uploads.foreign.map((r) => r.reservationId)).toEqual(['r-other'])
     expect(uploads.otherServersText).toBe('1 file for another server is waiting in this browser.')
     await uploads.discardForeign()
     expect((await uploadQueue().all()).map((r) => r.reservationId)).toEqual(['r-elsewhere'])
@@ -403,12 +456,12 @@ describe('uploads store', () => {
     useLiveStore().connectionLost = true
     const uploads = useUploadsStore()
     const apfel = () => tree.get('r-apfel') as ResourceModel
-    expect(await uploads.replace(apfel(), png('apfel.png', 5))).toBe(true)
+    expect(await uploads.replace(apfel(), png('apfel.png', 5))).toBe('staged')
     const first = uploads.stagedReplace('r-apfel')!
     expect(first.base!.sha256).toHaveLength(64)
 
     vi.mocked(crypto.randomUUID).mockReturnValue('r-2-0000-0000-0000-000000000000')
-    expect(await uploads.replace(apfel(), png('apfel.png', 7))).toBe(true)
+    expect(await uploads.replace(apfel(), png('apfel.png', 7))).toBe('staged')
     const second = uploads.stagedReplace('r-apfel')!
     expect(second.reservationId).toBe('r-2-0000-0000-0000-000000000000')
     // the server never had the first new version: the second names the version before it
@@ -430,7 +483,7 @@ describe('uploads store', () => {
     useLiveStore().connectionLost = true
     const uploads = useUploadsStore()
     expect(await uploads.replace(tree.get('r-apfel') as ResourceModel, png('apfel.png', 5))).toBe(
-      true,
+      'staged',
     )
     const first = uploads.stagedReplace('r-apfel')!
     await uploadQueue().patch(first.reservationId, { state: 'rejected', reason: 'too-large' })
@@ -439,9 +492,136 @@ describe('uploads store', () => {
 
     vi.mocked(crypto.randomUUID).mockReturnValue('r-2-0000-0000-0000-000000000000')
     expect(await uploads.replace(tree.get('r-apfel') as ResourceModel, png('apfel.png', 7))).toBe(
-      true,
+      'staged',
     )
     expect(uploads.stagedReplace('r-apfel')!.base).toEqual(first.base)
+  })
+
+  it('stages nothing when the download for a replace got a version the tree did not know', async () => {
+    let tree = sampleTree()
+    backend({
+      'GET /section/': () => json(tree),
+      'GET /resource/r-apfel/content/': () => {
+        // the server has a newer version by now, which nobody saw here
+        tree = structuredClone(tree)
+        const kuchen = tree.subsections[0]!.subsections[0]!
+        kuchen.resources.find((r) => r.id === 'r-apfel')!.filesize = 4711
+        return new Response('neu')
+      },
+    })
+    const store = useTreeStore()
+    await store.load()
+    const uploads = useUploadsStore()
+    const seen = store.get('r-apfel') as ResourceModel
+    expect(await uploads.replace(seen, png('apfel.png', 5))).toBe('changed')
+    expect(uploads.stagedReplace('r-apfel')).toBeUndefined()
+    // the tree shows it now, so the question is about that version
+    expect((store.get('r-apfel') as ResourceModel).filesize).toBe(4711)
+  })
+
+  it('asks for the tree again when one was loading before the download', async () => {
+    let tree = sampleTree()
+    let release: (() => void) | undefined
+    let loads = 0
+    backend({
+      'GET /section/': async () => {
+        const answer = tree
+        loads += 1
+        // the second load has its answer before the file changes, and it arrives after that
+        if (loads === 2) await new Promise<void>((resolve) => (release = resolve))
+        return json(answer)
+      },
+      'GET /resource/r-apfel/content/': async () => {
+        tree = structuredClone(tree)
+        const kuchen = tree.subsections[0]!.subsections[0]!
+        kuchen.resources.find((r) => r.id === 'r-apfel')!.filesize = 4711
+        setTimeout(() => release!(), 20)
+        // the download ends in a later millisecond than the load began
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        return new Response('neu')
+      },
+    })
+    const store = useTreeStore()
+    await store.load()
+    const seen = store.get('r-apfel') as ResourceModel
+    void store.load()
+    expect(await useUploadsStore().replace(seen, png('apfel.png', 5))).toBe('changed')
+    expect(loads).toBe(3)
+  })
+
+  it.each(['is lost', 'hangs'])(
+    'says that the connection was lost when it %s after the download for a replace',
+    async (what) => {
+      let gone = false
+      backend({
+        'GET /section/': () => {
+          if (!gone) return json(sampleTree())
+          return what === 'hangs'
+            ? new Promise<Response>(() => undefined)
+            : Promise.reject(new TypeError('offline'))
+        },
+        'GET /resource/r-apfel/content/': () => {
+          gone = true
+          return new Response('alt')
+        },
+      })
+      const store = useTreeStore()
+      await store.load()
+      const uploads = useUploadsStore()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const replaced = uploads.replace(store.get('r-apfel') as ResourceModel, png('apfel.png', 5))
+        await vi.advanceTimersByTimeAsync(11_000)
+        expect(await replaced).toBe('failed')
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(useNotifyStore().queue.at(-1)?.text).toContain('The connection to the server was lost')
+      expect(uploads.stagedReplace('r-apfel')).toBeUndefined()
+    },
+  )
+
+  it('keeps the version it replaces while its hash is not known', async () => {
+    const blobs: Blob[] = []
+    URL.createObjectURL = vi.fn((blob: Blob) => `blob:${blobs.push(blob) - 1}`)
+    URL.revokeObjectURL = vi.fn()
+    clearResourceUrls()
+    vi.stubGlobal('fetch', (url: string) =>
+      Promise.resolve({ blob: () => Promise.resolve(blobs[Number(url.slice('blob:'.length))]) }),
+    )
+    const store = useTreeStore()
+    const apfel = () => store.get('r-apfel') as ResourceModel
+    backend({
+      'POST /reservations/': () => Promise.reject(new TypeError('offline')),
+      // asked first: newer versions load meanwhile
+      'GET /server-info/': () => {
+        for (const text of ['neuer', 'am neuesten'])
+          seedResourceUrl({ ...apfel(), filesize: text.length }, new Blob([text]))
+        return json({ maxUploadBytes: 1000 })
+      },
+    })
+    await store.load()
+    const seen = apfel()
+    seedResourceUrl(seen, new Blob(['gesehen']))
+    const uploads = useUploadsStore()
+    expect(await uploads.replace(seen, png('apfel.png', 5))).toBe('staged')
+    expect(uploads.stagedReplace('r-apfel')!.base!.sha256).toBe(
+      await sha256Hex(new Blob(['gesehen'])),
+    )
+    clearResourceUrls()
+    vi.unstubAllGlobals()
+  })
+
+  it('says why a file cannot be replaced offline when its version is not here', async () => {
+    const offline = () => Promise.reject(new TypeError('offline'))
+    backend({ 'GET /resource/r-apfel/content/': offline })
+    const tree = useTreeStore()
+    await tree.load()
+    useLiveStore().connectionLost = true
+    const uploads = useUploadsStore()
+    const apfel = tree.get('r-apfel') as ResourceModel
+    expect(await uploads.replace(apfel, png('apfel.png', 5))).toBe('failed')
+    expect(useNotifyStore().queue.at(-1)?.text).toContain('Open the file once while online')
   })
 
   it('tags the name of a file added while the server is out of reach, also on a network', async () => {
@@ -451,5 +631,14 @@ describe('uploads store', () => {
     useLiveStore().connectionLost = true
     const [created] = await useUploadsStore().stage('s-kuchen', [png('Garten.png')])
     expect(created!.name).toBe('Garten-r100.png')
+  })
+
+  it('logs when the queues cannot be read, instead of losing the error', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    vi.spyOn(uploadQueue(), 'all').mockRejectedValue(new Error('no database'))
+    vi.spyOn(deleteQueue(), 'all').mockRejectedValue(new Error('no database'))
+    useUploadsStore().runSoon()
+    useDeletesStore().runSoon()
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2))
   })
 })

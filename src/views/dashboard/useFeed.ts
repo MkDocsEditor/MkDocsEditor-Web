@@ -63,13 +63,15 @@ export function useFeed(options: FeedOptions = {}) {
       available.value = page !== null
       if (!page) return
       const ids = new Set(page.entries.map((e) => e.id))
-      const oldest = page.entries.at(-1)?.time
+      const last = page.entries.at(-1)
+      const oldest = last && Date.parse(last.time)
       // the older entries that were loaded already stay, unless the first page has them now or
-      // they were loaded with another filter
+      // they were loaded with another filter. Times are compared as numbers (as text, `.12Z` comes
+      // after `.123Z`), and one of the same millisecond may be on either side: it stays.
       const older =
         page.next === null || oldest === undefined || key !== loadedWith
           ? []
-          : entries.value.filter((e) => !ids.has(e.id) && e.time < oldest)
+          : entries.value.filter((e) => !ids.has(e.id) && Date.parse(e.time) <= oldest)
       loadedWith = key
       entries.value = [...page.entries.filter(keep), ...older]
       if (older.length === 0) next.value = page.next

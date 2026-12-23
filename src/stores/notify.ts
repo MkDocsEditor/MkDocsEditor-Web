@@ -3,6 +3,7 @@ import { ref } from 'vue'
 
 import { authErrorText } from '@/services/authErrors'
 import { canRetry } from '@/services/errors'
+import { MessageError } from '@/services/messageError'
 
 import { ReauthCancelled } from './reauth'
 
@@ -18,7 +19,8 @@ export interface Notification {
 
 /** Human readable message for an error; a string is such a message already. */
 export function describeError(error: unknown): string {
-  return typeof error === 'string' ? error : authErrorText(error)
+  if (typeof error === 'string') return error
+  return error instanceof MessageError ? error.message : authErrorText(error)
 }
 
 /** Snackbar messages. */

@@ -37,6 +37,17 @@ describe('headingsOf', () => {
       { level: 3, text: 'Custom', id: 'my-id', line: 11 },
     ])
   })
+
+  it.each([
+    ['# [Link](a.md) and ![image](b.png)!', 'Link and image!', 'link-and-image'],
+    ['# [x] [y [z](a.md)', '[x] y [z', 'x-y-z'],
+    ['# [open](a.md', '[open](a.md', 'openamd'],
+    ['# Text {.wide #one #two .x}', 'Text', 'two'],
+    ['# Text {#one} {.wide}', 'Text {#one} {.wide}', 'text-one-wide'],
+    ['#\u00a0C#\u00a0##\r', 'C#', 'c'],
+  ])('reads %j', (line, text, id) => {
+    expect(headingsOf(line)).toEqual([{ level: 1, text, id, line: 1 }])
+  })
 })
 
 describe('sectionOf', () => {

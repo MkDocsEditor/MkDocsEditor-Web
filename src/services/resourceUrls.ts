@@ -1,11 +1,97 @@
+import { shallowReactive } from 'vue'
+
 import { useApi } from '@/api'
 import type { ResourceModel } from '@/api'
 import type { Progress } from '@/api/client'
 
-/** Per resource, its object URL per version. */
-const cache = new Map<string, Map<string, Promise<string>>>()
+import { resourceKind } from './icons'
 
-type ResourceRef = Pick<ResourceModel, 'id' | 'modtime' | 'filesize' | 'pending'>
+interface CachedVersions {
+  /** The object URL per version, in the order they were asked for. */
+  urls: Map<string, Promise<string>>
+  /** How many versions of the server stay, once the newest of them has loaded. */
+  keep: number
+  /** Who still needs the older versions (`holdVersions`). */
+  holds: number
+}
+
+const cache = new Map<string, CachedVersions>()
+
+/** URLs of older versions, which go a moment later: a download of one may be about to start. */
+const retired = new Map<string, ReturnType<typeof setTimeout>>()
+const REVOKE_DELAY_MS = 10_000
+
+const LOCAL = 'local '
+
+/** The versions whose bytes are here, as `<id> <version>`: a view can follow it. */
+const loaded = shallowReactive(new Set<string>())
+
+type ResourceRef = Pick<ResourceModel, 'id' | 'name' | 'kind' | 'modtime' | 'filesize' | 'pending'>
+
+/** Whether a file is shown straight from its object URL, as a picture, PDF, video or sound. */
+export function shownFromUrl(resource: Pick<ResourceModel, 'name' | 'kind'>): boolean {
+  return ['image', 'pdf', 'video', 'audio'].includes(resourceKind(resource))
+}
+
+function entryOf(resource: ResourceRef): CachedVersions {
+  let entry = cache.get(resource.id)
+  if (!entry) {
+    // a view may still show the version before
+    entry = { urls: new Map(), keep: shownFromUrl(resource) ? 2 : 1, holds: 0 }
+    cache.set(resource.id, entry)
+  }
+  return entry
+}
+
+/** Revokes the URL of an older version a moment after it loaded. */
+function retire(url: Promise<string>): void {
+  url
+    .then((u) => {
+      const timer = setTimeout(() => {
+        retired.delete(u)
+        URL.revokeObjectURL(u)
+      }, REVOKE_DELAY_MS)
+      retired.set(u, timer)
+    })
+    .catch((error: unknown) => {
+      // nothing to revoke: its bytes never loaded
+      console.warn('mkdocseditor: an older version of a file did not load', error)
+    })
+}
+
+/**
+ * Lets go of the versions before the newest one that loaded, except the ones to keep. Staged
+ * versions are no part of it: they go with their upload (`forgetLocalUrl`), and until then the
+ * server's version stays, which a cancel shows again.
+ */
+function prune(id: string): void {
+  const entry = cache.get(id)
+  if (!entry || entry.holds > 0) return
+  const versions = [...entry.urls.keys()].filter((version) => !version.startsWith(LOCAL))
+  const newest = versions.map((version) => loaded.has(`${id} ${version}`)).lastIndexOf(true)
+  for (const version of versions.slice(0, Math.max(0, newest + 1 - entry.keep))) {
+    const url = entry.urls.get(version)!
+    entry.urls.delete(version)
+    loaded.delete(`${id} ${version}`)
+    retire(url)
+  }
+}
+
+/**
+ * Keeps every version of a file while something may still need an older one, like a question about
+ * the version the user saw. Call what it returns when that is over.
+ */
+export function holdVersions(resource: ResourceRef): () => void {
+  const entry = entryOf(resource)
+  entry.holds++
+  let held = true
+  return () => {
+    if (!held) return
+    held = false
+    entry.holds--
+    if (cache.get(resource.id) === entry) prune(resource.id)
+  }
+}
 
 /** The bytes of files that are only in this browser (staged uploads); see `setLocalBytes`. */
 let localBytes: ((resource: ResourceRef) => Promise<Blob | undefined>) | null = null
@@ -31,7 +117,7 @@ export function resourceVersion(
   resource: Pick<ResourceModel, 'modtime' | 'filesize' | 'pending'>,
 ): string {
   return resource.pending
-    ? `local ${resource.pending.reservationId}`
+    ? `${LOCAL}${resource.pending.reservationId}`
     : `${resource.modtime} ${resource.filesize}`
 }
 
@@ -50,20 +136,29 @@ export function resourceBlob(resource: ResourceRef, onProgress?: Progress): Prom
 /**
  * Object URL for a resource's content. Resources need auth, so `<img src>` cannot point at the
  * backend directly. URLs are cached per resource and version (modification time and size), so a
- * replaced file is downloaded again. URLs of older versions stay valid until `clear`: something
- * may still show or download them. `onProgress` only hears of a download that starts with this
- * call.
+ * replaced file is downloaded again. Once a newer version loaded, older ones go: at once for
+ * files whose bytes are only read, one version later for those a view shows (`shownFromUrl`).
+ * `onProgress` only hears of a download that starts with this call.
  */
 export function resourceObjectUrl(resource: ResourceRef, onProgress?: Progress): Promise<string> {
   const { id } = resource
   const version = versionOf(resource)
-  let versions = cache.get(id)
-  if (!versions) cache.set(id, (versions = new Map()))
-  let url = versions.get(version)
+  const { urls } = entryOf(resource)
+  let url = urls.get(version)
   if (!url) {
     url = resourceBlob(resource, onProgress).then((blob) => URL.createObjectURL(blob))
-    url.catch(() => versions.delete(version))
-    versions.set(version, url)
+    urls.set(version, url)
+    const current = () => cache.get(id)?.urls.get(version) === url
+    url.then(
+      () => {
+        if (!current()) return
+        loaded.add(`${id} ${version}`)
+        prune(id)
+      },
+      () => {
+        if (current()) urls.delete(version)
+      },
+    )
   }
   return url
 }
@@ -73,44 +168,60 @@ export function resourceObjectUrl(resource: ResourceRef, onProgress?: Progress):
  * downloading it.
  */
 export function cachedResourceObjectUrl(resource: ResourceRef): Promise<string> | undefined {
-  return cache.get(resource.id)?.get(versionOf(resource))
+  return cache.get(resource.id)?.urls.get(versionOf(resource))
+}
+
+/** The bytes behind an object URL. */
+export async function objectUrlBlob(url: string): Promise<Blob> {
+  return (await fetch(url)).blob()
+}
+
+/** Whether the bytes of a resource are in this tab, in the version it has now. */
+export function isResourceLoaded(resource: ResourceRef): boolean {
+  return loaded.has(`${resource.id} ${versionOf(resource)}`)
 }
 
 /**
- * The bytes of a file that just arrived on the server, from where they were staged: the preview
- * switches to the server's file without downloading it again and without a flicker.
+ * Keeps bytes that are here already, of a file that just arrived on the server: the preview
+ * switches from the staged file to the server's without downloading it again and without a flicker.
  */
 export function seedResourceUrl(resource: ResourceRef, blob: Blob): void {
-  let versions = cache.get(resource.id)
-  if (!versions) cache.set(resource.id, (versions = new Map()))
+  const { urls } = entryOf(resource)
   const version = versionOf(resource)
-  if (!versions.has(version)) versions.set(version, Promise.resolve(URL.createObjectURL(blob)))
+  if (urls.has(version)) return
+  urls.set(version, Promise.resolve(URL.createObjectURL(blob)))
+  loaded.add(`${resource.id} ${version}`)
+  prune(resource.id)
 }
 
 /** Lets go of the object URL of a file of this browser: it is uploaded, or given up. */
 export function forgetLocalUrl(reservationId: string): void {
-  const version = `local ${reservationId}`
-  for (const [id, versions] of cache) {
-    const url = versions.get(version)
+  const version = `${LOCAL}${reservationId}`
+  for (const [id, { urls, holds }] of cache) {
+    const url = urls.get(version)
     if (!url) continue
-    versions.delete(version)
+    urls.delete(version)
+    loaded.delete(`${id} ${version}`)
     void url
       .then((u) => URL.revokeObjectURL(u))
       .catch((error: unknown) => {
         // nothing to revoke: its bytes never loaded
         console.warn('mkdocseditor: a local file did not load', error)
       })
-    if (versions.size === 0) cache.delete(id)
+    if (urls.size === 0 && holds === 0) cache.delete(id)
   }
 }
 
 /** Forgets cached URLs (on logout). */
-export function clearResourceUrls(id?: string): void {
-  const ids = id === undefined ? [...cache.keys()] : [id]
-  for (const key of ids) {
-    for (const url of cache.get(key)?.values() ?? []) {
+export function clearResourceUrls(): void {
+  for (const { urls } of cache.values())
+    for (const url of urls.values())
       void url.then((u) => URL.revokeObjectURL(u)).catch(() => undefined)
-    }
-    cache.delete(key)
+  cache.clear()
+  loaded.clear()
+  for (const [url, timer] of retired) {
+    clearTimeout(timer)
+    URL.revokeObjectURL(url)
   }
+  retired.clear()
 }

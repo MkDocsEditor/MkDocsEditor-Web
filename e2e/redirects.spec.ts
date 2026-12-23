@@ -8,8 +8,19 @@ import {
   testName,
   typeAt,
   emptyPage,
+  uploadResource,
 } from './helpers'
 import { storedCopyText } from './storedCopies'
+
+// small PNGs of different widths: 1 and 2 pixels
+const PNG_1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+const PNG_2 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4z8AARAAI/gH/xp559wAAAABJRU5ErkJggg==',
+  'base64',
+)
 
 type Item = { id: string; name: string }
 
@@ -107,4 +118,95 @@ test('folders follow moves: open views and old links', async ({ page }, testInfo
   await expect(page.getByTestId('section-title')).toHaveText(`${folder.name} neu`)
   await expect(page).toHaveURL(new RegExp(`/section/${folder.id}$`))
   await expect(page.locator('main')).not.toContainText('Not found')
+})
+
+type Folder = Item & { resources: Item[]; documents: Item[]; subsections: Folder[] }
+
+async function folderOf(id: string): Promise<Folder> {
+  return (await (await backendRequest('GET', `/section/${id}/`)).json()) as Folder
+}
+
+async function move(type: string, id: string, to: { parent?: string; name?: string }) {
+  const response = await backendRequest('POST', '/move/', { type, id, ...to })
+  expect(response.ok, await response.clone().text()).toBe(true)
+}
+
+test('a page, a folder and a file that move while they are open here keep their offline changes', async ({
+  page,
+  context,
+}, testInfo) => {
+  const folder = await create('section', testName('Umzugskiste', testInfo))
+  const target = await create('section', testName('Dachboden', testInfo))
+  const doc = await create('document', 'Notiz', folder.id)
+  const file = await uploadResource(folder.id, 'Bild.png', PNG_1, 'image/png')
+
+  await login(page)
+  await openEditor(page, doc.id)
+  await typeAt(page, 'end', 'Start.')
+  await expect.poll(() => documentContent(doc.id)).toBe('Start.')
+  const folderTab = await context.newPage()
+  await folderTab.goto(`/section/${folder.id}`)
+  await expect(folderTab.getByTestId('section-title')).toHaveText(folder.name)
+  const fileTab = await context.newPage()
+  await fileTab.goto(`/resource/${file.id}`)
+  // its picture is there: a replace offline needs the version of the server
+  const image = fileTab.getByTestId('resource-preview').locator('img').first()
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1)
+
+  // offline, all three get changes the server does not have
+  await context.setOffline(true)
+  for (const tab of [page, folderTab, fileTab])
+    await tab.evaluate(() => window.dispatchEvent(new Event('offline')))
+  await expect(page.getByTestId('connection-state')).toHaveAttribute('title', /Offline/, {
+    timeout: 20_000,
+  })
+  await typeAt(page, 'end', ' Offline.')
+  await folderTab
+    .getByTestId('file-input')
+    .setInputFiles({ name: 'Neu.txt', mimeType: 'text/plain', buffer: Buffer.from('dazu') })
+  await expect(folderTab.locator('main')).toContainText(/Neu-[0-9a-f]{4}\.txt/)
+  await fileTab.getByTestId('resource-replace').click()
+  await fileTab
+    .getByTestId('replace-file-input')
+    .setInputFiles({ name: 'Bild.png', mimeType: 'image/png', buffer: PNG_2 })
+  await expect(fileTab.getByTestId('resource-pending')).toContainText('New version')
+
+  // meanwhile someone else moves the folder, and renames all three
+  await move('document', doc.id, { name: 'Zettel' })
+  await move('resource', file.id, { name: 'Foto.png' })
+  await move('section', folder.id, { parent: target.id, name: 'Karton' })
+
+  await context.setOffline(false)
+  for (const tab of [page, folderTab, fileTab])
+    await tab.evaluate(() => window.dispatchEvent(new Event('online')))
+
+  // every view stays where it is and shows the new name
+  await expect(page.getByTestId('document-title')).toHaveText('Zettel', { timeout: 30_000 })
+  await expect(folderTab.getByTestId('section-title')).toHaveText('Karton', { timeout: 30_000 })
+  await expect(fileTab.getByTestId('resource-title')).toHaveText('Foto.png', {
+    timeout: 30_000,
+  })
+  await expect(page).toHaveURL(new RegExp(`/document/${doc.id}$`))
+  await expect(folderTab).toHaveURL(new RegExp(`/section/${folder.id}$`))
+  await expect(fileTab).toHaveURL(new RegExp(`/resource/${file.id}$`))
+
+  // the changes arrive at the new places, and nothing is left at the old one
+  await expect.poll(() => documentContent(doc.id), { timeout: 30_000 }).toBe('Start. Offline.')
+  await expect
+    .poll(
+      async () => {
+        const content = await backendRequest('GET', `/resource/${file.id}/content/`)
+        return Buffer.from(await content.arrayBuffer()).equals(PNG_2)
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true)
+  await expect
+    .poll(async () => (await folderOf(folder.id)).resources.map((r) => r.name).sort(), {
+      timeout: 30_000,
+    })
+    .toEqual(['Foto.png', expect.stringMatching(/^Neu-[0-9a-f]{4}\.txt$/)])
+  expect((await folderOf(target.id)).subsections.map((s) => s.id)).toEqual([folder.id])
+  const root = (await (await backendRequest('GET', '/section/')).json()) as Folder
+  expect(root.subsections.map((s) => s.name)).not.toContain(folder.name)
 })

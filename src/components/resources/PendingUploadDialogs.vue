@@ -4,16 +4,17 @@ import { useRoute, useRouter } from 'vue-router'
 
 import type { ResourceModel } from '@/api'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import { plural } from '@/services/names'
+import { useForeignItemsStore } from '@/stores/foreignItems'
 import { useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { useUploadsStore } from '@/stores/uploads'
 
 /**
  * The confirmations of `useUploadsStore`, once for the whole app: giving up the upload of a file,
- * and dropping the files other accounts left in this browser.
+ * and dropping what other accounts left in this browser.
  */
 const uploads = useUploadsStore()
+const foreign = useForeignItemsStore()
 const tree = useTreeStore()
 const notify = useNotifyStore()
 const route = useRoute()
@@ -63,19 +64,19 @@ async function cancel(): Promise<void> {
 }
 
 const discardOpen = computed({
-  get: () => uploads.discarding,
-  set: (open: boolean) => void (uploads.discarding = open),
+  get: () => foreign.discarding,
+  set: (open: boolean) => void (foreign.discarding = open),
 })
 const discardText = computed(() => {
-  const count = uploads.foreign.length
-  return `${plural(count, 'file')} that another account added in this browser ${count === 1 ? 'is' : 'are'} not uploaded yet. Discarding ${count === 1 ? 'it' : 'them'} deletes ${count === 1 ? 'it' : 'them'} here: ${count === 1 ? 'it is' : 'they are'} not uploaded and will be lost for that account.`
+  const one = foreign.count === 1
+  return `${foreign.what} that another account added in this browser ${one ? 'is' : 'are'} not on the server yet. Discarding deletes ${one ? 'it' : 'them'} here: ${one ? 'it is' : 'they are'} not uploaded and will be lost for that account.`
 })
 
 async function discard(): Promise<void> {
   try {
-    await uploads.discardForeign()
+    await foreign.discard()
   } catch (error) {
-    notify.error(error, 'Discarding the files failed', () => void discard())
+    notify.error(error, 'Discarding failed', () => void discard())
   }
 }
 </script>
@@ -91,7 +92,7 @@ async function discard(): Promise<void> {
   />
   <ConfirmDialog
     v-model="discardOpen"
-    title="Discard the files of another account?"
+    title="Discard what another account added?"
     :text="discardText"
     confirm-text="Discard"
     danger

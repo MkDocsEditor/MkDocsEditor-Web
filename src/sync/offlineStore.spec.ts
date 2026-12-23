@@ -11,6 +11,7 @@ import {
   unownedStore,
 } from './offlineStore'
 import type { StoredCopy } from './offlineStore'
+import { installLocks } from '@/test/locks'
 
 function copy(documentId: string): StoredCopy {
   return {
@@ -89,6 +90,21 @@ describe('offline store', () => {
     expect(await accountStore(raw, 'ben').keptKeys()).toEqual([refusedCopyId('old', 'b1')])
   })
 
+  it('keeps the old record of a copy set aside when the new one is not stored', async () => {
+    const memory = memoryStore()
+    await memory.put(copy(refusedCopyId('old', 'a1')))
+    const full = {
+      ...memory,
+      persistent: true,
+      put: async (c: StoredCopy) => (await memory.put(c), false),
+    }
+    await moveKeptCopies(full, 'old', 'new')
+    expect((await memory.keptKeys()).sort()).toEqual([
+      refusedCopyId('new', 'a1'),
+      refusedCopyId('old', 'a1'),
+    ])
+  })
+
   it('says that a copy in memory does not outlive the tab', async () => {
     expect(await memoryStore().put(copy('d'))).toBe(false)
   })
@@ -150,6 +166,30 @@ describe('offline store in IndexedDB', () => {
     expect((await store.get('d'))?.savedAt).toBe(3)
   })
 
+  it('keeps the newer copy in memory when an older write ends after it failed', async () => {
+    const store = indexedDbStore()
+    // opens the database
+    await store.put(copy('d'))
+    const slow = store.put({ ...copy('d'), savedAt: 2 })
+    await Promise.resolve()
+    const puts = failPuts()
+    expect(await store.put({ ...copy('d'), savedAt: 3 })).toBe(false)
+    expect(await slow).toBe(false)
+    expect((await store.get('d'))?.savedAt).toBe(3)
+    puts.mockRestore()
+    expect(await store.put({ ...copy('d'), savedAt: 4 })).toBe(true)
+    expect((await store.get('d'))?.savedAt).toBe(4)
+  })
+
+  it('deletes a copy only while it is the version that was read', async () => {
+    const store = accountStore(indexedDbStore(), 'anna')
+    await store.put({ ...copy('d'), savedAt: 2 })
+    await store.deleteVersion('d', 1)
+    expect(await store.get('d')).toBeDefined()
+    await store.deleteVersion('d', 2)
+    expect(await store.get('d')).toBeUndefined()
+  })
+
   it('deletes a copy from memory and from IndexedDB', async () => {
     const store = indexedDbStore()
     await store.put(copy('a'))
@@ -170,5 +210,31 @@ describe('offline store in IndexedDB', () => {
       throw new DOMException('broken', 'UnknownError')
     })
     await expect(store.delete('a')).rejects.toThrow()
+  })
+
+  it('tells whether another tab holds a claim, and does not take it', async () => {
+    const { locks, uninstall } = installLocks()
+    try {
+      const store = accountStore(indexedDbStore(), 'anna')
+      expect(await store.isClaimed('d')).toBe(false)
+      const release = locks.hold('mkdocseditor-doc-account:anna:d')
+      expect(await store.isClaimed('d')).toBe(true)
+      expect(await store.isClaimed('other')).toBe(false)
+      release()
+      expect(await store.claim('d')).not.toBeNull()
+      expect(await store.isClaimed('d')).toBe(true)
+    } finally {
+      uninstall()
+    }
+  })
+
+  it('does not wait forever for a claim the browser refuses', async () => {
+    const { locks, uninstall } = installLocks()
+    try {
+      vi.spyOn(locks, 'request').mockRejectedValue(new DOMException('denied', 'SecurityError'))
+      await expect(indexedDbStore().claim('d')).rejects.toThrow('denied')
+    } finally {
+      uninstall()
+    }
   })
 })

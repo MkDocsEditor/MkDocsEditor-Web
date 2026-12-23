@@ -1,6 +1,7 @@
 import type { CreatedDeviceLink } from '@/api'
 
 import { getConfig } from '@/config'
+import { trimEndOf } from '@/trim'
 
 /**
  * Connect links pair the Android app with an account (`docs/auth.md`, device pairing):
@@ -27,7 +28,7 @@ function toBase64Url(text: string): string {
   const bytes = new TextEncoder().encode(text)
   let binary = ''
   for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return trimEndOf(btoa(binary), '=').replace(/\+/g, '-').replace(/\//g, '_')
 }
 
 function fromBase64Url(value: string): string {
@@ -65,16 +66,13 @@ export function decodeConnectPayload(raw: string): DecodedConnect {
 }
 
 function webClientBase(): string {
-  return `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/+$/, '')
+  return trimEndOf(`${window.location.origin}${import.meta.env.BASE_URL}`, '/')
 }
 
 /** The connect URL of a new device link; built here when the backend has no `clientUrl`. */
 export function connectUrlFor(created: CreatedDeviceLink, username: string): string {
   if (created.connectUrl) return created.connectUrl
-  const backendUrl = new URL(getConfig().backendUrl, window.location.origin).href.replace(
-    /\/+$/,
-    '',
-  )
+  const backendUrl = trimEndOf(new URL(getConfig().backendUrl, window.location.origin).href, '/')
   const payload = encodeConnectPayload({
     v: 1,
     backendUrl,

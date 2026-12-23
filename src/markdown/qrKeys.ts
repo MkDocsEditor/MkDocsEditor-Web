@@ -41,14 +41,17 @@ const UMLAUTS: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss'
 
 /** A key made from a page name: "Waschmaschine (Keller)" becomes `waschmaschine-keller`. */
 export function suggestQrKey(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[äöüß]/g, (c) => UMLAUTS[c]!)
-    .normalize('NFKD')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64)
-    .replace(/-+$/, '')
+  return (
+    name
+      .toLowerCase()
+      .replace(/[äöüß]/g, (c) => UMLAUTS[c]!)
+      .normalize('NFKD')
+      .replace(/[^a-z0-9]+/g, '-')
+      // there are no two dashes in a row any more
+      .replace(/^-|-$/g, '')
+      .slice(0, 64)
+      .replace(/-$/, '')
+  )
 }
 
 /** A key as YAML: quoted when YAML would read it as something else than text. */

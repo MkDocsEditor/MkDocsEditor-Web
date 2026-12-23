@@ -3,29 +3,23 @@ import { mdiDelete, mdiKeyVariant, mdiPencil, mdiPlus } from '@mdi/js'
 import { onMounted, ref } from 'vue'
 
 import { useAuthApi } from '@/api'
-import type { AppToken, AppTokenScope, CreatedAppToken } from '@/api'
+import type { AppToken } from '@/api'
 import CopyField from '@/components/auth/CopyField.vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import LoadError from '@/components/common/LoadError.vue'
+import { useCreateAppToken } from '@/composables/useCreateAppToken'
 import { useLoad } from '@/composables/useLoad'
 import { EXPIRY_CHOICES, SCOPE_CHOICES, tokenNameRule } from '@/services/appTokens'
 import { formatTime } from '@/services/time'
 import { useNotifyStore } from '@/stores/notify'
-import { ReauthCancelled, useReauthStore } from '@/stores/reauth'
 
 /** App tokens: long-lived keys for scripts and AI agents, shown once after creating. */
 const api = useAuthApi()
 const notify = useNotifyStore()
-const reauth = useReauthStore()
 
 const tokens = ref<AppToken[]>([])
-const busy = ref(false)
 const creating = ref(false)
-const name = ref('')
-const scope = ref<AppTokenScope>('write')
-const expiresInDays = ref<number | null>(90)
-const created = ref<CreatedAppToken | null>(null)
 const revoking = ref<AppToken | null>(null)
 const renaming = ref<AppToken | null>(null)
 const newName = ref('')
@@ -36,6 +30,11 @@ const { loading, loadError, load } = useLoad({
   fetch: async () => {
     tokens.value = await api.appTokens()
   },
+})
+
+const { name, scope, expiresInDays, busy, created, create } = useCreateAppToken(async () => {
+  creating.value = false
+  await load()
 })
 
 function slides(token: AppToken): boolean {
@@ -65,27 +64,6 @@ function startCreate(): void {
   scope.value = 'write'
   expiresInDays.value = 90
   creating.value = true
-}
-
-async function create(): Promise<void> {
-  const trimmed = name.value.trim()
-  if (tokenNameRule(trimmed) !== true) return
-  busy.value = true
-  try {
-    created.value = await reauth.run(() =>
-      api.createAppToken({
-        name: trimmed,
-        scope: scope.value,
-        ...(expiresInDays.value ? { expiresInDays: expiresInDays.value } : {}),
-      }),
-    )
-    creating.value = false
-    await load()
-  } catch (e) {
-    if (!(e instanceof ReauthCancelled)) notify.error(e)
-  } finally {
-    busy.value = false
-  }
 }
 
 /** The expiry stays as it was made (like GitHub); this says what that means and what to do. */

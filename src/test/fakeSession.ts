@@ -46,7 +46,7 @@ export function createFakeSession(initial = '', options: { readOnly?: boolean } 
     ready: Promise.resolve(),
     getText: () => text,
     sharedRevision: () => 'r1',
-    linkSource: () => ({ documentId: 'd1', actorId: 'a1', epoch: 'e1' }),
+    linkSource: () => ({ documentId: 'd1', actorId: 'a1' }),
     applyLocalChanges(changes) {
       localChanges.push([...changes])
       text = applyChanges(text, changes)

@@ -19,6 +19,7 @@ import {
   withPendingResources,
 } from '@/services/treeIndex'
 import type { LocalTreeItem, SearchHit, TreeIndex } from '@/services/treeIndex'
+import { trimEndOf, trimStartOf } from '@/trim'
 
 /**
  * The section/document/resource tree of the wiki: the server's, with the files of this browser
@@ -207,7 +208,7 @@ export const useTreeStore = defineStore('tree', () => {
 
   /** The item at a path relative to the docs folder (as the feed names them), if there is one. */
   function byPath(path: string): TreeItem | undefined {
-    const wanted = path.replace(/^\/+|\/+$/g, '')
+    const wanted = trimEndOf(trimStartOf(path, '/'), '/')
     for (const id of index.value.items.keys())
       if (pathOf(index.value, id) === wanted) return index.value.items.get(id)
     return undefined
@@ -231,6 +232,15 @@ export const useTreeStore = defineStore('tree', () => {
     const result = await action()
     await load()
     return result
+  }
+
+  const serverIds = computed(() =>
+    serverRoot.value ? new Set(indexTree(serverRoot.value).items.keys()) : new Set<string>(),
+  )
+
+  /** Whether the server's tree has an item, whatever this browser adds to it. */
+  function onServer(id: string): boolean {
+    return serverIds.value.has(id)
   }
 
   const api = () => useApi()
@@ -304,6 +314,7 @@ export const useTreeStore = defineStore('tree', () => {
     setPending,
     setHidden,
     setLocal,
+    onServer,
     renameSection: (id: string, name: string) => mutate(() => api().renameSection(id, name)),
     deleteSection: (id: string, force = false) => mutate(() => api().deleteSection(id, force)),
     renameDocument: (id: string, name: string) => mutate(() => api().renameDocument(id, name)),

@@ -95,9 +95,11 @@ export class FakeSyncServer {
   readOnlyUsers = new Set<string>()
   /** Actor ids bound to another user: hello is refused like on the real server. */
   readonly foreignActors = new Set<string>()
+  /** So many sync messages cannot be applied: the server closes with 4400. */
+  refuseSyncs = 0
+  /** What it says then. */
+  refusal = 'unable to apply the sync message'
   ticketsIssued = 0
-  /** Old ids of the document (renames), answered with `document-renamed` after hello. */
-  readonly oldIds = new Set<string>()
   /** Sockets the server is closing: what they still send is ignored, as by the real server. */
   private readonly closing = new WeakSet<FakeSocket>()
 
@@ -135,7 +137,7 @@ export class FakeSyncServer {
       wsUrl: (path) => `ws://fake${path}`,
       getAuthorship: async () => null,
       getDocument: async (id) => {
-        if (this.deleted) throw new ApiError('not found', 404)
+        if (this.deleted) throw new ApiError('not found', 404, 'not-found')
         return { id }
       },
     }
@@ -157,15 +159,6 @@ export class FakeSyncServer {
   receive(socket: FakeSocket, message: Record<string, unknown>): void {
     if (this.closing.has(socket)) return
     let connection = this.connections.find((c) => c.socket === socket)
-    if (message.type === 'hello' && this.oldIds.has(String(message.documentId))) {
-      socket.deliver({
-        type: 'document-renamed',
-        documentId: message.documentId,
-        newDocumentId: this.documentId,
-      })
-      this.closeSoon(socket, 4009)
-      return
-    }
     if (message.type === 'hello' && this.foreignActors.has(String(message.actorId))) {
       this.refuse(socket, 'foreign-actor')
       return
@@ -224,19 +217,27 @@ export class FakeSyncServer {
     }
     if (message.type === 'sync-request') {
       const bytes = new Uint8Array(Buffer.from(String(message.syncMessage), 'base64'))
-      if (this.readOnlyUsers.has(connection.user.username)) {
-        // readers sync against a shadow in the real server; here we just ignore their changes
-        const [, state] = this.A.receiveSyncMessage(
-          this.A.clone(this.doc),
-          connection.syncState!,
-          bytes,
-        )
-        connection.syncState = state
-        socket.deliver({ type: 'error', code: 'read-only', message: 'read only' })
-      } else {
-        const [doc, state] = this.A.receiveSyncMessage(this.doc, connection.syncState!, bytes)
-        this.doc = doc
-        connection.syncState = state
+      try {
+        if (this.refuseSyncs > 0 && this.refuseSyncs--) throw new Error('refused by the test')
+        if (this.readOnlyUsers.has(connection.user.username)) {
+          // readers sync against a shadow in the real server; here we just ignore their changes
+          const [, state] = this.A.receiveSyncMessage(
+            this.A.clone(this.doc),
+            connection.syncState!,
+            bytes,
+          )
+          connection.syncState = state
+          socket.deliver({ type: 'error', code: 'read-only', message: 'read only' })
+        } else {
+          const [doc, state] = this.A.receiveSyncMessage(this.doc, connection.syncState!, bytes)
+          this.doc = doc
+          connection.syncState = state
+        }
+      } catch {
+        socket.deliver({ type: 'error', code: 'bad-request', message: this.refusal })
+        this.drop(socket)
+        this.closeSoon(socket, 4400)
+        return
       }
       this.syncAll()
     } else if (message.type === 'presence') {
@@ -302,22 +303,6 @@ export class FakeSyncServer {
     for (const connection of [...this.connections]) {
       this.drop(connection.socket)
       connection.socket.serverClose(code)
-    }
-  }
-
-  /** Renames the document: connections get `document-renamed` and close with 4009. */
-  rename(newId: string): void {
-    const oldId = this.documentId
-    this.oldIds.add(oldId)
-    this.documentId = newId
-    for (const connection of [...this.connections]) {
-      connection.socket.deliver({
-        type: 'document-renamed',
-        documentId: oldId,
-        newDocumentId: newId,
-      })
-      this.drop(connection.socket)
-      this.closeSoon(connection.socket, 4009)
     }
   }
 

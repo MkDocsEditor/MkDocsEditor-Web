@@ -3,13 +3,12 @@ import { mdiAccountPlus } from '@mdi/js'
 import { computed, onMounted, ref } from 'vue'
 
 import { useAuthApi } from '@/api'
-import { ROLES } from '@/api/authTypes'
 import type { CreatedLink, LinkInfo, Role } from '@/api'
 import LinkResultDialog from '@/components/admin/LinkResultDialog.vue'
 import LoadError from '@/components/common/LoadError.vue'
 import LinkStatusChip from '@/components/admin/LinkStatusChip.vue'
 import { useLoad } from '@/composables/useLoad'
-import { roleLabel } from '@/services/accountRules'
+import { INVITE_EXPIRY_CHOICES, ROLE_CHOICES, roleLabel } from '@/services/accountRules'
 import { formatTime } from '@/services/time'
 import { useNotifyStore } from '@/stores/notify'
 
@@ -24,14 +23,6 @@ const hours = ref(168)
 const note = ref('')
 const busy = ref(false)
 const created = ref<CreatedLink | null>(null)
-
-const roleItems = ROLES.map((value) => ({ value, title: roleLabel(value) }))
-const expiryItems = [
-  { value: 24, title: '1 day' },
-  { value: 72, title: '3 days' },
-  { value: 168, title: '7 days' },
-  { value: 720, title: '30 days' },
-]
 
 const visible = computed(() => invites.value.filter((i) => showAll.value || i.status === 'pending'))
 
@@ -80,10 +71,15 @@ onMounted(load)
         <v-card-text>
           <v-row dense>
             <v-col cols="12" sm="6">
-              <v-select v-model="role" :items="roleItems" label="Role" data-testid="invite-role" />
+              <v-select
+                v-model="role"
+                :items="ROLE_CHOICES"
+                label="Role"
+                data-testid="invite-role"
+              />
             </v-col>
             <v-col cols="12" sm="6">
-              <v-select v-model="hours" :items="expiryItems" label="Valid for" />
+              <v-select v-model="hours" :items="INVITE_EXPIRY_CHOICES" label="Valid for" />
             </v-col>
           </v-row>
           <v-text-field

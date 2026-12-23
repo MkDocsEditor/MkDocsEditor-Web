@@ -8,14 +8,8 @@ import { createFakeSession } from '@/test/fakeSession'
 import { appearance, appearingRanges, hiddenRanges } from './appearance'
 import { authorship, authorshipDecorations, lineShares, setAuthorship } from './authorship'
 import { fromChangeSet, sessionBinding, toChangeSet } from './binding'
-import {
-  peerDecorations,
-  peerSelections,
-  remoteCursors,
-  remoteSelections,
-  setPeers,
-  withAlpha,
-} from './remoteCursors'
+import { peerDecorations, remoteCursors } from './remoteCursors'
+import { peerSelections, remoteSelections, setPeers, withAlpha } from './remotePeers'
 
 function editor(initial: string) {
   const fake = createFakeSession(initial)
@@ -51,6 +45,19 @@ describe('change conversion', () => {
     const roundTrip = toChangeSet(sequential, doc.length)
     expect(roundTrip.apply(EditorState.create({ doc }).doc).toString()).toBe(expected)
   })
+})
+
+describe('line endings', () => {
+  it.each(['a\r\nb', 'a\rb'])(
+    'pasted or inserted text never brings a carriage return (%j)',
+    (text) => {
+      const { fake, view } = editor('')
+      view.dispatch(view.state.replaceSelection(text))
+      view.dispatch({ changes: { from: 0, insert: text } })
+      expect(fake.session.getText()).toBe('a\nba\nb')
+      view.destroy()
+    },
+  )
 })
 
 describe('diffText', () => {

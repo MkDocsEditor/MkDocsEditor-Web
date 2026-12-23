@@ -1,3 +1,5 @@
+import type { Page } from '@playwright/test'
+
 import { expect, test } from './fixtures'
 import { createAccount, logout, uniqueUsername } from './accounts'
 import {
@@ -12,6 +14,7 @@ import {
   userPage,
 } from './helpers'
 import { USERS } from './ports'
+import { readStoredCopy, restoreStoredCopy, storedCopyText } from './storedCopies'
 import { dropDocumentSocket, installBackgroundTab, setBackground, trackSockets } from './tabs'
 
 test.describe('a tab in the background', () => {
@@ -59,6 +62,110 @@ test.describe('a frozen tab', () => {
   })
 })
 
+test.describe('two tabs with the same page, offline', () => {
+  test('keep the text of both when they are closed', async ({ browser }, testInfo) => {
+    test.setTimeout(120_000)
+    const id = await createDocument(testName('Beide Reiter', testInfo))
+    const first = await userPage(browser, USERS.alice, testInfo.project.use)
+    await openEditor(first, id)
+    await typeAt(first, 'end', 'Server.')
+    await expect.poll(() => documentContent(id)).toBe('Server.')
+    const context = first.context()
+    const second = await context.newPage()
+    await openEditor(second, id)
+    await expect.poll(() => editorText(second)).toBe('Server.')
+
+    await context.setOffline(true)
+    for (const [tab, text] of [
+      [first, ' Eins.'],
+      [second, ' Zwei.'],
+    ] as const) {
+      const state = tab.getByTestId('connection-state')
+      await expect(state).toHaveAttribute('title', /Offline/, { timeout: 30_000 })
+      await typeAt(tab, 'end', text)
+      await expect(state).toHaveAttribute('title', 'Offline – changes stay here')
+    }
+    const third = await context.newPage()
+    await second.close()
+    await first.close()
+
+    await context.setOffline(false)
+    await openEditor(third, id)
+    await expect
+      .poll(() => documentContent(id), { timeout: 30_000 })
+      .toMatch(/^Server\.( Eins\. Zwei\.| Zwei\. Eins\.)$/)
+    await expect(third.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await expect(third.getByTestId('kept-copies')).toHaveCount(0)
+  })
+})
+
+test.describe('"Kept copies"', () => {
+  test('leaves out what another tab still has, or the page takes in', async ({
+    browser,
+  }, testInfo) => {
+    test.setTimeout(120_000)
+    const id = await createDocument(testName('Banner', testInfo))
+    const first = await userPage(browser, USERS.alice, testInfo.project.use)
+    await openEditor(first, id)
+    await typeAt(first, 'end', 'Server.')
+    await expect.poll(() => documentContent(id)).toBe('Server.')
+    const context = first.context()
+    /** Opens the page from the list of files, which works without the server too. */
+    const openFromList = (tab: Page) =>
+      tab.locator(`main a[href="/document/${id}"]`).first().click()
+    const [second, third] = [await context.newPage(), await context.newPage()]
+    for (const tab of [second, third]) await tab.goto('/files')
+    await openFromList(second)
+    await second.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect.poll(() => editorText(second)).toBe('Server.')
+
+    await context.setOffline(true)
+    const state = second.getByTestId('connection-state')
+    await expect(state).toHaveAttribute('title', /Offline/, { timeout: 30_000 })
+    await typeAt(second, 'end', ' Zwei.')
+    await expect(state).toHaveAttribute('title', 'Offline – changes stay here')
+    await openFromList(third)
+    await expect(third.getByTestId('connection-state')).toBeVisible()
+    await expect(third.getByTestId('kept-copies')).toHaveCount(0)
+
+    // the first tab takes it in, also without the server
+    await second.goBack()
+    await openFromList(second)
+    await expect.poll(() => editorText(first)).toBe('Server. Zwei.')
+    await expect(second.getByTestId('kept-copies')).toHaveCount(0)
+    await context.setOffline(false)
+    await expect.poll(() => documentContent(id), { timeout: 30_000 }).toBe('Server. Zwei.')
+    await expect(first.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    for (const tab of [first, second, third])
+      await expect(tab.getByTestId('kept-copies')).toHaveCount(0)
+  })
+})
+
+test.describe('a stored copy without the last edits the server got', () => {
+  test('sends what was typed into it since', async ({ browser }, testInfo) => {
+    const id = await createDocument(testName('Abgestuerzt', testInfo))
+    const page = await userPage(browser, USERS.alice, testInfo.project.use)
+    await openEditor(page, id)
+    await typeAt(page, 'end', 'Server.')
+    await expect(page.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await expect.poll(() => storedCopyText(page, id)).toBe('Server.')
+    const earlier = (await readStoredCopy(page, id))!
+    await typeAt(page, 'end', ' Gesendet.')
+    await expect.poll(() => documentContent(id)).toBe('Server. Gesendet.')
+    await expect.poll(() => storedCopyText(page, id)).toBe('Server. Gesendet.')
+
+    const next = await page.context().newPage()
+    await page.close()
+    await next.goto('/')
+    await restoreStoredCopy(next, id, earlier, 'Offline. ')
+    await openEditor(next, id)
+    await expect.poll(() => documentContent(id)).toBe('Offline. Server. Gesendet.')
+    await expect.poll(() => editorText(next)).toBe('Offline. Server. Gesendet.')
+    await expect(next.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
+    await expect(next.getByTestId('kept-copies')).toHaveCount(0)
+  })
+})
+
 test.describe('after losing the connection', () => {
   test('typing reconnects although the ticket request hangs', async ({ browser }, testInfo) => {
     const id = await createDocument(testName('Haengt', testInfo))
@@ -76,13 +183,12 @@ test.describe('after losing the connection', () => {
     await expect(alice.getByTestId('connection-state')).toHaveAttribute('title', /Offline/)
     await expect.poll(() => hanging).toBe(1)
     // it has been hanging for a while when the user comes back
-    await new Promise((r) => setTimeout(r, 2_500))
+    await new Promise((r) => setTimeout(r, 5_200))
 
     await typeAt(alice, 'end', 'Getippt.')
-    await expect(alice.getByTestId('connection-state')).toHaveAttribute('title', 'Saved', {
-      // well before the connect timeout of 10 s
-      timeout: 5_000,
-    })
+    // well before the connect timeout of 10 s
+    await expect.poll(() => hanging, { timeout: 2_000 }).toBe(2)
+    await expect(alice.getByTestId('connection-state')).toHaveAttribute('title', 'Saved')
     await expect.poll(() => documentContent(id)).toBe('Getippt.')
   })
 })

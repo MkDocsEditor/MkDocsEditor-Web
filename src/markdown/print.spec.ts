@@ -387,7 +387,7 @@ describe('prepareFolderForPrint', () => {
       await settle(document.body, `blob:${src}`, 'load')
     await settle(document.body, 'blob:https://x.example/a.png', 'load')
     expect(await result).toEqual({ missingImages: ['Model'] })
-    expect(asked.sort()).toEqual([
+    expect([...asked].sort()).toEqual([
       '/Garden/img/bed.png',
       '/Garden/parts/a.stl',
       '/Kitchen/oven%20door.jpg',
@@ -645,6 +645,11 @@ describe('webClientLink', () => {
     expect(link('House/Kitchen.md', './')).toBe('https://edit.example.com/document/d-house')
     expect(link('House/Kitchen.md', '../')).toBe('https://edit.example.com/document/d-index')
     expect(asked).toEqual(['index.md'])
+  })
+
+  it('leaves the query and the fragment out of the path', () => {
+    expect(resolveWikiPath('A/B.md', 'x%20y.md?a=1#b?c')).toBe('A/x y.md')
+    expect(resolveWikiPath('A/B.md', '#b')).toBe('A')
   })
 
   it('has none for links out of the wiki', () => {

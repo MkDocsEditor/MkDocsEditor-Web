@@ -11,9 +11,7 @@ import type {
   DocumentChanges,
   DocumentModel,
   FeedPage,
-  ItemRef,
   ItemType,
-  MovedTo,
   MoveRequest,
   MoveResult,
   PinScope,
@@ -32,6 +30,7 @@ import type {
   WhoAmI,
   WsTicket,
 } from './types'
+import { trimEndOf } from '@/trim'
 
 /** Builds a backend path; every interpolated value is URL encoded. */
 export function urlPath(strings: TemplateStringsArray, ...values: (string | number)[]): string {
@@ -56,10 +55,12 @@ export class ApiError extends Error {
     this.name = 'ApiError'
   }
 
-  /** A 404 for an id that moved carries the item's new place (`docs/references.md` section 7). */
-  get movedTo(): ItemRef | null {
-    const moved = this.details.movedTo as ItemRef | undefined
-    return this.status === 404 && moved && typeof moved.id === 'string' ? moved : null
+  /**
+   * The backend says that it does not have the item. A 404 without its code comes from somewhere
+   * else, a reverse proxy while the backend restarts for example, and says nothing about the item.
+   */
+  get isGone(): boolean {
+    return this.status === 404 && this.code === 'not-found'
   }
 
   get isUnauthorized(): boolean {
@@ -130,7 +131,7 @@ export class ApiClient {
   onSessionEnded: (() => void) | undefined
 
   constructor(options: ApiClientOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '')
+    this.baseUrl = trimEndOf(options.baseUrl, '/')
     this.fetchFn = options.fetchFn ?? ((...args) => fetch(...args))
     this.ownFetch = options.fetchFn === undefined
     this.onSessionEnded = options.onSessionEnded
@@ -382,14 +383,6 @@ export class ApiClient {
     return this.json<MoveResult>('POST', '/move', { json: request })
   }
 
-  /**
-   * Where an old id points after a move (`GET /moved/{id}/`). Null when the id has not moved,
-   * the item is gone, or the backend has no redirects.
-   */
-  async getMoved(id: string): Promise<MovedTo | null> {
-    return nullWhen([404, 405], this.json<MovedTo>('GET', urlPath`/moved/${id}`))
-  }
-
   /** The pinned pages, or null when the server has no pins. */
   async getPins(): Promise<Pins | null> {
     return nullWhen([404, 405], this.json<Pins>('GET', '/pins'))
@@ -435,11 +428,16 @@ export class ApiClient {
     audience: 'everyone' | string[],
     init?: RequestInitOptions,
   ): Promise<FeedAudiences> {
+    return this.putFeedAudience(urlPath`/section/${sectionId}/feed-audience`, audience, init)
+  }
+
+  private putFeedAudience(
+    path: string,
+    audience: 'everyone' | string[],
+    init?: RequestInitOptions,
+  ): Promise<FeedAudiences> {
     const json = audience === 'everyone' ? { everyone: true } : { accountIds: audience }
-    return this.json<FeedAudiences>('PUT', urlPath`/section/${sectionId}/feed-audience`, {
-      ...init,
-      json,
-    })
+    return this.json<FeedAudiences>('PUT', path, { ...init, json })
   }
 
   /** Removes the setting of a folder: it shows its changes like the folder above it. */
@@ -456,11 +454,7 @@ export class ApiClient {
     audience: 'everyone' | string[],
     init?: RequestInitOptions,
   ): Promise<FeedAudiences> {
-    const json = audience === 'everyone' ? { everyone: true } : { accountIds: audience }
-    return this.json<FeedAudiences>('PUT', urlPath`/document/${documentId}/feed-audience`, {
-      ...init,
-      json,
-    })
+    return this.putFeedAudience(urlPath`/document/${documentId}/feed-audience`, audience, init)
   }
 
   /** Removes the setting of a page: it shows its changes like its folder. */

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 
 import { expect, test } from './fixtures'
+import { asciiStl } from '../src/test/stlCube'
 import {
   backendRequest,
   createDocument,
@@ -130,22 +131,43 @@ test('opens a file in a tab of its own, as the server sends it', async ({ page }
   expect(await tab.evaluate(() => window.opener)).toBeNull()
 })
 
-/** A cube of 20 mm, as an ASCII STL. */
-function cubeStl(): string {
-  const c = (x: number, y: number, z: number) => `vertex ${x * 20} ${y * 20} ${z * 20}`
-  const quads = [
-    [c(0, 0, 0), c(0, 1, 0), c(1, 1, 0), c(1, 0, 0)],
-    [c(0, 0, 1), c(1, 0, 1), c(1, 1, 1), c(0, 1, 1)],
-    [c(0, 0, 0), c(1, 0, 0), c(1, 0, 1), c(0, 0, 1)],
-    [c(0, 1, 0), c(0, 1, 1), c(1, 1, 1), c(1, 1, 0)],
-    [c(0, 0, 0), c(0, 0, 1), c(0, 1, 1), c(0, 1, 0)],
-    [c(1, 0, 0), c(1, 1, 0), c(1, 1, 1), c(1, 0, 1)],
-  ]
-  const facet = (corners: string[]) =>
-    `facet normal 0 0 0\nouter loop\n${corners.join('\n')}\nendloop\nendfacet`
-  const facets = quads.flatMap(([p, q, r, s]) => [facet([p!, q!, r!]), facet([p!, r!, s!])])
-  return `solid cube\n${facets.join('\n')}\nendsolid cube\n`
-}
+test('the keyboard reaches the button to copy an SVG in a page', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'phones have no Tab key')
+  const folder = await createFolder(testName('SVG kopieren', testInfo))
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="red"/></svg>'
+  await uploadResource(folder.id, 'Bild.svg', svg, 'image/svg+xml')
+  const id = await createDocument(testName('Mit Bild', testInfo), { parent: folder.id })
+  const current = await backendRequest('GET', `/document/${id}/content/`)
+  const written = await backendRequest('PUT', `/document/${id}/content/`, {
+    content: '[Davor](https://a.example)\n\n![Bild](Bild.svg)\n\n[Danach](https://b.example)\n',
+    baseRevision: current.headers.get('etag')?.replace(/"/g, ''),
+  })
+  expect(written.ok, await written.clone().text()).toBe(true)
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await login(page)
+  await page.goto(`/document/${id}`)
+  const preview = page.getByTestId('markdown-preview')
+  const image = preview.getByRole('img', { name: 'Bild' })
+  await expect(image).toHaveAttribute('tabindex', '0')
+  const button = page.getByTestId('copy-svg')
+  await expect(button).toBeHidden()
+
+  await preview.getByRole('link', { name: 'Davor' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(image).toBeFocused()
+  await expect(button).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(button).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('SVG copied')).toBeVisible()
+  await page.keyboard.press('Shift+Tab')
+  await expect(image).toBeFocused()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await expect(preview.getByRole('link', { name: 'Danach' })).toBeFocused()
+  await expect(button).toBeHidden()
+})
 
 /**
  * The share of the pixels of the PNG `a` that differ from those of `b`, or, without `b`, from
@@ -174,7 +196,7 @@ async function changed(page: Page, a: Buffer, b?: Buffer): Promise<number> {
 
 test('shows a 3D model that can be turned, and turned back', async ({ page }, testInfo) => {
   const folder = await createFolder(testName('Modell', testInfo))
-  const file = await uploadResource(folder.id, 'Würfel.stl', cubeStl())
+  const file = await uploadResource(folder.id, 'Würfel.stl', Buffer.from(asciiStl()))
   await login(page)
   await page.goto(`/resource/${file.id}`)
   await expect(page.getByTestId('stl-dimensions')).toContainText('20 × 20 × 20 mm · 12 triangles')

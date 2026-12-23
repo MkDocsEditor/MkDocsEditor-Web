@@ -11,7 +11,8 @@ import {
   splitRow,
   tableAutoFormat,
 } from './tableFormat'
-import { remoteCursors, setPeers } from './remoteCursors'
+import { remoteCursors } from './remoteCursors'
+import { setPeers } from './remotePeers'
 
 const lang = markdown({ base: markdownLanguage })
 

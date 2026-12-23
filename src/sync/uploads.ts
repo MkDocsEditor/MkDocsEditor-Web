@@ -8,8 +8,22 @@ import type { ReservationDocument, ReservationItem, ReservationResult, ResourceM
 import { getConfig } from '@/config'
 
 import { accountKey } from './account'
+import { loadAutomerge } from './automerge'
 import { queueDelete } from './deletes'
-import { ownPages, registerPages, stagedPages, waitsForPage } from './localPages'
+import {
+  MAX_DOCUMENTS,
+  dueItems,
+  linksOf,
+  noteRebased,
+  rebasedSince,
+  rememberRenamed,
+  typedBefore,
+  sendDue,
+  unsentLinks,
+} from './renamedItems'
+import type { RebasedPage } from './renamedItems'
+import { localCopies } from './localCopies'
+import { isAsSent, ownPages, registerPages, stagedPages, waitsForPage } from './localPages'
 import {
   RetiredGoneError,
   TAB_ID,
@@ -172,6 +186,12 @@ export async function cleanUpUploads(): Promise<void> {
   for (const record of await queue.all()) {
     // another account's records stay for that account: its notices and copy deletes are its own
     if (record.state !== 'done' || !sameOwner(record.owner, owner)) continue
+    // which of its pages the server heard of is not known: once more does no harm
+    if (isRenamed(record))
+      rememberRenamed(
+        renamedOf(record),
+        [...record.documents, ...(record.linked ?? [])].map(documentOf),
+      )
     if (record.thenDelete) {
       await queueCopyDelete(record)
       await queue.patch(record.reservationId, { thenDelete: undefined })
@@ -205,6 +225,10 @@ export async function replaceNotices(): Promise<StagedUpload[]> {
   )
 }
 
+function documentOf({ id, actorId, path, destination }: ReservationDocument): ReservationDocument {
+  return { id, actorId, path, destination }
+}
+
 /** The item of a record for `POST /reservations/`. */
 function itemOf(r: StagedUpload): ReservationItem {
   return {
@@ -216,7 +240,12 @@ function itemOf(r: StagedUpload): ReservationItem {
     mimeType: r.mimeType,
     mode: r.mode,
     ...(r.mode === 'replace' && r.base ? { base: r.base } : {}),
-    ...(r.mode === 'create' && r.documents.length > 0 ? { documents: r.documents } : {}),
+    ...(r.mode === 'create' && r.documents.length > 0
+      ? {
+          // records of older versions have more than the server reads
+          documents: r.documents.map(documentOf),
+        }
+      : {}),
   }
 }
 
@@ -261,15 +290,50 @@ export function onReplaced(listener: (record: StagedUpload) => void): () => void
   return () => replaceListeners.delete(listener)
 }
 
+/** Whether the server answered with another name than the one asked for. */
+function hasOtherName(r: Pick<StagedUpload, 'path' | 'finalPath'>): boolean {
+  return !!r.finalPath && r.finalPath !== r.path
+}
+
+/** Whether the server created a finished file under another name than asked. */
+function isRenamed(r: StagedUpload): boolean {
+  return r.state === 'done' && r.mode === 'create' && hasOtherName(r)
+}
+
+/** The path the server gave `r`, and when this browser first heard that it is another one. */
+function named(r: StagedUpload, finalPath: string | undefined): Partial<StagedUpload> {
+  if (!finalPath) return {}
+  if (!hasOtherName({ ...r, finalPath })) return { finalPath, namedAt: undefined }
+  return { finalPath, ...(hasOtherName(r) ? {} : { namedAt: Date.now() }) }
+}
+
+/** What stays of a renamed file (`renamedItems.ts`); marking it done was its last change. */
+function renamedOf(r: StagedUpload): Parameters<typeof rememberRenamed>[0] {
+  const { reservationId, type, path, sha256, size, mimeType, owner, namedAt } = r
+  return { reservationId, type, path, sha256, size, mimeType, owner, namedAt, doneAt: r.updatedAt }
+}
+
+/** The pages of `now` that the server did not hear of with `sent`, or with another actor. */
+function unheard(
+  now: Pick<StagedUpload, 'documents'>,
+  sent: Pick<StagedUpload, 'documents'>,
+): StagedUpload['documents'] {
+  return now.documents.filter(
+    (d) => !sent.documents.some((s) => s.id === d.id && s.actorId === d.actorId),
+  )
+}
+
 /**
  * The server has the file: the record and its bytes go, after the stores took them. A replace the
  * user should hear of stays with its notice.
  */
 async function finish(record: StagedUpload, resource: ResourceModel | null): Promise<void> {
   const final = resource
-    ? { finalId: resource.id, finalPath: resource.path ?? record.finalPath }
+    ? { finalId: resource.id, ...named(record, resource.path ?? record.finalPath) }
     : {}
   const outcome = record.mode === 'replace' ? await replaceOutcome(record, resource) : {}
+  // links that came with an actor since it was registered are corrected all the same
+  if (hasOtherName({ ...record, ...final })) await nameNewActors([record], false)
   const marked = await update(record.reservationId, (r) =>
     r.state === 'cancelled' ? null : { state: 'done', ...final, ...outcome },
   )
@@ -277,6 +341,13 @@ async function finish(record: StagedUpload, resource: ResourceModel | null): Pro
   // it all the same, and its tombstone has nothing left to cancel
   const afterCancel = !marked || marked.state === 'cancelled'
   const done = { ...(marked ?? record), ...final, state: 'done' as const }
+  // right after the mark: a tab that closes in between leaves it to `cleanUpUploads`. A page may
+  // have got a new actor while the file was on its way: the server knows the one before
+  if (!afterCancel && isRenamed(done))
+    rememberRenamed(
+      renamedOf(done),
+      [...unheard(done, record), ...(done.linked ?? [])].map(documentOf),
+    )
   const blob = afterCancel ? undefined : await stagedBlob(record)
   // the copy of an earlier replace goes, also when this one kept both again: it has the same
   // bytes. Queued before the record goes, so a closed tab does not lose it.
@@ -291,7 +362,7 @@ async function finish(record: StagedUpload, resource: ResourceModel | null): Pro
 
 async function apply(record: StagedUpload, result: ReservationResult): Promise<void> {
   const final = {
-    ...(result.path ? { finalPath: result.path } : {}),
+    ...named(record, result.path),
     ...(result.id ? { finalId: result.id } : {}),
     ...(result.keptBoth ? { keptBoth: result.keptBoth } : {}),
     ...(result.recreated ? { recreated: true } : {}),
@@ -301,10 +372,12 @@ async function apply(record: StagedUpload, result: ReservationResult): Promise<v
     const current = await update(record.reservationId, (r) =>
       r.state === 'cancelled' ? null : final,
     )
-    if (current && current.state !== 'cancelled') await finish(current, result.resource ?? null)
+    if (current && current.state !== 'cancelled')
+      await finish({ ...current, documents: record.documents }, result.resource ?? null)
   } else if (result.state === 'registered') {
     await update(record.reservationId, (r) =>
-      r.state === 'staged'
+      // a page got a new actor meanwhile: it stays staged, and is registered again with it
+      r.state === 'staged' && unheard(r, record).length === 0
         ? {
             ...final,
             state: 'registered',
@@ -321,20 +394,43 @@ async function apply(record: StagedUpload, result: ReservationResult): Promise<v
     if (result.reason === 'invalid')
       console.error('mkdocseditor: the server refused a malformed upload', result)
     await update(record.reservationId, (r) =>
-      r.state === 'cancelled'
-        ? null
-        : {
+      isAsSent(r, record)
+        ? {
             ...final,
             state: 'rejected',
             reason: result.reason ?? 'rejected',
             message: result.reason === 'invalid' && result.field ? result.field : result.message,
-          },
+          }
+        : null,
     )
   }
 }
 
+interface Registration {
+  result: Promise<void>
+  /** Ends its requests. */
+  abort: AbortController
+  startedAt: number
+}
+
+/** Aborts with `signal`, or after `timeoutMs`. (`AbortSignal.any` is missing in older browsers.) */
+function signalOf(signal: AbortSignal, timeoutMs: number): AbortSignal {
+  const both = new AbortController()
+  const timer = setTimeout(
+    () => both.abort(new DOMException('The server did not answer in time', 'TimeoutError')),
+    timeoutMs,
+  )
+  const end = () => {
+    clearTimeout(timer)
+    both.abort(signal.reason)
+  }
+  if (signal.aborted) end()
+  else signal.addEventListener('abort', end, { once: true })
+  return both.signal
+}
+
 /** Registrations running now, per owner: whoever comes first runs it, the others wait for it. */
-const registering = new Map<string, Promise<void>>()
+const registering = new Map<string, Registration>()
 
 /**
  * Registers every staged page, folder and file of the current owner (`POST /reservations/`, at
@@ -344,39 +440,47 @@ const registering = new Map<string, Promise<void>>()
 export function registerStaged(): Promise<void> {
   const owner = currentOwner()
   const key = ownerKey(owner)
-  let running = registering.get(key)
-  if (!running) {
-    running = (async () => {
-      // pages and folders first: files may link from them, and the server looks for them
-      await registerPages(deviceLabel())
-      const pages = await ownPages()
-      const staged: StagedUpload[] = []
-      for (const record of await ownUploads()) {
-        if (record.state !== 'staged') continue
-        // it links from a page of this browser the server does not have yet
-        if (waitsForPage(record, pages)) continue
-        // the server refuses the whole call for an empty file (records of older versions)
-        if (record.size <= 0)
-          await update(record.reservationId, { state: 'rejected', reason: 'empty' })
-        else staged.push(record)
+  const current = registering.get(key)
+  if (current && !current.abort.signal.aborted) return current.result
+  const abort = new AbortController()
+  const requestSignal = () => signalOf(abort.signal, REGISTER_TIMEOUT_MS)
+  const result = (async () => {
+    // one that was ended first stores the answers it has; its callers log why it failed
+    await current?.result.catch(() => undefined)
+    // pages and folders first: files may link from them, and the server looks for them
+    await registerPages(deviceLabel(), undefined, requestSignal)
+    await nameNewActors(await ownUploads(), true)
+    const pages = await ownPages()
+    const staged: StagedUpload[] = []
+    for (const record of await ownUploads()) {
+      if (record.state !== 'staged') continue
+      // it links from a page of this browser the server does not have yet
+      if (waitsForPage(record, pages)) continue
+      // the server refuses the whole call for an empty file (records of older versions)
+      if (record.size <= 0)
+        await update(record.reservationId, { state: 'rejected', reason: 'empty' })
+      else staged.push(record)
+    }
+    for (let i = 0; i < staged.length; i += REGISTER_BATCH) {
+      const batch = staged.slice(i, i + REGISTER_BATCH)
+      const results = await useApi().registerReservations(
+        batch.map(itemOf),
+        deviceLabel(),
+        requestSignal(),
+      )
+      for (const [index, record] of batch.entries()) {
+        const result = results[index]
+        if (result?.reservationId === record.reservationId) await apply(record, result)
       }
-      for (let i = 0; i < staged.length; i += REGISTER_BATCH) {
-        const batch = staged.slice(i, i + REGISTER_BATCH)
-        const results = await useApi().registerReservations(
-          batch.map(itemOf),
-          deviceLabel(),
-          AbortSignal.timeout(REGISTER_TIMEOUT_MS),
-        )
-        for (const [index, record] of batch.entries()) {
-          const result = results[index]
-          if (result?.reservationId === record.reservationId) await apply(record, result)
-        }
-      }
-      gateBypass.delete(key)
-    })().finally(() => registering.delete(key))
-    registering.set(key, running)
-  }
-  return running
+    }
+    await sendDue(deviceLabel(), requestSignal)
+    gateBypass.delete(key)
+  })().finally(() => {
+    if (!abort.signal.aborted) endedInRow.delete(key)
+    if (registering.get(key)?.abort === abort) registering.delete(key)
+  })
+  registering.set(key, { result, abort, startedAt: Date.now() })
+  return result
 }
 
 /**
@@ -385,41 +489,103 @@ export function registerStaged(): Promise<void> {
  */
 const gateBypass = new Set<string>()
 
+/** Counts how often the gate was reopened: a failure from before does not open it again. */
+let gateRound = 0
+
 /** The network came back, or another account signed in: the gate asks the server again. */
 export function reopenGate(): void {
+  gateRound++
   gateBypass.clear()
 }
 
-if (typeof window !== 'undefined') window.addEventListener('online', reopenGate)
+/** The network came back while a registration ran: it goes again. */
+class NetworkChanged extends ApiError {
+  constructor() {
+    super('The network changed during the request', 0)
+  }
+}
+
+/** A network that comes and goes does not end a registration before it ran this long. */
+const ONLINE_ABORT_MS = 500
+
+/**
+ * After this many registrations in a row that a changed network ended, the next one runs until its
+ * answer or its timeout: with a slow server and a network that comes and goes none would finish.
+ */
+const MAX_ENDED_IN_ROW = 3
+
+/** Registrations that a changed network ended, per owner, since the last one that ran to its end. */
+const endedInRow = new Map<string, number>()
+
+/**
+ * The network came back: requests from before may hang on the old one, and every connect waits for
+ * the registration. The server may have got them all the same: the same items go again, and it
+ * answers a repeated registration as it did the first one (`docs/offline-resources.md` section 5).
+ */
+function onOnline(): void {
+  reopenGate()
+  for (const [key, { abort, startedAt }] of registering) {
+    const ended = endedInRow.get(key) ?? 0
+    if (ended >= MAX_ENDED_IN_ROW) continue
+    const end = () => {
+      if (abort.signal.aborted || registering.get(key)?.abort !== abort) return
+      endedInRow.set(key, ended + 1)
+      abort.abort(new NetworkChanged())
+    }
+    // at most the whole time, also when the clock was set back
+    const left = Math.min(startedAt + ONLINE_ABORT_MS - Date.now(), ONLINE_ABORT_MS)
+    if (left > 0) setTimeout(end, left)
+    else end()
+  }
+}
+
+if (typeof window !== 'undefined') window.addEventListener('online', onOnline)
+
+/** `registerStaged`, again when the network changed meanwhile: for callers that need the answer. */
+export async function registerUntilAnswered(): Promise<void> {
+  try {
+    await registerStaged()
+  } catch (error) {
+    if (!(error instanceof NetworkChanged)) throw error
+    await registerUntilAnswered()
+  }
+}
 
 /**
  * Awaited before every connect of a document (`docs/offline-resources.md` section 10): the staged
  * pages, folders and files are registered first, so that the server knows them before their
- * links arrive. Opens at once without staged items, after the answer, after `GATE_TIMEOUT_MS` or
+ * links arrive. Files that are on their way may have to be registered again (`nameNewActors`).
+ * Opens at once without such items, after the answer, after `GATE_TIMEOUT_MS` or
  * after an error.
  */
 export async function uploadGate(timeoutMs = GATE_TIMEOUT_MS): Promise<void> {
   const owner = currentOwner()
   const key = ownerKey(owner)
   if (gateBypass.has(key)) return
-  let staged: number
+  const round = gateRound
+  const bypass = () => {
+    if (round === gateRound) gateBypass.add(key)
+  }
+  let open: number
   try {
-    staged =
-      (await stagedPages()).length + (await ownUploads()).filter((r) => r.state === 'staged').length
+    open =
+      (await stagedPages()).length +
+      (await ownUploads()).filter((r) => r.state === 'staged' || isOpenCreate(r)).length +
+      dueItems().length
   } catch (error) {
     console.warn('mkdocseditor: could not read the upload queue', error)
     return
   }
-  if (staged === 0) return
+  if (open === 0) return
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<'late'>(
     (resolve) => (timer = setTimeout(() => resolve('late'), timeoutMs)),
   )
   try {
-    const outcome = await Promise.race([registerStaged().then(() => 'done' as const), late])
-    if (outcome === 'late') gateBypass.add(key)
+    const outcome = await Promise.race([registerUntilAnswered().then(() => 'done' as const), late])
+    if (outcome === 'late') bypass()
   } catch (error) {
-    gateBypass.add(key)
+    bypass()
     console.warn('mkdocseditor: registering the new files failed', error)
   } finally {
     clearTimeout(timer)
@@ -427,25 +593,96 @@ export async function uploadGate(timeoutMs = GATE_TIMEOUT_MS): Promise<void> {
 }
 
 /**
- * A page's session has a new actor (after an epoch rebase): the files linked from it are
- * registered again with that actor, so the server can still tell the links it inserted.
+ * A page's session has a new actor (after an epoch rebase), which the server has to hear of to tell
+ * the links it inserted. The files staged from the page are registered again with it. Files that
+ * it only links to keep it for when they are done (`linked`); those that are done, and pages, are
+ * registered once more when they got another name (`renamedItems.ts`).
  */
-export async function pageActorChanged(
-  documentId: string,
-  actorId: string,
-  epoch: string,
-): Promise<void> {
+export async function pageActorChanged(page: RebasedPage): Promise<void> {
+  const { id, actorId } = page
+  const owner = currentOwner()
+  const links = linksOf(page.text, page.paths)
+  let again = false
   for (const record of await ownUploads()) {
-    if (!record.documents.some((d) => d.id === documentId)) continue
-    await update(record.reservationId, (r) =>
-      r.state === 'rejected' || r.state === 'cancelled' || r.state === 'done'
-        ? null
-        : {
-            state: 'staged',
-            documents: r.documents.map((d) => (d.id === documentId ? { ...d, actorId, epoch } : d)),
-          },
-    )
+    const link = links.get(record.path)
+    if (record.mode !== 'create' || (!link && !record.documents.some((d) => d.id === id))) continue
+    const changed = await update(record.reservationId, (r) => {
+      if (r.state === 'cancelled' || r.state === 'done') return null
+      if (!r.documents.some((d) => d.id === id)) {
+        // a link typed once the file had another name can mean the one that has the name asked for
+        if (hasOtherName(r) && !typedBefore(page, r)) return null
+        const others = (r.linked ?? []).filter((d) => d.id !== id)
+        return { linked: [...others, { id, actorId, ...link }] }
+      }
+      return {
+        // a refused one waits for the user
+        ...(r.state === 'rejected' ? {} : { state: 'staged' as const }),
+        // the actors it had before have no unsynced text any more
+        documents: r.documents
+          .filter((d, i) => d.id !== id || r.documents.findIndex((o) => o.id === id) === i)
+          .map((d) => (d.id === id ? { ...d, actorId } : d)),
+      }
+    })
+    again ||= changed?.state === 'staged'
   }
+  // one that another tab just marked done, and has not noted yet
+  for (const record of await uploadQueue().all())
+    if (sameOwner(record.owner, owner) && isRenamed(record)) rememberRenamed(renamedOf(record))
+  noteRebased(page, owner)
+  if (!again && dueItems().length === 0) return
+  // one that runs already may have read the items before: it names the actor before this one
+  await registering.get(ownerKey(currentOwner()))?.result.catch((error: unknown) => {
+    console.warn('mkdocseditor: registering the new files failed', error)
+  })
+  await registerUntilAnswered()
+}
+
+/**
+ * Names the actors that linked to files of `records` in stored edits after these were added: a
+ * page's session has another one after each reload, and a link can be cut and pasted. With
+ * `restage`, a file that gets one is registered again; its upload goes on where the server is.
+ *
+ * Only in the pages a file already names. A link that is cut from one of them and pasted into
+ * another page keeps the name asked for: it looks the same as one to the file that has that name
+ * on the server, which the server would then change to the wrong file.
+ */
+async function nameNewActors(records: StagedUpload[], restage: boolean): Promise<void> {
+  const files = records.filter(isOpenCreate)
+  const { store } = localCopies()
+  const found = new Map<string, ReservationDocument[]>()
+  for (const id of new Set(files.flatMap((r) => r.documents.map((d) => d.id)))) {
+    if (!id) continue
+    try {
+      const copy = await store.get(id)
+      // a copy from before a rebase has the actors before it
+      if (!copy || rebasedSince(id, copy.savedAt)) continue
+      const linking = files.filter((r) => r.documents.some((d) => d.id === id))
+      const paths = linking.flatMap((r) =>
+        r.documents.filter((d) => d.id === id).map((d) => d.path),
+      )
+      const wanted = new Set(linking.map((r) => r.path))
+      const links = unsentLinks(await loadAutomerge(), id, copy, [copy.path, ...paths], wanted)
+      for (const { reservationId, path } of linking)
+        found.set(reservationId, [...(found.get(reservationId) ?? []), ...(links.get(path) ?? [])])
+    } catch (error) {
+      console.warn(`mkdocseditor: could not look for links in the copy of ${id}`, error)
+    }
+  }
+  for (const [reservationId, documents] of found)
+    await update(reservationId, (r) => {
+      const missing = unheard({ documents }, r).slice(0, MAX_DOCUMENTS - r.documents.length)
+      if (!isOpenCreate(r) || missing.length === 0) return null
+      return { ...(restage ? { state: 'staged' } : {}), documents: [...r.documents, ...missing] }
+    })
+}
+
+/** Whether `r` is a new file added to a page, which the server does not have yet. */
+function isOpenCreate(r: StagedUpload): boolean {
+  return (
+    r.mode === 'create' &&
+    r.documents.length > 0 &&
+    ['staged', 'registered', 'uploading'].includes(r.state)
+  )
 }
 
 /** Why the runner stopped before everything was sent. */
@@ -532,8 +769,11 @@ async function send(
           await finish(current, answer.resource)
           return 'done'
         }
+        // also when it was registered again meanwhile, whose answer is from before this part
         await update(id, (r) =>
-          r.state === 'uploading' ? { received: answer.received, hashFailures: 0 } : null,
+          r.state === 'uploading' || r.state === 'registered'
+            ? { received: answer.received, hashFailures: 0 }
+            : null,
         )
       } catch (error) {
         if (isAbort(error)) return 'cancelled'
@@ -624,8 +864,14 @@ export async function sendCancels(): Promise<'sent' | 'offline'> {
         await queue.remove(record.reservationId)
         continue
       }
-      // the server keeps it (a busy server; a reader may not cancel another account's file)
-      if (error.status >= 500 || error.status === 429 || error.status === 403) {
+      // the server keeps it (a busy server, a session that ended; a reader may not cancel another
+      // account's file). A 404 that is not about the reservation comes from a proxy while the
+      // server restarts
+      if (
+        error.status >= 500 ||
+        [401, 403, 408, 429].includes(error.status) ||
+        (error.status === 404 && !error.isGone)
+      ) {
         // an outage must not use up the refusals: only a 403 counts
         const failures = (record.cancelFailures ?? 0) + (error.status === 403 ? 1 : 0)
         if (failures >= MAX_CANCEL_REFUSALS) {
@@ -680,19 +926,26 @@ export async function runUploads(options: RunOptions = {}): Promise<RunOutcome> 
     // files staged during the run (a new id after `foreign-reservation`) are registered too,
     // within bounds
     const tried = new Set<string>()
+    // with its pages: one whose page got a new actor meanwhile goes again
+    const attempt = (r: StagedUpload) =>
+      [r.reservationId, ...r.documents.map((d) => `${d.id} ${d.actorId}`)].join('\n')
     let rounds = 0
     for (;;) {
       if (all && registrationError === null) {
+        let staged: StagedUpload[] = []
         try {
-          const staged = (await ownUploads()).filter((r) => r.state === 'staged')
-          staged.forEach((r) => tried.add(r.reservationId))
-          if (staged.length > 0) await registerStaged()
+          staged = (await ownUploads()).filter((r) => r.state === 'staged')
+          staged.forEach((r) => tried.add(attempt(r)))
+          // a file sent just now under another name may be due: a page that links to it got a new
+          // actor while it was on its way
+          if (staged.length > 0 || dueItems().length > 0) await registerStaged()
         } catch (error) {
           if (error instanceof ApiError && error.isNetworkError) return 'offline'
           // the registered files still go
           registrationError = error
           console.warn('mkdocseditor: registering the new files failed', error)
-          options.registrationFailed?.(error)
+          // due items are only links to correct: the user waits for no file
+          if (staged.length > 0) options.registrationFailed?.(error)
         }
       }
       const next = (await ownUploads())
@@ -703,7 +956,7 @@ export async function runUploads(options: RunOptions = {}): Promise<RunOutcome> 
         .sort(sendOrder)[0]
       if (!next) {
         const fresh = (await ownUploads()).some(
-          (r) => r.state === 'staged' && !tried.has(r.reservationId),
+          (r) => r.state === 'staged' && !tried.has(attempt(r)),
         )
         if (all && registrationError === null && fresh && ++rounds <= MAX_REGISTRATION_ROUNDS)
           continue
@@ -749,7 +1002,8 @@ function outcomeOf(error: unknown): RunOutcome {
 
 /**
  * Try again: a rejected file is registered anew. A file whose registration belongs to another
- * account, or whose bytes differ from what the server has under it, gets a new reservation id.
+ * account, or whose bytes differ from what the server has under it, gets a new reservation id. One
+ * whose own page is gone goes with the other pages that link to it, when there are any.
  */
 export async function retryUpload(reservationId: string): Promise<void> {
   const queue = uploadQueue()
@@ -770,6 +1024,10 @@ export async function retryUpload(reservationId: string): Promise<void> {
             reason: undefined,
             message: undefined,
             dismissed: undefined,
+            // the pages it was added to are gone, but others link to it
+            ...(r.reason === 'page-deleted' && r.linked?.length
+              ? { documents: r.linked, linked: undefined }
+              : {}),
           }
         : null,
     )
@@ -813,6 +1071,7 @@ async function stageCopy(
         dismissed: undefined,
         finalId: undefined,
         finalPath: undefined,
+        namedAt: undefined,
         keptBoth: undefined,
         recreated: undefined,
         notice: undefined,
@@ -930,7 +1189,7 @@ export async function adoptReservations(
     await update(record.reservationId, (r) => {
       if (r.state === 'cancelled' || r.state === 'done') return null
       changed = true
-      return { finalPath: known.path, finalId: known.id }
+      return { ...named(r, known.path), finalId: known.id }
     })
   }
   return changed
@@ -992,6 +1251,7 @@ export async function useMineInPages(
         dismissed: undefined,
         finalId: undefined,
         finalPath: undefined,
+        namedAt: undefined,
         keptBoth: undefined,
         recreated: undefined,
         notice: undefined,

@@ -61,4 +61,21 @@ describe('UploadNotices', () => {
     expect(useUploadsStore().records.map((r) => r.reservationId)).toEqual(['quota', 'verwaist'])
     wrapper.unmount()
   })
+
+  it('offers to try again when another page links to a file whose own page is gone', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    setApiClient(new ApiClient({ baseUrl: 'http://b', fetchFn: createFetchMock({}).fetchFn }))
+    await rejected('verlinkt', 'page-deleted')
+    await uploadQueue().patch('verlinkt', { linked: [{ id: 'd-2', actorId: 'b-2' }] })
+    const { wrapper } = await mountWithPlugins(UploadNotices, { pinia })
+    await useUploadsStore().refresh()
+    await flushPromises()
+    const notice = wrapper
+      .findAll('[data-testid="upload-notice"]')
+      .find((n) => n.text().includes('verlinkt.jpg'))!
+    expect(notice.text()).toContain('is gone, but another page links to it.')
+    expect(notice.find('[data-testid="upload-notice-retry"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

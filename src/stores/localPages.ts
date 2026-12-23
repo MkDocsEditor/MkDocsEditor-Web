@@ -3,6 +3,7 @@ import { computed, shallowRef, watch } from 'vue'
 
 import { ApiError } from '@/api'
 import { newPageText } from '@/markdown/frontMatter'
+import { MessageError } from '@/services/messageError'
 import type { LocalTreeItem } from '@/services/treeIndex'
 import { useAuthStore } from '@/stores/auth'
 import { useLiveStore } from '@/stores/live'
@@ -12,29 +13,38 @@ import { useTreeStore } from '@/stores/tree'
 import { useUploadsStore } from '@/stores/uploads'
 import { downloadText } from '@/services/clipboard'
 import {
+  NAME_REASONS,
   cleanUpPages,
   createLocalFolder,
   createLocalPage,
+  discardForeignPages,
   discardPage,
+  foreignPages,
   isUnsent,
   localPageText,
   onPages,
   ownPages,
+  renamePage,
   retryPage,
+  reviveRestored,
   setPageContext,
 } from '@/sync/localPages'
 import type { DiscardOutcome } from '@/sync/localPages'
 import { landedElsewhere, pageQueue } from '@/sync/pageQueue'
 import type { StagedPage } from '@/sync/pageQueue'
-import { sendUnsent } from '@/sync/unsentPages'
-import { registerStaged, reopenGate } from '@/sync/uploads'
+import { retryStuck, sendUnsent, unsentDueIn } from '@/sync/unsentPages'
+import { registerStaged, registerUntilAnswered, reopenGate } from '@/sync/uploads'
 
 /** After a registration that could not reach the server, the next one starts this much later. */
 const RETRY_MS = 60_000
 /** Pages and folders that got a new reservation id go again at once, this often in a run. */
 const MAX_RENEWALS = 5
-/** How soon to look again whether an open page sent its text, or was closed before it did. */
-const UNSENT_BUSY_MS = 2_000
+
+/** The name of an item of this browser, as it is on the server or as it was asked for. */
+export function nameOf(record: StagedPage): string {
+  const path = record.finalPath ?? record.path
+  return (path.split('/').pop() ?? path).replace(/\.md$/i, '')
+}
 
 /** The item of a record, as the tree shows it. */
 export function treeItemOf(record: StagedPage): LocalTreeItem {
@@ -60,6 +70,8 @@ export function treeItemOf(record: StagedPage): LocalTreeItem {
 export const useLocalPagesStore = defineStore('localPages', () => {
   const tree = useTreeStore()
   const records = shallowRef<StagedPage[]>([])
+  /** Pages and folders of other accounts waiting in this browser: only counted. */
+  const foreign = shallowRef<StagedPage[]>([])
   let started = false
   let running: Promise<void> | null = null
   let again = false
@@ -83,6 +95,29 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     ),
   )
 
+  /**
+   * Pages the server had deleted that are back in its tree, restored under their id: they are
+   * registered again, which answers with the page that is there, and later text goes to it.
+   */
+  watch([() => tree.loadedFrom, records], ([loadedFrom, all]) => {
+    const back = all.filter(
+      (r) =>
+        r.type === 'document' &&
+        r.state === 'rejected' &&
+        r.reason === 'page-deleted' &&
+        !r.discarded &&
+        // a tree from before the refusal still has the page
+        (loadedFrom ?? 0) > r.updatedAt &&
+        tree.onServer(r.reservationId),
+    )
+    if (back.length === 0) return
+    void Promise.all(back.map((r) => reviveRestored(r.reservationId)))
+      .then(run)
+      .catch((error: unknown) =>
+        console.warn('mkdocseditor: could not register a restored page again', error),
+      )
+  })
+
   /** Pages the server has without the text typed since they were registered. */
   const unsent = computed(() => new Set(records.value.filter(isUnsent).map((r) => r.reservationId)))
   /**
@@ -98,49 +133,63 @@ export const useLocalPagesStore = defineStore('localPages', () => {
           .map((r) => r.reservationId),
       ]),
   )
+  /** Pages whose latest text the server will not take, with their notice open. */
+  const stuck = computed(() => records.value.filter((r) => r.unsent && r.stuck && !r.stuckClosed))
+
   let sending = false
   let sendTimer: ReturnType<typeof setTimeout> | undefined
-  /** The pages of the last attempt: another one does not wait for its timer. */
-  let tried: ReadonlySet<string> = new Set()
 
-  /** Sends the text of closed pages in `unsent`; `now` also when a later attempt is planned. */
+  /** Sends the text of closed pages that is due; `now` also what is planned for later. */
   function sendLaterText(now = false): void {
-    if (!started || sending || unsent.value.size === 0) return
-    if (sendTimer !== undefined && !now && [...unsent.value].every((id) => tried.has(id))) return
-    // the connection coming back calls again
-    if (!navigator.onLine || useLiveStore().connectionLost) return
+    if (!started || sending) return
     clearTimeout(sendTimer)
-    sendTimer = undefined
+    const wait = unsentDueIn(records.value)
+    // the connection coming back calls again
+    if (wait === null || !navigator.onLine || useLiveStore().connectionLost) return
+    if (wait > 0 && !now) {
+      sendTimer = setTimeout(() => sendLaterText(), wait)
+      return
+    }
     sending = true
-    tried = unsent.value
-    void sendUnsent()
+    void sendUnsent({
+      now,
+      onKept: (record) =>
+        useNotifyStore().push(
+          `The server did not take the latest text of “${nameOf(record)}”. It is kept in this browser: open the page, under “Kept copies”.`,
+          'warning',
+        ),
+    })
       .catch((error: unknown) => {
         console.warn('mkdocseditor: could not send the text of new pages', error)
-        return 'failed' as const
       })
-      .then((left) => {
-        sending = false
-        if (left !== 'none')
-          sendTimer = setTimeout(
-            () => {
-              sendTimer = undefined
-              sendLaterText()
-            },
-            left === 'busy' ? UNSENT_BUSY_MS : RETRY_MS,
-          )
-        return refresh()
-      })
+      .finally(() => (sending = false))
+      .then(refresh)
       .catch((error: unknown) => console.warn('mkdocseditor: could not read the new pages', error))
   }
 
   async function refresh(): Promise<void> {
     records.value = (await ownPages()).sort((a, b) => a.createdAt - b.createdAt)
+    foreign.value = await foreignPages()
     sendLaterText()
   }
 
   /** The record of a page or folder of this browser, by its id. */
   function record(id: string): StagedPage | undefined {
     return records.value.find((r) => r.reservationId === id || r.finalId === id)
+  }
+
+  /** `run` for timers and listeners: a failure is logged, the next event tries again. */
+  function runSoon(): void {
+    run().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not register the new pages', error)
+    })
+  }
+
+  /** `refresh` for listeners: a failure is logged, the next change tries again. */
+  function refreshSoon(): void {
+    refresh().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not read the new pages', error)
+    })
   }
 
   /** Registers what is staged; a call while it runs makes it run once more. */
@@ -170,10 +219,10 @@ export const useLocalPagesStore = defineStore('localPages', () => {
           again = true
         else if (left.length > 0) {
           clearTimeout(retryTimer)
-          retryTimer = setTimeout(() => void run(), RETRY_MS)
+          retryTimer = setTimeout(runSoon, RETRY_MS)
         }
         // files that waited for these pages go now
-        void useUploadsStore().run()
+        useUploadsStore().runSoon()
       } while (again)
     })().finally(() => (running = null))
     return running
@@ -185,21 +234,20 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     for (let i = 0; i < 2 && (tree.loadedFrom ?? 0) < (created.doneAt ?? 0); i++) await tree.load()
   }
 
-  /** Folders that got a new id before the server had them, for routes that name the old one. */
-  const renewedIds = shallowRef<ReadonlyMap<string, string>>(new Map())
-
-  /** The id a route should name instead of `id`: of a folder joined or registered anew. */
+  /**
+   * The id a route should name instead of `id`: of a folder that joined another one, or of a page
+   * or folder that got a new id since, in this tab or another one.
+   */
   function currentId(id: string): string {
-    const renewed = renewedIds.value.get(id)
-    if (renewed !== undefined) return currentId(renewed)
-    return record(id)?.finalId ?? id
+    const found = record(id) ?? records.value.find((r) => r.formerIds?.includes(id))
+    return found?.finalId ?? found?.reservationId ?? id
   }
 
   /** Starts watching the queue and registering; once, when the wiki is shown. */
   function start(): void {
     if (started) return
     started = true
-    pageQueue().onChange(() => void refresh())
+    pageQueue().onChange(refreshSoon)
     setPageContext({
       pathOf: (id) => tree.path(id) || undefined,
       connectionLost: () => useLiveStore().connectionLost,
@@ -213,22 +261,21 @@ export const useLocalPagesStore = defineStore('localPages', () => {
           })
       },
       renewed: (oldId, newId) => {
-        renewedIds.value = new Map(renewedIds.value).set(oldId, newId)
         usePagesStore().moved(oldId, newId)
         // an open page gets its new id from its session, maybe long after the registration
-        if (!running) void run()
+        if (!running) runSoon()
       },
     })
     window.addEventListener('online', () => {
-      void run()
+      runSoon()
       sendLaterText(true)
     })
     // the live connection is back, or another account signed in
     watch(
       () => [useLiveStore().connectionLost, useAuthStore().user?.id] as const,
       ([lost]) => {
-        if (lost) return void refresh()
-        void run()
+        if (lost) return refreshSoon()
+        runSoon()
         sendLaterText(true)
       },
     )
@@ -238,6 +285,9 @@ export const useLocalPagesStore = defineStore('localPages', () => {
       .catch((error: unknown) => console.warn('mkdocseditor: could not clean up new pages', error))
       .then(refresh)
       .then(run)
+      .catch((error: unknown) => {
+        console.warn('mkdocseditor: could not register the new pages', error)
+      })
   }
 
   /**
@@ -259,7 +309,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     usePagesStore().edited(created.reservationId, newPageText(path))
     reopenGate()
     await refresh()
-    void run()
+    runSoon()
     return created.reservationId
   }
 
@@ -269,7 +319,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     const created = await createLocalFolder(path)
     reopenGate()
     await refresh()
-    void run()
+    runSoon()
     return created.reservationId
   }
 
@@ -278,17 +328,57 @@ export const useLocalPagesStore = defineStore('localPages', () => {
     await retryPage(id)
     reopenGate()
     await refresh()
-    void run()
+    runSoon()
   }
 
-  /** Saves the text of a refused page as a file. */
+  /** Whether another name can help a refused page or folder. */
+  function canRename(refused: { state: string; reason?: string }): boolean {
+    return refused.state === 'rejected' && NAME_REASONS.includes(refused.reason ?? '')
+  }
+
+  /** Gives a page or folder the server refused for its name another one, and registers it again. */
+  async function rename(id: string, name: string): Promise<void> {
+    await renamePage(id, name)
+    reopenGate()
+    await refresh()
+    runSoon()
+    // files in a renamed folder
+    await useUploadsStore().refresh()
+  }
+
+  /** Drops the pages and folders other accounts left in this browser. */
+  async function discardForeign(): Promise<void> {
+    await discardForeignPages(foreign.value)
+    await refresh()
+  }
+
+  /** "Try again" for a page whose latest text the server did not take. */
+  async function sendStuck(id: string): Promise<void> {
+    await retryStuck(id)
+    await refresh()
+  }
+
+  /** Closes the notice of such a page: it stays marked, and its text in this browser. */
+  async function closeStuck(id: string): Promise<void> {
+    await pageQueue().patch(id, { stuckClosed: true })
+    await refresh()
+  }
+
+  /** Saves the text of a refused page, or of one the server lacks the latest text of, as a file. */
   async function saveAsFile(record: StagedPage): Promise<void> {
-    const text = await localPageText(record.reservationId)
-    if (text === null) {
-      useNotifyStore().error(new Error('The page is not in this browser any more.'))
+    let text: string | null
+    try {
+      text = await localPageText(record.reservationId)
+    } catch (error) {
+      console.warn(`mkdocseditor: could not read the new page ${record.reservationId}`, error)
+      useNotifyStore().error(new Error('This browser cannot read the text of the page now.'))
       return
     }
-    downloadText(record.path.split('/').pop() ?? record.path, text)
+    if (text === null) {
+      useNotifyStore().error(new MessageError('The page is not in this browser any more.'))
+      return
+    }
+    downloadText(`${nameOf(record)}.md`, text)
   }
 
   /**
@@ -305,7 +395,7 @@ export const useLocalPagesStore = defineStore('localPages', () => {
    * and the server cannot be asked whether it has it.
    */
   async function discard(id: string): Promise<DiscardOutcome> {
-    const outcome = await discardPage(id, () => registerStaged())
+    const outcome = await discardPage(id, registerUntilAnswered)
     await refresh()
     if (outcome.kind === 'exists') {
       const where = outcome.record.finalPath ?? outcome.record.path
@@ -316,9 +406,16 @@ export const useLocalPagesStore = defineStore('localPages', () => {
 
   return {
     records,
+    foreign,
+    discardForeign,
+    canRename,
+    rename,
     notices,
     keptBoth,
     incomplete,
+    stuck,
+    sendStuck,
+    closeStuck,
     record,
     currentId,
     saveAsFile,

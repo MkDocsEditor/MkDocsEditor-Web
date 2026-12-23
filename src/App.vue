@@ -43,7 +43,6 @@ import SearchDialog from '@/components/tree/SearchDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { signOut, unsyncedAtSignOut } from '@/stores/signOut'
 import { roleLabel } from '@/services/accountRules'
-import { followMovedRoute } from '@/composables/useMovedRedirect'
 import { preloadAutomerge } from '@/sync/automerge'
 import { useAuthStore } from '@/stores/auth'
 import { useFeedAudiencesStore } from '@/stores/feedAudiences'
@@ -58,10 +57,12 @@ import { useMoveStore } from '@/stores/move'
 import { describeError, useNotifyStore } from '@/stores/notify'
 import { useTreeStore } from '@/stores/tree'
 import { useUploadsStore } from '@/stores/uploads'
+import { useForeignItemsStore } from '@/stores/foreignItems'
 
 const auth = useAuthStore()
 const qr = useQrStore()
 const uploads = useUploadsStore()
+const foreign = useForeignItemsStore()
 // the menu has "QR codes" on a server with them
 watch(
   () => auth.isLoggedIn,
@@ -156,7 +157,10 @@ const pages = usePagesStore()
 watch(
   () => tree.root,
   (root) => {
-    if (root) void pages.sync()
+    if (!root) return
+    pages.sync().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not update the pages for the search', error)
+    })
   },
 )
 watch(
@@ -190,7 +194,11 @@ let preloadTimer: ReturnType<typeof setTimeout> | undefined
 
 function preloadEditor(): void {
   // only fetched: Automerge starts with the first page
-  Promise.all([preloadAutomerge(), import('@/views/DocumentView.vue')]).catch((error: unknown) =>
+  Promise.all([
+    preloadAutomerge(),
+    import('@/views/DocumentView.vue'),
+    import('@/services/printPage').then(({ preloadPrintFonts }) => preloadPrintFonts()),
+  ]).catch((error: unknown) =>
     console.warn('mkdocseditor: could not load the editor for offline use', error),
   )
 }
@@ -226,18 +234,6 @@ watch(pendingRequests, (pending, before) => {
     'Show',
     () => void router.push({ name: 'settings', params: { section: 'requests' } }),
   )
-})
-
-const stopFollowing = live.onItemsMoved((moves) => followMovedRoute(router, moves))
-// expanded folders keep their state under their new ids
-const stopRekeying = live.onItemsMoved((moves) => {
-  for (const m of moves) {
-    if (m.type === 'section' && opened.delete(m.oldId)) opened.add(m.newId)
-  }
-})
-onBeforeUnmount(() => {
-  stopFollowing()
-  stopRekeying()
 })
 
 // Dropping a tree item on "Wiki" moves it to the top folder.
@@ -500,18 +496,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         </template>
       </v-alert>
       <v-alert
-        v-if="showWiki && uploads.foreignText && !foreignDismissed"
+        v-if="showWiki && foreign.text && !foreignDismissed"
         type="info"
         variant="tonal"
         density="compact"
         class="ma-4"
         closable
-        :text="uploads.foreignText"
-        data-testid="foreign-uploads"
+        :text="foreign.text"
+        data-testid="foreign-items"
         @click:close="foreignDismissed = true"
       >
         <template #append>
-          <v-btn variant="text" @click="uploads.discarding = true">Discard…</v-btn>
+          <v-btn variant="text" @click="foreign.discarding = true">Discard…</v-btn>
         </template>
       </v-alert>
       <v-alert

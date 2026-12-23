@@ -48,10 +48,18 @@ const auth = useAuthStore()
 const uploads = useUploadsStore()
 /** Moves, renames and deletes of pages and folders need the server (`docs/offline-resources.md` section 15). */
 const offline = computed(() => uploads.serverUnreachable())
+const replaceBlocked = computed(() =>
+  props.item.type === 'resource' ? uploads.replaceBlocked(props.item) : undefined,
+)
 const NEEDS_SERVER = 'Needs a connection to the server'
 const localPages = useLocalPagesStore()
 /** A page or folder of this browser the server does not have yet. */
 const local = computed(() => (props.item.type === 'resource' ? undefined : props.item.local))
+
+function renameLocal(reservationId: string): void {
+  const record = localPages.record(reservationId)
+  if (record) actions.renameLocal(record)
+}
 </script>
 
 <template>
@@ -134,6 +142,8 @@ const local = computed(() => (props.item.type === 'resource' ? undefined : props
       v-if="auth.role !== 'reader'"
       :prepend-icon="mdiFileReplaceOutline"
       title="Replace with a new version…"
+      :disabled="!!replaceBlocked"
+      :subtitle="replaceBlocked"
       data-testid="item-replace"
       @click="actions.chooseReplacement(item)"
     />
@@ -165,9 +175,10 @@ const local = computed(() => (props.item.type === 'resource' ? undefined : props
     <v-list-item
       :prepend-icon="mdiPencil"
       title="Rename…"
-      disabled
-      subtitle="Not on the server yet"
+      :disabled="!localPages.canRename(local)"
+      :subtitle="localPages.canRename(local) ? undefined : 'Not on the server yet'"
       data-testid="item-rename"
+      @click="renameLocal(local.reservationId)"
     />
     <v-list-item
       :prepend-icon="mdiCloseCircleOutline"

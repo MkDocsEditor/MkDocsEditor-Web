@@ -23,6 +23,7 @@ import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
 import { pendingLabel, placeholderUrl } from '@/services/pendingUploads'
 import { cachedResourceObjectUrl, resourceObjectUrl } from '@/services/resourceUrls'
+import { trimEndOf } from '@/trim'
 
 /** The largest thumbnail of the backend: about 150 dpi across the text width of A4. */
 export const PRINT_THUMBNAIL_SIZE = 1024
@@ -130,6 +131,16 @@ function escapeHtml(text: string): string {
 /** A page in its `article.markdown-preview`, from HTML of `renderForPrint`. */
 function articleHtml(html: string): string {
   return `<article class="markdown-preview">${html}</article>`
+}
+
+/**
+ * Loads the fonts of the print stylesheet into the cache of the browser, which keeps them for good
+ * (`docker/nginx.conf`): a print without a connection has them.
+ */
+export async function preloadPrintFonts(): Promise<void> {
+  const urls = [...printCss.matchAll(/url\(["']?([^"')]+)["']?\)/g)].map((match) => match[1]!)
+  // as fonts, not with `fetch`: the cache may keep the two apart (`Vary: Origin`)
+  await Promise.all(urls.map((url) => new FontFace('print', `url("${url}")`).load()))
 }
 
 /** The document that is printed: pages with the preview's and the print stylesheet. */
@@ -306,7 +317,7 @@ function pictureHooks(
 
 /** The address of this web client, e.g. `https://wiki.example.com`. */
 function webClientUrl(): string {
-  return `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/+$/, '')
+  return trimEndOf(`${window.location.origin}${import.meta.env.BASE_URL}`, '/')
 }
 
 /**

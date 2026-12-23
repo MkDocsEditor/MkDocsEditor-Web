@@ -49,6 +49,34 @@ describe('useFeed', () => {
     await vi.waitFor(() => expect(feed.entries.value.map((e) => e.id)).toEqual(['a', 'c', 'b']))
   })
 
+  it('keeps older entries of the same second, each once', async () => {
+    const entry = (id: string, time: string): FeedEntry => ({ ...at(id, 0), time })
+    const feed = useFeed()
+    const oldest = entry('5', '2026-11-06T10:00:00.123Z')
+    getFeed.mockResolvedValueOnce({ entries: [at('6', 30), oldest], next: 'p2' })
+    await feed.refresh()
+    // the server leaves out zeros at the end of a time
+    const older = [
+      entry('4', '2026-11-06T10:00:00.123Z'),
+      entry('3', '2026-11-06T10:00:00.12Z'),
+      entry('2', '2026-11-06T10:00:00Z'),
+    ]
+    getFeed.mockResolvedValueOnce({ entries: older, next: null })
+    await feed.loadMore()
+
+    getFeed.mockResolvedValueOnce({ entries: [at('7', 40), at('6', 30), oldest], next: 'p2' })
+    await feed.refresh()
+    expect(feed.entries.value.map((e) => e.id)).toEqual(['7', '6', '5', '4', '3', '2'])
+
+    // "4" is on the first page now: not shown a second time
+    getFeed.mockResolvedValueOnce({
+      entries: [at('7', 40), at('6', 30), oldest, older[0]!],
+      next: 'p2',
+    })
+    await feed.refresh()
+    expect(feed.entries.value.map((e) => e.id)).toEqual(['7', '6', '5', '4', '3', '2'])
+  })
+
   it('knows a server without a feed', async () => {
     const feed = useFeed()
     getFeed.mockResolvedValueOnce(null)

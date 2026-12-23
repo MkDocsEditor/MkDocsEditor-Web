@@ -3,13 +3,14 @@ import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import {
   backendRequest,
+  createItem,
   editorText,
   login,
   openEditor,
   testName,
   uploadResource,
-  emptyPage,
 } from './helpers'
+import type { Item } from './helpers'
 
 // a 1x1 PNG
 const PNG = Buffer.from(
@@ -17,24 +18,14 @@ const PNG = Buffer.from(
   'base64',
 )
 
-type Item = { id: string; name: string }
-
-async function create(kind: 'section' | 'document', parent: string, name: string): Promise<Item> {
-  const response = await backendRequest('POST', `/${kind}/`, { parent, name })
-  expect(response.ok).toBe(true)
-  const item = (await response.json()) as Item
-  if (kind === 'document') await emptyPage(item.id)
-  return item
-}
-
 /** A folder with two subfolders: `Alpha/Seite.md` links to things in `Beta`. */
 async function wiki(base: string) {
   const root = (await (await backendRequest('GET', '/section/')).json()) as Item
-  const top = await create('section', root.id, base)
-  const alpha = await create('section', top.id, 'Alpha')
-  const beta = await create('section', top.id, 'Beta')
-  const seite = await create('document', alpha.id, 'Seite')
-  const ziel = await create('document', beta.id, 'Ziel')
+  const top = await createItem('section', root.id, base)
+  const alpha = await createItem('section', top.id, 'Alpha')
+  const beta = await createItem('section', top.id, 'Beta')
+  const seite = await createItem('document', alpha.id, 'Seite')
+  const ziel = await createItem('document', beta.id, 'Ziel')
   return { top, alpha, beta, seite, ziel }
 }
 

@@ -4,13 +4,20 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { ApiError, useApi, useAuthApi } from '@/api'
 import type { Reservation, ReservationDocument, ResourceModel } from '@/api'
 import { formatSize } from '@/services/icons'
+import { MessageError } from '@/services/messageError'
+import { loadedModelFile } from '@/services/models'
 import { pendingLabel } from '@/services/pendingUploads'
+import { openingKeepsBytes } from '@/services/previewBytes'
 import { encodeSegment } from '@/services/linkPath'
 import { plural } from '@/services/names'
 import {
   cachedResourceObjectUrl,
   forgetLocalUrl,
+  holdVersions,
+  isResourceLoaded,
+  objectUrlBlob,
   resourceBlob,
+  resourceVersion,
   seedResourceUrl,
   setLocalBytes,
 } from '@/services/resourceUrls'
@@ -22,6 +29,7 @@ import { useNotifyStore } from '@/stores/notify'
 import { useTransfersStore } from '@/stores/transfers'
 import type { TransferHandle } from '@/stores/transfers'
 import { useTreeStore } from '@/stores/tree'
+import { dueItems } from '@/sync/renamedItems'
 import { onQueueOutdated, sameOwner, uploadQueue } from '@/sync/uploadQueue'
 import type { StagedUpload } from '@/sync/uploadQueue'
 import {
@@ -45,20 +53,29 @@ import {
   stagedBlob,
   useMineInPages,
 } from '@/sync/uploads'
-import { isPlaceholderEpoch } from '@/sync/pageQueue'
 
 /** After a failed run, the next one starts this much later (and on `online`). */
 const RETRY_MS = 60_000
+/** How long a replace waits for the tree, to see whether the file has a newer version. */
+const TREE_TIMEOUT_MS = 10_000
 /** The largest file added offline, when the server's limit is not known: its default. */
 const OFFLINE_MAX_BYTES = 64 * 1024 * 1024
 /** Where the server's last known upload limit is kept, per server, for adding files offline. */
 const LIMIT_KEY = 'mkdocseditor-max-upload-bytes'
 
+/** Offline, a replace needs the file here: it names the version it replaces by its hash. */
+function replaceNeedsFile(resource: ResourceModel): string {
+  const verb = openingKeepsBytes(resource) ? 'Open' : 'Download'
+  return `${verb} the file once while online to replace it offline.`
+}
+
+/** What became of a replace; `failed` told the user why. */
+export type ReplaceOutcome = 'staged' | 'failed' | 'changed'
+
 /** Who inserts the link to the new files: the session of a page. */
 export interface LinkSource {
   documentId: string
   actorId: string
-  epoch: string
   /** The path of the page. */
   path: string
 }
@@ -93,7 +110,9 @@ export function pendingResource(record: StagedUpload): ResourceModel {
       ...(record.mode === 'create' && record.finalPath && record.finalPath !== record.path
         ? {
             requestedPath: record.path,
-            documentIds: record.documents.flatMap((d) => (d.id ? [d.id] : [])),
+            documentIds: [...record.documents, ...(record.linked ?? [])].flatMap((d) =>
+              d.id ? [d.id] : [],
+            ),
           }
         : {}),
     },
@@ -156,8 +175,6 @@ export const useUploadsStore = defineStore('uploads', () => {
   let maxBytes: Promise<number | null> | null = null
   /** The file whose upload the user wants to give up: the confirmation shows while set. */
   const cancelling = ref<ResourceModel | null>(null)
-  /** Whether the confirmation for dropping the files of other accounts shows. */
-  const discarding = ref(false)
 
   /** `GET /reservations/`: the files registered by every browser, this one's too. */
   const reservations = shallowRef<Reservation[]>([])
@@ -272,14 +289,19 @@ export const useUploadsStore = defineStore('uploads', () => {
     // another tab staged a file: this one may hold the runner's lock
     uploadQueue().onChange(
       (remote) =>
-        void refresh().then((fresh) => {
-          if (remote && fresh) void run()
-        }),
+        void refresh()
+          .then((fresh) => {
+            if (remote && fresh) runSoon()
+          })
+          .catch((error: unknown) => {
+            console.warn('mkdocseditor: could not read the new files', error)
+          }),
     )
     onUploads({
       done(record, resource, blob, afterCancel) {
-        // the preview switches to the server's file without downloading it again
-        if (resource && blob) seedResourceUrl(resource, blob)
+        // the preview switches to the server's file without downloading it again; bytes that
+        // opening the file would not keep are not kept here either
+        if (resource && blob && openingKeepsBytes(resource)) seedResourceUrl(resource, blob)
         forgetLocalUrl(record.reservationId)
         if (afterCancel)
           useNotifyStore().push(
@@ -291,7 +313,7 @@ export const useUploadsStore = defineStore('uploads', () => {
       },
     })
     // "Use mine in the pages" is there: the delete of the copy the earlier replace left is queued
-    onReplaced(() => void useDeletesStore().run())
+    onReplaced(() => useDeletesStore().runSoon())
     // a newer version of the app in another tab: this one cannot keep files any more
     let toldOutdated = false
     onQueueOutdated(() => {
@@ -301,10 +323,17 @@ export const useUploadsStore = defineStore('uploads', () => {
         'A newer version of the wiki is open in another tab. Reload this tab to keep adding files.',
       )
     })
-    window.addEventListener('online', () => void run())
+    window.addEventListener('online', runSoon)
+    // the browser can say `online` a moment before the server can be reached
+    watch(
+      () => useLiveStore().connectionLost,
+      (lost) => {
+        if (!lost) runSoon()
+      },
+    )
     // back to this tab: what another tab gave up for lost while this one slept goes on
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') void run()
+      if (document.visibilityState === 'visible') runSoon()
     })
     // another account: its files, and the gate asks the server again
     watch(
@@ -313,7 +342,11 @@ export const useUploadsStore = defineStore('uploads', () => {
         reopenGate()
         reservationsKey = ''
         reservations.value = []
-        void refresh().then(run)
+        void refresh()
+          .then(run)
+          .catch((error: unknown) => {
+            console.warn('mkdocseditor: could not send the files of this account', error)
+          })
         void fetchReservations()
       },
     )
@@ -326,6 +359,7 @@ export const useUploadsStore = defineStore('uploads', () => {
       .catch((error: unknown) => console.warn('mkdocseditor: could not clean up uploads', error))
       .then(refresh)
       .then(run)
+      .catch((error: unknown) => console.warn('mkdocseditor: could not send the new files', error))
     void fetchReservations()
   }
 
@@ -336,6 +370,13 @@ export const useUploadsStore = defineStore('uploads', () => {
     if (key === toldRegistration) return
     toldRegistration = key
     useNotifyStore().error(error, 'The server did not take the new files')
+  }
+
+  /** `run` for timers and listeners: a failure is logged, the next event tries again. */
+  function runSoon(): void {
+    run().catch((error: unknown) => {
+      console.warn('mkdocseditor: could not send the new files', error)
+    })
   }
 
   /** Registers and sends what is waiting; a call while it runs makes it run once more. */
@@ -352,7 +393,9 @@ export const useUploadsStore = defineStore('uploads', () => {
         await reviveLost()
         await refresh()
         const cancels = (await uploadQueue().all()).some((r) => r.state === 'cancelled')
-        if (!cancels && !records.value.some((r) => r.state !== 'rejected')) return
+        const waiting = records.value.some((r) => r.state !== 'rejected')
+        // due: links to a renamed file or page the server still has to correct
+        if (!cancels && !waiting && dueItems().length === 0) return
         let label = ''
         const outcome = await useTransfersStore().track('Uploading', (handle: TransferHandle) =>
           runUploads({
@@ -371,9 +414,14 @@ export const useUploadsStore = defineStore('uploads', () => {
         sent.value = {}
         await refresh()
         if (outcome === 'failed' || outcome === 'offline')
-          retryTimer = setTimeout(() => void run(), RETRY_MS)
+          retryTimer = setTimeout(runSoon, RETRY_MS)
         // another tab sends: once it is done, whatever is left goes from here
-        if (outcome === 'busy') void runnerFree().then(() => run())
+        if (outcome === 'busy')
+          void runnerFree()
+            .then(run)
+            .catch((error: unknown) => {
+              console.warn('mkdocseditor: could not send the files after another tab', error)
+            })
       } while (again)
     })().finally(() => (running = null))
     return running
@@ -435,7 +483,7 @@ export const useUploadsStore = defineStore('uploads', () => {
       const reservationId = crypto.randomUUID()
       if (file.size === 0) {
         notify.error(
-          new Error(`“${file.name}” is empty: there is nothing to upload.`),
+          new MessageError(`“${file.name}” is empty: there is nothing to upload.`),
           'Empty file',
         )
         continue
@@ -443,7 +491,9 @@ export const useUploadsStore = defineStore('uploads', () => {
       // checked before the file is read: a huge one is not loaded for nothing
       if (limit !== null && file.size > limit) {
         notify.error(
-          new Error(`“${file.name}” is larger than the ${formatSize(limit)} the server takes.`),
+          new MessageError(
+            `“${file.name}” is larger than the ${formatSize(limit)} the server takes.`,
+          ),
           'File too large',
         )
         continue
@@ -464,8 +514,6 @@ export const useUploadsStore = defineStore('uploads', () => {
         ? [
             {
               id: link.documentId,
-              // a page of this browser the server does not have yet is named by its id alone
-              ...(isPlaceholderEpoch(link.epoch) ? {} : { epoch: link.epoch }),
               actorId: link.actorId,
               path: link.path,
               ...(sameFolder ? { destination: encodeSegment(name) } : {}),
@@ -500,62 +548,113 @@ export const useUploadsStore = defineStore('uploads', () => {
       created.push(pendingResource(record))
     }
     await refresh()
-    void run()
+    runSoon()
     return created
   }
 
   /**
    * The bytes of the version of a file the user sees, for the base of a replace: from what this
    * tab loaded already, else downloaded. Offline without them, a replace cannot say what it
-   * replaces, so it is refused.
+   * replaces, so it is refused. Null when the server has a newer version than `resource`: a
+   * download gets that one, which the user has not seen.
    */
-  async function currentBytes(resource: ResourceModel): Promise<Blob> {
+  async function currentBytes(resource: ResourceModel): Promise<Blob | null> {
+    const model = loadedModelFile(resource)
+    if (model) return new Blob([model])
     const cached = cachedResourceObjectUrl(resource)
     if (cached) {
       try {
-        return await (await fetch(await cached)).blob()
+        return await objectUrlBlob(await cached)
       } catch (error) {
         console.warn('mkdocseditor: the loaded version of a file is gone, it is downloaded', error)
       }
     }
+    let bytes: Blob
     try {
-      return await resourceBlob(resource)
+      bytes = await resourceBlob(resource)
     } catch (error) {
       if (!(error instanceof ApiError && error.isNetworkError)) throw error
       console.warn('mkdocseditor: could not download the version of a file to replace', error)
-      throw new Error(
-        `This browser does not have the current version of “${resource.name}”, and the server cannot be reached. Open the file once while online to replace it offline.`,
+      throw new MessageError(replaceNeedsFile(resource))
+    }
+    await loadTreeSince(Date.now())
+    const now = tree.get(resource.id)
+    const changed = now?.type === 'resource' && resourceVersion(now) !== resourceVersion(resource)
+    return changed ? null : bytes
+  }
+
+  /** Loads the tree as the server has it after `since`. Rejects when that takes too long. */
+  async function loadTreeSince(since: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new ApiError('The server did not answer in time', 0)),
+        TREE_TIMEOUT_MS,
       )
+    })
+    const load = async () => {
+      // a load that ran already may have asked before: once more then
+      for (let i = 0; i < 2 && (tree.loadedFrom ?? 0) < since; i++) await tree.load()
+    }
+    try {
+      await Promise.race([load(), late])
+    } catch (error) {
+      if (!(error instanceof ApiError && error.isNetworkError)) throw error
+      console.warn('mkdocseditor: could not check for a newer version of a file', error)
+      throw new MessageError('The connection to the server was lost. Try again.')
+    } finally {
+      clearTimeout(timer)
     }
   }
 
   /**
    * Replaces a file with a new version (`docs/offline-resources.md` section 14): staged like any
    * upload, online too, with the hash of the version it replaces. The file keeps its name, id and
-   * links; it shows the new version at once. Resolves with whether it was staged.
+   * links; it shows the new version at once. `changed`: nothing happened, the server has a newer
+   * version than `resource`, which the tree shows now.
    */
-  async function replace(resource: ResourceModel, file: File): Promise<boolean> {
+  async function replace(resource: ResourceModel, file: File): Promise<ReplaceOutcome> {
+    // the version it replaces stays here until its hash is known
+    const release = holdVersions(resource)
+    try {
+      return await stageReplace(resource, file)
+    } finally {
+      release()
+    }
+  }
+
+  async function stageReplace(resource: ResourceModel, file: File): Promise<ReplaceOutcome> {
     const notify = useNotifyStore()
     if (file.size === 0) {
-      notify.error(new Error(`“${file.name}” is empty: there is nothing to upload.`), 'Empty file')
-      return false
+      notify.error(
+        new MessageError(`“${file.name}” is empty: there is nothing to upload.`),
+        'Empty file',
+      )
+      return 'failed'
     }
     const limit = await maxUploadBytes()
     if (limit !== null && file.size > limit) {
       notify.error(
-        new Error(`“${file.name}” is larger than the ${formatSize(limit)} the server takes.`),
+        new MessageError(
+          `“${file.name}” is larger than the ${formatSize(limit)} the server takes.`,
+        ),
         'File too large',
       )
-      return false
+      return 'failed'
     }
     // a replace not on the server yet is taken over: the server only knows the version before it
     const earlier = stagedReplace(resource.id)
     let base: string
     try {
-      base = earlier?.base?.sha256 ?? (await sha256Hex(await currentBytes(resource)))
+      if (earlier?.base) base = earlier.base.sha256
+      else {
+        const bytes = await currentBytes(resource)
+        if (!bytes) return 'changed'
+        base = await sha256Hex(bytes)
+      }
     } catch (error) {
       notify.error(error, `Could not replace “${resource.name}”`)
-      return false
+      return 'failed'
     }
     const offline = serverUnreachable()
     const blob = await shrinkImage(file)
@@ -579,12 +678,22 @@ export const useUploadsStore = defineStore('uploads', () => {
           ? `No room in this browser for the new version of “${resource.name}”`
           : `Could not replace “${resource.name}”`,
       )
-      return false
+      return 'failed'
     }
     if (earlier) await cancel(earlier.reservationId)
     await refresh()
-    void run()
-    return true
+    runSoon()
+    return 'staged'
+  }
+
+  /** Why `resource` cannot be replaced now, or undefined. */
+  function replaceBlocked(resource: ResourceModel): string | undefined {
+    const known =
+      !serverUnreachable() ||
+      stagedReplace(resource.id) !== undefined ||
+      isResourceLoaded(resource) ||
+      loadedModelFile(resource) !== undefined
+    return known ? undefined : replaceNeedsFile(resource)
   }
 
   /**
@@ -622,14 +731,14 @@ export const useUploadsStore = defineStore('uploads', () => {
         useNotifyStore().push('This version is not in this browser any more.')
     } catch (error) {
       console.warn('mkdocseditor: could not use the own version in the pages', error)
-      useNotifyStore().error(
-        error,
-        'Could not use your version',
-        () => void useMine(reservationId, copyPages),
-      )
+      useNotifyStore().error(error, 'Could not use your version', () => {
+        useMine(reservationId, copyPages).catch((failure: unknown) => {
+          console.warn('mkdocseditor: could not read the new files', failure)
+        })
+      })
     }
     await refresh()
-    void run()
+    runSoon()
   }
 
   /**
@@ -659,7 +768,7 @@ export const useUploadsStore = defineStore('uploads', () => {
   async function retry(reservationId: string): Promise<void> {
     await retryUpload(reservationId)
     await refresh()
-    void run()
+    runSoon()
   }
 
   /** Gives a file up; its links stay in the pages. */
@@ -693,12 +802,6 @@ export const useUploadsStore = defineStore('uploads', () => {
       : ''
   }
 
-  /** "2 files of another account are waiting", or ''. */
-  const foreignText = computed(() =>
-    foreign.value.length === 0
-      ? ''
-      : `${plural(foreign.value.length, 'file')} of another account ${foreign.value.length === 1 ? 'is' : 'are'} waiting in this browser.`,
-  )
   /** "1 file for another server is waiting", or ''. It goes once that server is used here. */
   const otherServersText = computed(() =>
     otherServers.value.length === 0
@@ -716,18 +819,18 @@ export const useUploadsStore = defineStore('uploads', () => {
     deleteOwnVersion,
     serverUnreachable,
     stagedReplace,
+    replaceBlocked,
     reservations,
     fetchReservations,
-    foreignText,
     otherServers,
     otherServersText,
     sent,
     label,
     cancelling,
     askCancel: (resource: ResourceModel) => void (cancelling.value = resource),
-    discarding,
     start,
     run,
+    runSoon,
     stage,
     retry,
     cancel,

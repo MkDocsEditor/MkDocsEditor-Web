@@ -1,23 +1,20 @@
 import { expect, test } from './fixtures'
-import { createDocument, login, openEditor, testName, userPage } from './helpers'
-import { BACKEND_URL, USERS } from './ports'
+import { createDocument, login, openEditor, serverFeatures, testName, userPage } from './helpers'
+import { USERS } from './ports'
 
 const LINES = Array.from({ length: 300 }, (_, i) => `Zeile ${i + 1}`).join('\n')
 
 /** Older backends lack this; the backend clone of CI follows its master branch. */
 async function requireJoinPresence(): Promise<void> {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  test.skip(!info.features?.includes('join-presence'), 'the backend has no join-presence')
+  test.skip(!(await serverFeatures()).includes('join-presence'), 'the backend has no join-presence')
 }
 
 /** The backend needs client instances for these. */
 async function requireInstances(): Promise<void> {
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  test.skip(!info.features?.includes('instance-presence'), 'the backend has no instance-presence')
+  test.skip(
+    !(await serverFeatures()).includes('instance-presence'),
+    'the backend has no instance-presence',
+  )
 }
 
 test.describe('following another user', () => {

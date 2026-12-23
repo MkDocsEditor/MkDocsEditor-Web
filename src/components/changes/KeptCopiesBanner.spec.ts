@@ -7,13 +7,15 @@ import { mountWithPlugins } from '@/test/mount'
 import KeptCopiesBanner from './KeptCopiesBanner.vue'
 
 const kept = vi.hoisted(() => ({
-  copies: [] as { key: string; savedAt: number; text: string }[],
+  copies: [] as { key: string; savedAt: number; text: string | null; bytes: Uint8Array }[],
   discarded: [] as string[],
 }))
 
 vi.mock('@/sync/localCopies', () => ({
-  keptCopiesOf: vi.fn(async (id: string) => (id === 'doc' ? [...kept.copies] : [])),
-  discardKeptCopy: vi.fn(async (key: string) => {
+  keptCopiesOf: vi.fn(async (id: string, takesIn?: string) =>
+    id === 'doc' && takesIn !== 'e-2' ? [...kept.copies] : [],
+  ),
+  discardKeptCopy: vi.fn(async (_id: string, key: string) => {
     kept.discarded.push(key)
     kept.copies = kept.copies.filter((c) => c.key !== key)
   }),
@@ -25,6 +27,9 @@ vi.mock('@/services/clipboard', () => ({
     clipboard.copied.push(text)
     return true
   }),
+  downloadBytes: vi.fn((name: string, bytes: Uint8Array) =>
+    clipboard.downloads.push([name, String(bytes)]),
+  ),
   downloadText: vi.fn((name: string, text: string) => clipboard.downloads.push([name, text])),
 }))
 
@@ -34,8 +39,18 @@ const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(sel
 describe('KeptCopiesBanner', () => {
   beforeEach(() => {
     kept.copies = [
-      { key: 'k2', savedAt: Date.UTC(2026, 11, 20, 9, 30), text: 'Neuer\n' },
-      { key: 'k1', savedAt: Date.UTC(2026, 11, 19, 8, 0), text: 'Älter\n' },
+      {
+        key: 'k2',
+        savedAt: Date.UTC(2026, 11, 20, 9, 30),
+        text: 'Neuer\n',
+        bytes: new Uint8Array([2]),
+      },
+      {
+        key: 'k1',
+        savedAt: Date.UTC(2026, 11, 19, 8, 0),
+        text: 'Älter\n',
+        bytes: new Uint8Array([1]),
+      },
     ]
     kept.discarded = []
     clipboard.copied = []
@@ -46,11 +61,35 @@ describe('KeptCopiesBanner', () => {
   })
 
   // reactive: the wrapper's render reads it, so changes reach the banner
-  const props = reactive({ documentId: 'doc', name: 'Rezepte/Kuchen.md', refresh: 0 })
+  const props = reactive({
+    documentId: 'doc',
+    name: 'Rezepte/Kuchen.md',
+    refresh: 0,
+    takesIn: 'e-1' as string | null,
+  })
   const mount = (documentId = 'doc') => {
-    Object.assign(props, { documentId, refresh: 0 })
+    Object.assign(props, { documentId, refresh: 0, takesIn: 'e-1' })
     return mountWithPlugins(KeptCopiesBanner, { props })
   }
+
+  it('offers the bytes of a damaged copy, and nothing that needs its text', async () => {
+    kept.copies = [
+      {
+        key: 'k1',
+        savedAt: Date.UTC(2026, 11, 19, 8, 0),
+        text: null,
+        bytes: new Uint8Array([7, 8]),
+      },
+    ]
+    const { wrapper } = await mount()
+    await flushPromises()
+    expect(q('[data-testid="kept-copy"]')!.textContent).toContain('damaged')
+    expect(q('[data-testid="kept-view"]')).toBeNull()
+    expect(q('[data-testid="kept-copy-text"]')).toBeNull()
+    q('[data-testid="kept-download"]')!.click()
+    expect(clipboard.downloads).toEqual([['Kuchen (damaged 2026-12-19-08-00).automerge', '7,8']])
+    wrapper.unmount()
+  })
 
   it('shows nothing for a page without kept copies', async () => {
     const { wrapper } = await mount('other')
@@ -93,10 +132,27 @@ describe('KeptCopiesBanner', () => {
   it('reads the copies again when the session sets one aside', async () => {
     const { wrapper } = await mount()
     await flushPromises()
-    kept.copies.push({ key: 'k0', savedAt: Date.UTC(2026, 11, 18), text: 'Ganz alt\n' })
+    kept.copies.push({
+      key: 'k0',
+      savedAt: Date.UTC(2026, 11, 18),
+      text: 'Ganz alt\n',
+      bytes: new Uint8Array(),
+    })
     props.refresh++
     await flushPromises()
     expect(all('[data-testid="kept-copy"]')).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  it('leaves the choice of texts that the page takes in to `keptCopiesOf`', async () => {
+    const { wrapper } = await mount()
+    await flushPromises()
+    props.takesIn = 'e-2'
+    await flushPromises()
+    expect(all('[data-testid="kept-copy"]')).toHaveLength(0)
+    props.takesIn = null
+    await flushPromises()
+    expect(all('[data-testid="kept-copy"]')).toHaveLength(2)
     wrapper.unmount()
   })
 

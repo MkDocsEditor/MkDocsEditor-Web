@@ -2,14 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 
 import { useAuthApi } from '@/api'
-import { ROLES } from '@/api/authTypes'
 import type { AccessRequest, CreatedLink, Role } from '@/api'
 import LinkResultDialog from '@/components/admin/LinkResultDialog.vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import LoadError from '@/components/common/LoadError.vue'
 import { useLoad } from '@/composables/useLoad'
-import { roleLabel } from '@/services/accountRules'
+import { INVITE_EXPIRY_CHOICES, ROLE_CHOICES } from '@/services/accountRules'
 import { formatTime } from '@/services/time'
 import { useLiveStore } from '@/stores/live'
 import { useNotifyStore } from '@/stores/notify'
@@ -40,14 +39,6 @@ const role = ref<Role>('editor')
 const hours = ref(168)
 const busy = ref(false)
 const created = ref<CreatedLink | null>(null)
-
-const roleItems = ROLES.map((value) => ({ value, title: roleLabel(value) }))
-const expiryItems = [
-  { value: 24, title: '1 day' },
-  { value: 72, title: '3 days' },
-  { value: 168, title: '7 days' },
-  { value: 720, title: '30 days' },
-]
 
 function startApproving(request: AccessRequest): void {
   role.value = 'editor'
@@ -157,11 +148,11 @@ watch(() => live.pendingAccessRequests, load)
             </p>
             <v-select
               v-model="role"
-              :items="roleItems"
+              :items="ROLE_CHOICES"
               label="Role"
               data-testid="access-request-role"
             />
-            <v-select v-model="hours" :items="expiryItems" label="Invite valid for" />
+            <v-select v-model="hours" :items="INVITE_EXPIRY_CHOICES" label="Invite valid for" />
           </v-card-text>
           <v-card-actions>
             <v-spacer />

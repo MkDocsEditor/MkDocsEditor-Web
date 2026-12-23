@@ -1,20 +1,11 @@
 import { expect, test } from './fixtures'
-import { backendRequest, login, testName, emptyPage } from './helpers'
-
-type Item = { id: string; name: string }
-
-async function create(kind: 'section' | 'document', parent: string, name: string): Promise<Item> {
-  const response = await backendRequest('POST', `/${kind}/`, { parent, name })
-  expect(response.ok).toBe(true)
-  const item = (await response.json()) as Item
-  if (kind === 'document') await emptyPage(item.id)
-  return item
-}
+import { backendRequest, createItem, login, testName } from './helpers'
+import type { Item } from './helpers'
 
 async function folderWithPage(base: string) {
   const root = (await (await backendRequest('GET', '/section/')).json()) as Item
-  const folder = await create('section', root.id, base)
-  const page = await create('document', folder.id, 'Seite')
+  const folder = await createItem('section', root.id, base)
+  const page = await createItem('document', folder.id, 'Seite')
   return { folder, page }
 }
 

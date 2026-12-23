@@ -7,8 +7,8 @@ import type { ResourceModel } from '@/api'
 import CopySvgButton from '@/components/resources/CopySvgButton.vue'
 import ModelPreview from '@/components/resources/ModelPreview.vue'
 import { useDebounced } from '@/composables/useDebounced'
+import { useSvgButton } from '@/composables/useSvgButton'
 import { findReferences } from '@/markdown/references'
-import { isSvg } from '@/services/icons'
 import { isExternalUrl } from '@/services/linkPath'
 import { isModel } from '@/services/models'
 import { pendingLabel, placeholderUrl } from '@/services/pendingUploads'
@@ -241,6 +241,7 @@ async function loadImages(): Promise<void> {
       })
   }
   modelSlots.value = slots
+  svgButton.makeFocusable(container.value?.querySelectorAll('img') ?? [])
   // the pictures kept for links that do not resolve go when their time is up
   if (nextExpiry < Infinity)
     keepTimer = setTimeout(() => void loadImages(), Math.max(0, nextExpiry - Date.now()))
@@ -285,44 +286,13 @@ async function linkPages(): Promise<void> {
 }
 watch([html, () => tree.root], linkPages, { immediate: true })
 
-/** The SVG image under the pointer, with a button to copy it as SVG at its top right corner. */
-const svgImage = shallowRef<{ resource: ResourceModel; top: number; right: number } | null>(null)
-let hoveredImage: HTMLImageElement | null = null
-/** Space between the corner of the image and the button. */
-const BUTTON_INSET = 8
-
-function hideCopySvg(): void {
-  hoveredImage = null
-  svgImage.value = null
-}
-
-function placeCopySvg(): void {
-  const img = hoveredImage
-  const item = img ? tree.get(img.dataset.resourceId ?? '') : undefined
-  if (!img?.isConnected || !outerBox.value || item?.type !== 'resource') return hideCopySvg()
-  const outer = outerBox.value.getBoundingClientRect()
-  const box = img.getBoundingClientRect()
-  if (box.bottom < outer.top || box.top > outer.bottom) return hideCopySvg()
-  svgImage.value = {
-    resource: item,
-    // stays in view while the top of a tall image is scrolled away
-    top: Math.max(box.top, outer.top) - outer.top + BUTTON_INSET,
-    right: outer.right - box.right + BUTTON_INSET,
-  }
-}
-
-function onPointerOver(event: PointerEvent): void {
-  const img = (event.target as HTMLElement).closest<HTMLImageElement>('img[data-resource-id]')
-  const item = img ? tree.get(img.dataset.resourceId ?? '') : undefined
-  if (!img || item?.type !== 'resource' || !isSvg(item)) return hideCopySvg()
-  if (img === hoveredImage) return
-  hoveredImage = img
-  placeCopySvg()
-}
+/** The button to copy an SVG image as SVG at its top right corner. */
+const svgButton = useSvgButton(outerBox, 'markdown-preview__copy-svg')
+const svgImage = svgButton.shown
 
 function onScroll(): void {
   measure(true)
-  if (hoveredImage) placeCopySvg()
+  svgButton.place()
 }
 
 async function onClick(event: MouseEvent): Promise<void> {
@@ -383,7 +353,7 @@ onMounted(() => {
   // also when the pane appears: it grows from nothing
   resizes = new ResizeObserver(() => {
     measure()
-    if (hoveredImage) placeCopySvg()
+    svgButton.place()
   })
   if (container.value) resizes.observe(container.value)
 })
@@ -413,7 +383,7 @@ function applyPendingAnchor(): void {
 watch(html, () =>
   nextTick(() => {
     // the image under the pointer was rendered again: the next pointer move finds the new one
-    if (hoveredImage && !hoveredImage.isConnected) hideCopySvg()
+    svgButton.place()
     // the new text moved the blocks: the place of the editor is somewhere else now
     showAnchor()
     applyPendingAnchor()
@@ -510,14 +480,21 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="outerBox" class="markdown-preview-frame" @mouseleave="hideCopySvg">
+  <div
+    ref="outerBox"
+    class="markdown-preview-frame"
+    @mouseleave="svgButton.onPointerLeave"
+    @focusin="svgButton.onFocusIn"
+    @focusout="svgButton.onFocusOut"
+  >
     <!-- eslint-disable vue/no-v-html -- the HTML is sanitized with DOMPurify in renderMarkdown -->
     <article
       ref="container"
       class="markdown-preview"
       data-testid="markdown-preview"
       @click="onClick"
-      @pointerover="onPointerOver"
+      @pointerover="svgButton.onPointerOver"
+      @keydown="svgButton.onPageKeydown"
       @scroll.passive="onScroll"
       v-html="html"
     />
@@ -537,6 +514,7 @@ defineExpose({
       :resource="svgImage.resource"
       class="markdown-preview__copy-svg"
       :style="{ top: `${svgImage.top}px`, right: `${svgImage.right}px` }"
+      @keydown="svgButton.onButtonKeydown"
     />
   </div>
 </template>

@@ -28,12 +28,17 @@ export async function login(page: Page, user: User = E2E_USER): Promise<void> {
  */
 export async function skipPasskeyStep(page: Page): Promise<void> {
   const title = page.getByTestId('dashboard-title')
+  await skipWelcome(page, () => expect(title).toBeVisible({ timeout: 1000 }))
+}
+
+/** Skips the steps of the welcome page until `arrived` passes. */
+export async function skipWelcome(page: Page, arrived: () => Promise<void>): Promise<void> {
   const later = page.getByTestId('passkey-step-later')
   const notNow = page.getByTestId('android-hint-dismiss')
   await expect(async () => {
     if (await later.isVisible()) await later.click()
     if (await notNow.isVisible()) await notNow.click()
-    await expect(title).toBeVisible({ timeout: 1000 })
+    await arrived()
   }).toPass({ timeout: 15_000 })
 }
 
@@ -112,6 +117,14 @@ export async function backendRequest(
   return response
 }
 
+/** What the backend can do, as it says itself; older ones lack some of it. */
+export async function serverFeatures(): Promise<string[]> {
+  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
+    features?: string[]
+  }
+  return info.features ?? []
+}
+
 /**
  * A name that is unique per browser project and attempt, so a retry does not collide with what
  * the failed attempt left in the shared test wiki.
@@ -137,6 +150,21 @@ export async function createDocument(
   const doc = (await response.json()) as { id: string }
   if (!frontMatter) await emptyPage(doc.id)
   return doc.id
+}
+
+export type Item = { id: string; name: string }
+
+/** Creates a folder or an empty page in the folder `parent` over REST. */
+export async function createItem(
+  kind: 'section' | 'document',
+  parent: string,
+  name: string,
+): Promise<Item> {
+  const response = await backendRequest('POST', `/${kind}/`, { parent, name })
+  expect(response.ok).toBe(true)
+  const item = (await response.json()) as Item
+  if (kind === 'document') await emptyPage(item.id)
+  return item
 }
 
 /**
@@ -182,11 +210,45 @@ export function editorText(page: Page): Promise<string> {
   )
 }
 
+/**
+ * Waits until the app has loaded what it needs to create a page without a connection (`App.vue`, in
+ * the background): the `needed` chunks, and the scripts and styles they need themselves.
+ */
+export async function editorLoaded(page: Page, needed = ['DocumentView', 'wasm']): Promise<void> {
+  await page.waitForFunction(
+    (chunks) => {
+      const loaded = performance.getEntriesByType('resource').map((entry) => entry.name)
+      const links = document.querySelectorAll<HTMLLinkElement>(
+        'link[rel="modulepreload"], link[rel="stylesheet"]',
+      )
+      return (
+        chunks.every((chunk) =>
+          loaded.some((name) => name.includes(chunk) && name.includes('.js')),
+        ) && [...links].every((link) => loaded.includes(link.href))
+      )
+    },
+    needed,
+    { timeout: 30_000 },
+  )
+}
+
 /** Types at the end (or start) of the document. */
 export async function typeAt(page: Page, where: 'start' | 'end', text: string): Promise<void> {
   await page.locator('.cm-content').click()
   await page.keyboard.press(where === 'end' ? 'ControlOrMeta+End' : 'ControlOrMeta+Home')
   await page.keyboard.type(text)
+}
+
+/** Waits until the remote caret stands at its place in the text. It may stay up to half a pixel off. */
+export async function caretRests(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.locator('.cm-remote-caret').evaluate((caret) => {
+        const { e: x, f: y } = new DOMMatrix(getComputedStyle(caret).transform)
+        return Math.max(Math.abs(x), Math.abs(y))
+      }),
+    )
+    .toBeLessThan(0.5)
 }
 
 /** Uploads a file into a folder over REST. */

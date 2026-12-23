@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import type { SyntaxSpan } from '@/composables/syntaxHighlights'
+import type { SyntaxSpan } from '@/editor/syntaxSpans'
 import type { MatchRange } from '@/services/search'
 
 /**

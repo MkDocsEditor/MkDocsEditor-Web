@@ -1,10 +1,15 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+
 import type { Page, Route } from '@playwright/test'
 
+import { MAIN_WIKI } from './backend'
 import { expect, test } from './fixtures'
 import {
   backendRequest,
   createDocument,
   documentContent,
+  editorLoaded,
   editorText,
   login,
   menuAction,
@@ -70,13 +75,8 @@ async function openEntry(page: Page, name: string): Promise<void> {
 }
 
 /** Offline once the app has loaded what it needs to create a page (`App.vue`, in the background). */
-async function goOffline(page: Page): Promise<void> {
-  await page.waitForFunction(() => {
-    const loaded = performance.getEntriesByType('resource').map((entry) => entry.name)
-    return ['DocumentView', 'wasm'].every((chunk) =>
-      loaded.some((name) => name.includes(chunk) && name.includes('.js')),
-    )
-  })
+async function goOffline(page: Page, needed?: string[]): Promise<void> {
+  await editorLoaded(page, needed)
   await page.waitForLoadState('networkidle')
   await page.context().setOffline(true)
 }
@@ -263,6 +263,42 @@ test('a taken name: both pages are kept, links of this browser follow, and the p
     .toBe('[Meine Beete](Beete-2.md)')
 })
 
+test('a link to a new page follows its new name, also when the page with the link moved meanwhile', async ({
+  page,
+}, testInfo) => {
+  const section = await newFolder(testName('Umgezogen', testInfo))
+  const archive = await newFolder('Archiv', section.id)
+  const linking = await createDocument('Plan', { parent: section.id })
+  await login(page)
+  await page.goto(`/section/${section.id}`)
+  await openEntry(page, 'Plan')
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(state(page)).toHaveAttribute('title', 'Saved', { timeout: 30_000 })
+  await goOffline(page)
+  await expect(state(page)).toHaveAttribute('title', /Offline/, { timeout: 20_000 })
+  await typeAt(page, 'end', '[Meine Beete](Beete.md)')
+  await page.goBack()
+  await createPage(page, 'Beete')
+  // older than a moment: links to it are looked for
+  await page.waitForTimeout(5_000)
+
+  // meanwhile, someone else takes the name, and moves the page with the link
+  await createDocument('Beete', { parent: section.id })
+  const moved = await backendRequest('POST', '/move/', {
+    type: 'document',
+    id: linking,
+    parent: archive.id,
+  })
+  expect(moved.ok).toBe(true)
+  await goOnline(page)
+
+  await expect(page.getByTestId('kept-both-notice')).toBeVisible({ timeout: 30_000 })
+  await page.goto(`/document/${linking}`)
+  await expect
+    .poll(() => documentContent(linking), { timeout: 30_000 })
+    .toBe('[Meine Beete](../Beete-2.md)')
+})
+
 test('a folder someone else created meanwhile: the folders merge, and the open one follows', async ({
   page,
 }, testInfo) => {
@@ -332,6 +368,11 @@ test('a page deleted on the server before this browser heard of it can be create
   const id = await createPage(page, name)
   await expect.poll(async () => (await rootFolder()).documents.map((d) => d.id)).toContain(id)
   await typeAt(page, 'end', 'Mein Text.')
+  const second = await page.context().newPage()
+  await second.goto(`/document/${id}`)
+  await expect(second.getByTestId('session-message')).toContainText('open in another tab', {
+    timeout: 30_000,
+  })
   expect((await backendRequest('DELETE', `/document/${id}/`)).ok).toBe(true)
 
   await restore()
@@ -346,6 +387,38 @@ test('a page deleted on the server before this browser heard of it can be create
   const newId = idOf(page)
   await expect.poll(() => documentContent(newId)).toBe(`---\ntitle: ${name}\n---\n\nMein Text.`)
   expect(await storedCopyText(page, id)).toBeNull()
+  // so does the other tab
+  await expect(second).toHaveURL(new RegExp(newId))
+  await expect(state(second)).toHaveAttribute('title', 'Saved', { timeout: 30_000 })
+})
+
+test('a page deleted on the server and restored there gets the text typed meanwhile', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Zurueckgeholt', testInfo)
+  await login(page)
+  const restore = await cutRegistrations(page, 'lose-answer')
+  await openFiles(page)
+  const id = await createPage(page, name)
+  await expect.poll(async () => (await rootFolder()).documents.map((d) => d.id)).toContain(id)
+  await typeAt(page, 'end', 'Mein Text.')
+  const file = path.join(MAIN_WIKI, 'docs', `${name}.md`)
+  await expect.poll(() => existsSync(file)).toBe(true)
+  const text = readFileSync(file)
+  expect((await backendRequest('DELETE', `/document/${id}/`)).ok).toBe(true)
+  await restore()
+  await expect(page.getByTestId('local-page-notice')).toContainText('was deleted on the server', {
+    timeout: 30_000,
+  })
+
+  // a restore from a backup: the page gets its old id
+  writeFileSync(file, text)
+  await expect.poll(async () => (await rootFolder()).documents.map((d) => d.id)).toContain(id)
+  await expect(page.getByTestId('local-page-notice')).toHaveCount(0, { timeout: 30_000 })
+  await expect(state(page)).toHaveAttribute('title', 'Saved', { timeout: 30_000 })
+  await expect(page).toHaveURL(new RegExp(id))
+  await expect.poll(() => documentContent(id)).toContain('Mein Text.')
+  expect((await rootFolder()).documents.filter((d) => d.name.startsWith(name))).toHaveLength(1)
 })
 
 test('a second tab only reads a page that is not on the server yet, until the first one closes', async ({
@@ -436,6 +509,36 @@ for (const reload of [false, true]) {
     await expect(page).toHaveURL(new RegExp(`/section/${section.id}$`))
   })
 }
+
+test('a page opened while its text is sent in the background shows that text at once', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Gleichzeitig', testInfo)
+  const section = await newFolder(name)
+  await login(page)
+  const restore = await cutRegistrations(page, 'lose-answer')
+  await page.goto(`/section/${section.id}`)
+  const id = await createPage(page, 'Seite')
+  await expect.poll(async () => (await folder(name))!.documents.map((d) => d.id)).toEqual([id])
+  await typeAt(page, 'end', 'Danach.')
+  await expect.poll(() => storedCopyText(page, id)).toContain('Danach.')
+  await page.goBack()
+  await expect(page.getByTestId('section-title')).toHaveText(name)
+
+  // the session in the background gets no answer
+  const tickets = '**/api/auth/ws-ticket/'
+  const asked = page.waitForRequest(tickets)
+  await page.context().route(tickets, () => undefined)
+  await restore()
+  await asked
+  await openEntry(page, 'Seite')
+  await expect.poll(() => editorText(page), { timeout: 5_000 }).toContain('Danach.')
+
+  await page.context().unroute(tickets)
+  await expect.poll(() => documentContent(id), { timeout: 40_000 }).toContain('Danach.')
+  expect((await documentContent(id)).match(/Danach\./g)).toHaveLength(1)
+  await expect(state(page)).toHaveAttribute('title', 'Saved')
+})
 
 test('text typed while the answer is on its way arrives although the page is closed', async ({
   page,
@@ -528,4 +631,67 @@ test('a refused page stays in the browser, with a notice', async ({ page }, test
   await page.getByTestId('local-page-notice-retry').click()
   await expect(notice).toHaveCount(0)
   await expect.poll(() => documentContent(id), { timeout: 30_000 }).toContain('Trotzdem.')
+})
+
+test('prints a page made offline, before anything was printed', async ({ page }, testInfo) => {
+  const name = testName('Druck offline', testInfo)
+  await page.addInitScript(() => {
+    if (window !== window.top) return
+    // headless Chrome has no dialog
+    const original = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow')!
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+      configurable: true,
+      get(this: HTMLIFrameElement) {
+        const win = original.get!.call(this) as (Window & { print(): void }) | null
+        if (win) win.print = () => void Object.assign(window, { printed: true })
+        return win
+      },
+    })
+  })
+  await login(page)
+  await openFiles(page)
+  await goOffline(page, ['DocumentView', 'wasm', 'printPage'])
+  await createPage(page, name)
+  await typeAt(page, 'end', 'Ohne Netz gedruckt.')
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByTestId('print-document').click()
+  await page.waitForFunction(() => (window as { printed?: boolean }).printed)
+  const printed = await page.locator('[data-testid="print-frame"]').evaluate((iframe) => {
+    const doc = (iframe as HTMLIFrameElement).contentDocument!
+    return {
+      text: doc.querySelector('article.markdown-preview')!.textContent,
+      fonts: [...doc.fonts].map((font) => font.status),
+    }
+  })
+  expect(printed.text).toContain('Ohne Netz gedruckt.')
+  expect(printed.fonts).toContain('loaded')
+  expect(printed.fonts).not.toContain('error')
+})
+
+test('a folder the server refuses for its name gets another one, with the page in it', async ({
+  page,
+}, testInfo) => {
+  const name = testName('Gesperrter Ordner', testInfo)
+  await login(page)
+  await openFiles(page)
+  await goOffline(page)
+  // on the blacklist of the server
+  await create(page, 'section', 'gesperrt')
+  await openEntry(page, 'gesperrt')
+  const id = await createPage(page, 'Seite')
+  await typeAt(page, 'end', 'Bleibt.')
+  await expect.poll(() => storedCopyText(page, id)).toContain('Bleibt.')
+  await goOnline(page)
+
+  const notice = page.getByTestId('local-page-notice').filter({ hasText: 'folder “gesperrt”' })
+  await expect(notice).toBeVisible({ timeout: 30_000 })
+  await notice.getByTestId('local-page-notice-rename').click()
+  await page.getByTestId('name-input').locator('input').fill(name)
+  await page.getByTestId('name-confirm').click()
+  await expect(page.getByTestId('local-page-notice')).toHaveCount(0)
+  await expect
+    .poll(async () => (await folder(name))?.documents.map((d) => d.id), { timeout: 30_000 })
+    .toEqual([id])
+  await expect.poll(() => documentContent(id), { timeout: 30_000 }).toContain('Bleibt.')
+  await expect(state(page)).toHaveAttribute('title', 'Saved', { timeout: 30_000 })
 })

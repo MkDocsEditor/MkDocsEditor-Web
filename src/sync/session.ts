@@ -1,7 +1,9 @@
-import DiffMatchPatch, { DIFF_DELETE, DIFF_EQUAL } from 'diff-match-patch'
+import DiffMatchPatch, { DIFF_DELETE, DIFF_EQUAL, DIFF_INSERT } from 'diff-match-patch'
+import type { Diff } from 'diff-match-patch'
 import type { Ref } from 'vue'
 
 import type { AgentInfo } from './protocol'
+import { tokensOf } from './words'
 
 /**
  * The contract between the editor and a sync implementation.
@@ -131,8 +133,24 @@ export interface SessionStatus {
   unsynced: boolean
   /** Human readable reason for `closed`, `offline` or a read-only state. */
   message?: string
+  /**
+   * Why a `closed` session will not connect again, where the server decided it: the page is gone,
+   * its changes are too large, or the server does not take this connection.
+   */
+  failure?: 'deleted' | 'too-large' | 'refused'
+  /** The copy in this browser cannot be read now: it may have edits the server does not have. */
+  unreadable?: boolean
+  /** What is typed here does not outlive this tab until the server has it. */
+  onlyInTab?: boolean
   /** Counts the copies this session set aside ("Kept copies"); changes with every one. */
   keptVersion?: number
+  /** Changes when a tab left text beside the copy of the page, or when such text is gone. */
+  leftTexts?: number
+  /**
+   * The epoch of texts beside the copy that still come into the page; null when it may take none (it
+   * is read-only, or its copy cannot be read, for example), undefined while that is not known.
+   */
+  takesIn?: string | null
 }
 
 export interface DocumentSession {
@@ -159,9 +177,9 @@ export interface DocumentSession {
   sharedRevision(): string | null
   /**
    * Who inserts text here, for a file whose link goes into the page (`POST /reservations/`): the
-   * page's id and epoch and this session's actor. Null before the first sync.
+   * page's id and this session's actor. Null before the first sync.
    */
-  linkSource(): { documentId: string; actorId: string; epoch: string } | null
+  linkSource(): { documentId: string; actorId: string } | null
   /** Applies edits made in the local editor. */
   applyLocalChanges(changes: readonly TextChange[]): void
   /**
@@ -186,6 +204,8 @@ export interface DocumentSession {
   ): () => void
   /** Closes the connection. Unsynced edits stay persisted by implementations that support it. */
   close(): void
+  /** Resolves once the closed session wrote its stored copy and gave it up. */
+  readonly released?: Promise<void>
 }
 
 /** Applies a list of sequential changes to a string. */
@@ -197,6 +217,9 @@ export function applyChanges(text: string, changes: readonly TextChange[]): stri
   return result
 }
 
+/** How long the diff for a merge may compare the characters of changed lines. */
+const MERGE_SECONDS = 2
+
 /**
  * The changes turning `before` into `after`, as sequential TextChanges: only the parts that differ,
  * each on its own, so that a caret in text that stayed keeps its place, and one in a changed word
@@ -205,29 +228,172 @@ export function applyChanges(text: string, changes: readonly TextChange[]): stri
  * whole words where that reads better). Never splits a UTF-16 surrogate pair.
  */
 export function diffText(before: string, after: string): TextChange[] {
-  if (before === after) return []
-  const dmp = new DiffMatchPatch()
   // on a huge text, a coarser diff rather than a long wait
-  dmp.Diff_Timeout = 0.5
+  return diffWithin(0.5, before, after)
+}
+
+function diffWithin(seconds: number, before: string, after: string): TextChange[] {
+  if (before === after) return []
+  return changesOf(diffsWithin(seconds, before, after), before, after)
+}
+
+function diffsWithin(seconds: number, before: string, after: string): Diff[] {
+  const dmp = new DiffMatchPatch()
+  dmp.Diff_Timeout = seconds
   const diffs = dmp.diff_main(before, after)
   dmp.diff_cleanupSemantic(diffs)
-  // the parts that differ, by where they are in both texts
-  const hunks: { fromA: number; toA: number; fromB: number; toB: number }[] = []
+  return diffs
+}
+
+/** The most words (and other characters) that `onlyInserts` compares. */
+const MAX_INSERTED = 5000
+
+const hasRemoved = (diffs: readonly Diff[]) => diffs.some(([op]) => op === DIFF_DELETE)
+
+/**
+ * The diff of two texts when all words of `before` are in `after`, in the same order: then text was
+ * only added, and no word counts as removed. Null when that is not so, or too much was added.
+ */
+export function onlyInserts(before: string, after: string): Diff[] | null {
+  const old = tokensOf(before)
+  const now = tokensOf(after)
+  if (now.length - old.length > MAX_INSERTED) return null
+  let found = 0
+  for (const token of now) if (token === old[found]) found++
+  if (found < old.length) return null
+  // one character for each different token
+  const known = [...new Set(now)]
+  if (known.length > 0xffff) return null
+  const codes = new Map(known.map((token, i) => [token, String.fromCharCode(i)]))
+  const encoded = (list: string[]) => list.map((token) => codes.get(token)!).join('')
+  const dmp = new DiffMatchPatch()
+  dmp.Diff_Timeout = 0
+  const diffs = dmp.diff_main(encoded(old), encoded(now), false)
+  if (hasRemoved(diffs)) return null
+  return diffs.flatMap(([op, text], i): Diff[] => {
+    const words = Array.from({ length: text.length }, (_, k) => known[text.charCodeAt(k)]).join('')
+    // a space or a point between two inserts is one that was typed with them
+    const isTyped =
+      op === DIFF_EQUAL && i > 0 && i < diffs.length - 1 && /^[^\p{L}\p{Nd}\p{M}\n]+$/u.test(words)
+    return isTyped
+      ? [
+          [DIFF_DELETE, words],
+          [DIFF_INSERT, words],
+        ]
+      : [[op, words]]
+  })
+}
+
+/** The most changed lines (of both texts) that `lineHunks` compares without a limit on the time. */
+const MAX_UNLIMITED_LINES = 4000
+
+/** The diff of whole lines, which takes as long as it needs without `until`. */
+function lineDiffs(before: string, after: string, until?: number): Diff[] {
+  const dmp = new DiffMatchPatch()
+  dmp.Diff_Timeout = 0
+  const { chars1, chars2, lineArray } = dmp.diff_linesToChars_(before, after)
+  if (until !== undefined) {
+    const same = dmp.diff_commonPrefix(chars1, chars2) + dmp.diff_commonSuffix(chars1, chars2)
+    // with a limit, the library takes a shortcut that can give a longer diff
+    if (chars1.length + chars2.length - 2 * same > MAX_UNLIMITED_LINES) {
+      dmp.Diff_Timeout = Math.max((until - performance.now()) / 1000, 0.001)
+    }
+  }
+  const lines = dmp.diff_main(chars1, chars2, false)
+  dmp.diff_charsToLines_(lines, lineArray)
+  return lines
+}
+
+/** The parts that differ, by lines, or null when they were not found by `until`. */
+export function lineHunks(before: string, after: string, until: number): Hunk[] | null {
+  if (performance.now() > until) return null
+  const diffs = lineDiffs(before, after, until)
+  if (performance.now() > until) return null
+  return hunksOf(diffs.map(([op, text]) => [op, linesOf(text).length]))
+}
+
+/**
+ * Like `diffText`, for a merge, which has to tell the text that stayed from the text that changed:
+ * a line that stayed is never part of a change, also when all around it is new. Takes as long as it
+ * needs for the lines (seconds when no line of a huge page stayed). Changed lines are compared by
+ * characters, each with the one in its place when there are as many as before; they count as changed
+ * as a whole when that takes too long. When all words of a changed part, or of the whole text, are
+ * still there in the same order, no word in it counts as removed (`onlyInserts`).
+ */
+export function diffForMerge(before: string, after: string): TextChange[] {
+  if (before === after) return []
+  const lines = lineDiffs(before, after)
+  const until = performance.now() + MERGE_SECONDS * 1000
+  let diffs: Diff[] = []
+  const compare = (removed: string, added: string) => {
+    const seconds = (until - performance.now()) / 1000
+    if (removed && added && seconds > 0) diffs = diffs.concat(diffsWithin(seconds, removed, added))
+    else {
+      if (removed) diffs.push([DIFF_DELETE, removed])
+      if (added) diffs.push([DIFF_INSERT, added])
+    }
+  }
+  let removed: string[] = []
+  let added: string[] = []
+  const compareLines = () => {
+    const start = diffs.length
+    if (removed.length === added.length) removed.forEach((line, i) => compare(line, added[i]!))
+    else compare(removed.join(''), added.join(''))
+    if (added.length > 0 && hasRemoved(diffs.slice(start))) {
+      const inserts = onlyInserts(removed.join(''), added.join(''))
+      if (inserts) diffs = [...diffs.slice(0, start), ...inserts]
+    }
+    removed = []
+    added = []
+  }
+  for (const [op, text] of lines) {
+    if (op === DIFF_DELETE) removed = removed.concat(linesOf(text))
+    else if (op === DIFF_INSERT) added = added.concat(linesOf(text))
+    else {
+      compareLines()
+      diffs.push([op, text])
+    }
+  }
+  compareLines()
+  // a wrong one of several equal lines may count as the one that stayed
+  const inserts = hasRemoved(diffs) ? onlyInserts(before, after) : null
+  return changesOf(inserts ?? diffs, before, after)
+}
+
+/** The lines of `text`, each with its line break. */
+export const linesOf = (text: string): string[] => (text ? text.split(/(?<=\n)/) : [])
+
+/** A part that differs, by where it is in both texts, in characters or in lines. */
+export interface Hunk {
+  fromA: number
+  toA: number
+  fromB: number
+  toB: number
+}
+
+/** The parts that differ. `diffs` are what stayed and what changed, with the length of each. */
+function hunksOf(diffs: readonly (readonly [op: number, length: number])[]): Hunk[] {
+  const hunks: Hunk[] = []
   let a = 0
   let b = 0
-  for (const [op, text] of diffs) {
+  for (const [op, length] of diffs) {
     if (op === DIFF_EQUAL) {
-      a += text.length
-      b += text.length
+      a += length
+      b += length
       continue
     }
     const last = hunks.at(-1)
     const hunk =
       last && last.toA === a && last.toB === b ? last : { fromA: a, toA: a, fromB: b, toB: b }
     if (hunk !== last) hunks.push(hunk)
-    if (op === DIFF_DELETE) hunk.toA = a += text.length
-    else hunk.toB = b += text.length
+    if (op === DIFF_DELETE) hunk.toA = a += length
+    else hunk.toB = b += length
   }
+  return hunks
+}
+
+export function changesOf(diffs: readonly Diff[], before: string, after: string): TextChange[] {
+  const hunks = hunksOf(diffs.map(([op, text]) => [op, text.length]))
   const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff
   // a pair split at an edge: the whole pair is in the part
   for (const h of hunks) {
@@ -241,7 +407,7 @@ export function diffText(before: string, after: string): TextChange[] {
     }
   }
   // parts that grew into each other are one
-  const merged: typeof hunks = []
+  const merged: Hunk[] = []
   for (const h of hunks) {
     const last = merged.at(-1)
     if (last && h.fromA <= last.toA) {

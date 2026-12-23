@@ -2,12 +2,10 @@ import { defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
 
 import { useApi } from '@/api'
-import type { MovedItem } from '@/api'
 import { connectEvents } from '@/sync/events'
 import type { EventsConnection, OnlineUser } from '@/sync/events'
-import { followMoves, rescueStoredCopies } from '@/sync/moves'
 import type { SocketLike } from '@/sync/socket'
-import { forgetViews, moveView } from '@/sync/viewMemory'
+import { forgetViews } from '@/sync/viewMemory'
 
 import { useTreeStore } from './tree'
 
@@ -36,19 +34,6 @@ export const useLiveStore = defineStore('live', () => {
   let connection: EventsConnection | null = null
   let reloadRunning = false
   let reloadAgain = false
-  const moveListeners = new Set<(moves: MovedItem[]) => void>()
-
-  /** Registers a listener for moved items (to update the route); returns the unregister. */
-  function onItemsMoved(listener: (moves: MovedItem[]) => void): () => void {
-    moveListeners.add(listener)
-    return () => moveListeners.delete(listener)
-  }
-
-  function itemsMoved(moves: MovedItem[]): void {
-    for (const move of moves) if (move.type === 'document') moveView(move.oldId, move.newId)
-    void followMoves(moves)
-    for (const listener of moveListeners) listener(moves)
-  }
 
   /** Reloads the tree; changes arriving during a reload trigger one more. */
   async function reloadTree(): Promise<void> {
@@ -63,11 +48,8 @@ export const useLiveStore = defineStore('live', () => {
         reloadAgain = false
         await tree.load().catch(() => undefined)
       } while (reloadAgain)
-      if (tree.root) {
-        void rescueStoredCopies((id) => tree.get(id) !== undefined)
-        // deleted documents; a move this client missed loses the view of its document
-        forgetViews((id) => tree.get(id) !== undefined)
-      }
+      // of deleted documents
+      if (tree.root) forgetViews((id) => tree.get(id) !== undefined)
     } finally {
       reloadRunning = false
     }
@@ -95,7 +77,6 @@ export const useLiveStore = defineStore('live', () => {
       },
       onSearchHistoryChanged: () => searchHistoryVersion.value++,
       onReservationsChanged: () => reservationsVersion.value++,
-      onItemsMoved: itemsMoved,
       onOnline: (documents) => (online.value = documents),
       onAccessRequests: (pending) => (pendingAccessRequests.value = pending),
       onConnectionChanged: (connected) => {
@@ -136,6 +117,5 @@ export const useLiveStore = defineStore('live', () => {
     stop,
     usersOf,
     reloadTree,
-    onItemsMoved,
   }
 })

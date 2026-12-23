@@ -1,4 +1,5 @@
 import { parseFrontMatter, titleFromPath } from './frontMatter'
+import { atxHeading } from './atxHeading'
 
 /**
  * The name of a page as MkDocs shows it, the same rule as the backend's `title`
@@ -6,7 +7,6 @@ import { parseFrontMatter, titleFromPath } from './frontMatter'
  * heading, else a name made from the file name.
  */
 
-const ATX_H1 = /^ {0,3}#(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/
 const SETEXT_H1 = /^ {0,3}=+[ \t]*$/
 const FENCE = /^ {0,3}(```|~~~)/
 
@@ -24,8 +24,9 @@ export function firstHeading(body: string): string | undefined {
       continue
     }
     if (fence) continue
-    const heading = ATX_H1.exec(line)?.[1]?.trim()
-    if (heading) return heading
+    const heading = atxHeading(line)
+    const text = heading?.level === 1 && heading.text?.trim()
+    if (text) return text
     const above = previous.trim()
     if (SETEXT_H1.test(line) && above && !above.startsWith('#')) return above
     previous = line

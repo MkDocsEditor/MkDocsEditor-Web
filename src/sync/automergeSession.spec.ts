@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '@/api'
 import { toChangeSet } from '@/editor/binding'
@@ -7,9 +7,18 @@ import { FakeSocket, FakeSyncServer } from '@/test/fakeSyncServer'
 import { loadAutomerge } from './automerge'
 import type { Automerge } from './automerge'
 import { createAutomergeSession } from './automergeSession'
+import type { AutomergeSessionOptions } from './automergeSession'
 import { rebaseChanges } from './rebase'
-import { accountStore, keptCopies, memoryStore, refusedCopyId, unownedStore } from './offlineStore'
-import type { OfflineStore } from './offlineStore'
+import type { RebasedPage } from './renamedItems'
+import {
+  accountStore,
+  keptCopies,
+  memoryStore,
+  refusedCopyId,
+  typedCopyId,
+  unownedStore,
+} from './offlineStore'
+import type { OfflineStore, StoredCopy } from './offlineStore'
 import type { DocumentSession, TextChange } from './session'
 import { applyChanges } from './session'
 
@@ -22,6 +31,9 @@ const timing = {
   flushMs: 1,
   presenceMs: 1,
   persistMs: 1,
+  reloadMs: 5,
+  leftTextMs: 5,
+  storeFirstMs: 30_000,
   heartbeatMs: 50,
   // long enough for a busy machine: tests about these timeouts set short ones of their own
   timeoutMs: 30_000,
@@ -42,24 +54,35 @@ afterEach(() => {
 })
 
 /** A client: a session plus a mirror of the editor text built only from emitted changes. */
+interface ClientOptions {
+  documentId?: string
+  onRenamed?: (id: string) => void
+  timing?: Partial<typeof timing>
+  features?: readonly string[]
+  automerge?: typeof Automerge
+  account?: string
+  pathOf?: () => string
+  onActorChanged?: (page: RebasedPage) => void
+  leftText?: AutomergeSessionOptions['leftText']
+}
+
 function client(
   server: FakeSyncServer,
   username: string,
   store: OfflineStore = memoryStore(),
-  options: {
-    documentId?: string
-    onRenamed?: (id: string) => void
-    timing?: Partial<typeof timing>
-    features?: readonly string[]
-  } = {},
+  options: ClientOptions = {},
 ) {
   const session = createAutomergeSession({
     documentId: options.documentId ?? server.documentId,
     onRenamed: options.onRenamed,
+    pathOf: options.pathOf,
+    onActorChanged: options.onActorChanged,
+    leftText: options.leftText,
     features: Promise.resolve(options.features ?? []),
-    automerge: A,
+    automerge: options.automerge ?? A,
     api: server.api(username),
     store,
+    account: options.account,
     createSocket: server.socketFactory,
     timing: { ...timing, ...options.timing },
   })
@@ -281,6 +304,152 @@ describe('Automerge session', () => {
     expect(anna.mirror).toBe(anna.session.getText())
   })
 
+  it('tells the new actor of its unsynced edits, and where the page was when they were made', async () => {
+    const server = new FakeSyncServer(A, 'eins\n')
+    const store = memoryStore()
+    let path = 'Garten/Plan.md'
+    const changed: RebasedPage[] = []
+    const options = {
+      pathOf: () => path,
+      onActorChanged: (page: RebasedPage) => changed.push(page),
+    }
+    const first = client(server, 'anna', store, options)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', '[Beete](Beete.md)')
+    // the tree is loaded again before the page connects, and the user types on
+    path = 'Archiv/Plan.md'
+    const before = Date.now()
+    first.insert('end', '!')
+    first.session.close()
+    await vi.waitFor(async () => expect((await store.get('doc-1'))?.path).toBe('Garten/Plan.md'))
+    const typedAt = (await store.get('doc-1'))!.typedAt!
+    expect(typedAt).toBeGreaterThanOrEqual(before)
+
+    server.offline = false
+    server.restartWithNewEpoch('eins\n')
+    const again = client(server, 'anna', store, options)
+    await online(again)
+    expect(changed).toEqual([
+      {
+        id: 'doc-1',
+        actorId: again.session.linkSource()!.actorId,
+        text: 'eins\n[Beete](Beete.md)!',
+        paths: ['Garten/Plan.md', 'Archiv/Plan.md'],
+        // of the user's edit, not of the rebase
+        typedAt,
+      },
+    ])
+    // once all is synced, the next edits start where the page is now
+    await vi.waitFor(() => expect(again.session.status.value.unsynced).toBe(false))
+    await vi.waitFor(async () => expect((await store.get('doc-1'))?.typedAt).toBeUndefined())
+    again.insert('end', 'x')
+    await vi.waitFor(async () => expect((await store.get('doc-1'))?.path).toBe('Archiv/Plan.md'))
+  })
+
+  it('knows no time for a new actor that took over nothing', async () => {
+    const server = new FakeSyncServer(A, 'eins\n')
+    const changed: RebasedPage[] = []
+    const onActorChanged = (page: RebasedPage) => changed.push(page)
+    const anna = client(server, 'anna', memoryStore(), { onActorChanged })
+    await online(anna)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('offline'))
+    // typed and deleted again
+    anna.insert(0, 'x')
+    anna.edit([{ from: 0, to: 1, insert: '' }])
+    expect(anna.session.status.value.unsynced).toBe(true)
+    server.offline = false
+    server.restartWithNewEpoch('zwei\n')
+    await online(anna)
+    const { actorId } = anna.session.linkSource()!
+    expect(changed).toMatchObject([{ actorId, text: 'zwei\n', typedAt: undefined }])
+  })
+
+  it('keeps the time of the unsynced edits through a second epoch and changes of others', async () => {
+    const server = new FakeSyncServer(A, 'eins\n')
+    const store = memoryStore()
+    const changed: RebasedPage[] = []
+    const options = { onActorChanged: (page: RebasedPage) => changed.push(page) }
+    const first = client(server, 'anna', store, options)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', 'zwei')
+    first.session.close()
+    await first.session.released
+    // typed long ago
+    const typedAt = 1_000
+    await store.put({ ...(await store.get('doc-1'))!, typedAt })
+
+    // the server takes no changes meanwhile, so the edit stays unsynced
+    server.offline = false
+    server.readOnlyUsers.add('anna')
+    server.restartWithNewEpoch('eins\nvon Git\n')
+    const again = client(server, 'anna', store, options)
+    await online(again)
+    server.restartWithNewEpoch('eins\nvon Git\nnoch mehr\n')
+    await vi.waitFor(() => expect(changed).toHaveLength(2))
+    expect(changed.map((page) => page.typedAt)).toEqual([typedAt, typedAt])
+  })
+
+  it('applies an edit once when only its acknowledgement was lost before a new epoch', async () => {
+    const server = new FakeSyncServer(A, 'start\nmore\n')
+    const store = memoryStore()
+    const first = client(server, 'anna', store)
+    await online(first)
+    first.insert('end', 'EARLIER\n')
+    await vi.waitFor(() => expect(server.text).toContain('EARLIER'))
+    await vi.waitFor(() => expect(first.session.status.value.unsynced).toBe(false))
+    // the server takes the next edit, and nothing it answers arrives any more
+    server.connections[0]!.socket.mute()
+    first.insert(5, '\nLAST')
+    await vi.waitFor(() => expect(server.text).toBe('start\nLAST\nmore\nEARLIER\n'))
+    first.session.close()
+    await vi.waitFor(async () => expect(content((await store.get('doc-1'))!)).toContain('LAST'))
+
+    server.restartWithNewEpoch(server.text)
+    const second = client(server, 'anna', store)
+    await online(second)
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    expect(second.session.getText()).toBe('start\nLAST\nmore\nEARLIER\n')
+    expect(second.mirror).toBe(second.session.getText())
+    expect(server.text).toBe('start\nLAST\nmore\nEARLIER\n')
+  })
+
+  it('stores when its actor typed last, also once the server has all', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const first = client(server, 'anna', store)
+    await online(first)
+    const before = Date.now()
+    first.insert(0, 'x')
+    await vi.waitFor(() => expect(first.session.status.value.unsynced).toBe(false))
+    first.session.close()
+    await first.session.released
+    const copy = (await store.get('doc-1'))!
+    expect(copy.typedAt).toBeUndefined()
+    expect(copy.actorTypedAt).toBeGreaterThanOrEqual(before)
+
+    const reopened = async () => {
+      const next = client(server, 'anna', store)
+      await online(next)
+      server.externalEdit((t) => `${t}!`)
+      await vi.waitFor(async () => expect(content((await store.get('doc-1'))!)).toBe(server.text))
+      next.session.close()
+      await next.session.released
+      return (await store.get('doc-1'))!.actorTypedAt
+    }
+    expect(await reopened()).toBe(copy.actorTypedAt)
+    // a record of an older version does not say it
+    await store.put({ ...copy, actorTypedAt: undefined })
+    expect(await reopened()).toBe(Infinity)
+  })
+
   it('leaves a caret in text that stayed at its text when the server starts a new epoch', async () => {
     const server = new FakeSyncServer(A, 'Der erste Satz.\nIn der Mitte.\nDas Ende.\n')
     const anna = client(server, 'anna')
@@ -422,6 +591,22 @@ describe('Automerge session', () => {
     expect(anna.session.getText()).toBe('weg')
     await new Promise((r) => setTimeout(r, 50))
     expect(server.ticketsIssued).toBe(ticketsBefore)
+  })
+
+  it('does not call a page deleted that the server cannot open', async () => {
+    const server = new FakeSyncServer(A, 'da')
+    const anna = client(server, 'anna')
+    await online(anna)
+    // the file on disk is not UTF-8 any more: an error, then the same close code
+    for (const { socket } of server.connections)
+      socket.deliver({ type: 'error', code: 'bad-request', message: 'the file is not valid UTF-8' })
+    await new Promise((r) => setTimeout(r, 5))
+    server.disconnectAll(4004)
+    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('closed'))
+    expect(anna.session.status.value).toMatchObject({ failure: 'refused' })
+    expect(anna.session.status.value.message).not.toContain('deleted')
+    expect(anna.session.status.value.message).toContain('the file is not valid UTF-8')
+    expect(anna.session.getText()).toBe('da')
   })
 
   it('does not reconnect when the server refuses changes as too large, keeping the text', async () => {
@@ -595,25 +780,6 @@ describe('Automerge session: staying connected', () => {
     expect(server.ticketsIssued).toBe(tickets + 1)
   })
 
-  it.each([
-    ['online', 60_000, 1],
-    ['focus', 300, 0],
-  ])('%s right after an attempt ends a long backoff', async (event, retryNowMs, atOnce) => {
-    const server = new FakeSyncServer(A, 'Text')
-    const anna = client(server, 'anna', memoryStore(), {
-      timing: { backoffMs: [60_000], retryNowMs },
-    })
-    await online(anna)
-    server.disconnectAll()
-    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('offline'))
-    const tickets = server.ticketsIssued
-    globalThis.dispatchEvent(new Event(event))
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(server.ticketsIssued).toBe(tickets + atOnce)
-    await online(anna)
-    expect(server.ticketsIssued).toBe(tickets + 1)
-  })
-
   it('a page coming back drops a socket that has been silent too long', async () => {
     const server = new FakeSyncServer(A, 'Text')
     const anna = client(server, 'anna', memoryStore(), {
@@ -771,6 +937,28 @@ describe('Automerge session: answers of the server', () => {
     await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('closed'))
     expect(anna.session.status.value.message).toContain('deleted')
     expect(anna.session.getText()).toBe('weg')
+  })
+
+  it('keeps reconnecting when a proxy answers 404 while the backend restarts', async () => {
+    const server = new FakeSyncServer(A, 'da')
+    const api = server.api('anna')
+    // no code of the backend
+    const getDocument = vi.fn(() => Promise.reject(new ApiError('404 page not found', 404)))
+    const session = createAutomergeSession({
+      documentId: server.documentId,
+      automerge: A,
+      api: { ...api, getDocument },
+      store: memoryStore(),
+      createSocket: server.socketFactory,
+      timing,
+    })
+    sessions.push(session)
+    await vi.waitFor(() => expect(session.status.value.connection).toBe('online'))
+    server.deleted = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(getDocument).toHaveBeenCalled())
+    server.deleted = false
+    await vi.waitFor(() => expect(session.status.value.connection).toBe('online'))
   })
 
   it('keeps reconnecting when the upgrade fails but the page exists', async () => {
@@ -1041,6 +1229,332 @@ describe('Automerge session: sync robustness', () => {
   })
 })
 
+describe('Automerge session: other changes under the numbers of a stored copy', () => {
+  const actors = (doc: Parameters<typeof A.getAllChanges>[0]) => [
+    ...new Set(A.getAllChanges(doc).map((change) => A.decodeChange(change).actor)),
+  ]
+
+  /**
+   * The stored copy from before the last edit of its session, which the server has: the browser
+   * was killed after sending it. `edit` is what the copy got after that, by the same actor.
+   */
+  async function killed(server: FakeSyncServer, store: OfflineStore, edit = '') {
+    const first = client(server, 'anna', store)
+    await online(first)
+    first.insert('end', 'gespeichert\n')
+    await vi.waitFor(() => expect(first.session.status.value.unsynced).toBe(false))
+    await vi.waitFor(async () =>
+      expect((await store.get('doc-1'))?.serverHeads).toEqual(A.getHeads(server.doc)),
+    )
+    const copy = (await store.get('doc-1'))!
+    first.insert('end', 'nur gesendet\n')
+    await vi.waitFor(() => expect(server.text).toContain('nur gesendet'))
+    first.session.close()
+    await first.session.released
+    const doc = A.load<{ content: string }>(copy.bytes, { actor: copy.actorId })
+    const edited = A.change(doc, (d) => A.splice(d, ['content'], 0, 0, edit))
+    const stored = { ...copy, bytes: A.save(edit ? edited : doc), typedAt: 5 }
+    await store.put(stored)
+    return stored
+  }
+
+  /** The text of all stored copies at the moment the server gets `edit`. */
+  function storedWhenSent(server: FakeSyncServer, store: OfflineStore, edit: string) {
+    let stored: Promise<(string | undefined)[]> | undefined
+    const receive = server.receive.bind(server)
+    server.receive = (socket, message) => {
+      receive(socket, message)
+      if (!server.text.includes(edit)) return
+      stored ??= store.keptKeys().then((kept) =>
+        Promise.all(
+          ['doc-1', ...kept].map(async (id) => {
+            const copy = await store.get(id)
+            return copy?.epoch === server.epoch ? content(copy) : undefined
+          }),
+        ),
+      )
+    }
+    return () => vi.waitFor(() => (expect(stored).toBeDefined(), stored!))
+  }
+
+  it.each([
+    ['another document of the same epoch', false],
+    ['a new epoch', true],
+  ])('stores edits that it applied to %s before it sends them', async (_, epoch) => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await killed(server, store, 'offline ')
+    if (epoch) server.restartWithNewEpoch('Neu\nText\ngespeichert\n')
+    const stored = storedWhenSent(server, store, 'offline ')
+    // the usual write comes too late
+    const second = client(server, 'anna', store, { timing: { persistMs: 60_000 } })
+    await online(second)
+    expect(await stored()).toEqual([server.text])
+    expect(server.text.match(/offline/g)).toHaveLength(1)
+  })
+
+  it('stores edits that another tab left of an older epoch before it sends them', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    let blocked = true
+    const gated = { ...store, claim: async (id: string) => (blocked ? null : store.claim(id)) }
+    const old = await killed(server, store, 'offline ')
+    server.restartWithNewEpoch('Neu\nText\ngespeichert\n')
+    const timing = { retryClaimMs: 0, persistMs: 60_000, flushMs: 20 }
+    const second = client(server, 'anna', gated, { timing })
+    await online(second)
+    expect((await store.get('doc-1'))!.epoch).toBe(old.epoch)
+    const stored = storedWhenSent(server, store, 'offline ')
+    blocked = false
+    second.insert('end', 'x')
+    expect((await stored())[0]).toContain('offline ')
+  })
+
+  it('stores edits typed beside the copy before it sends them, when they cannot be merged', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const beside = await killed(server, store, 'offline ')
+    await store.delete('doc-1')
+    // the page itself was stored since, with the edit that the text beside it lacks
+    const first = client(server, 'anna', store)
+    await online(first)
+    first.session.close()
+    await first.session.released
+    const listeners: ((id: string) => void)[] = []
+    const leftText = {
+      announce: () => undefined,
+      onAnnounced: (listener: (id: string) => void) => (listeners.push(listener), () => undefined),
+    }
+    const timing = { persistMs: 60_000 }
+    const second = client(server, 'anna', store, { timing, leftText })
+    await online(second)
+    await new Promise((r) => setTimeout(r, 30))
+    const stored = storedWhenSent(server, store, 'offline ')
+    await store.put({ ...beside, documentId: typedCopyId('doc-1', beside.actorId) })
+    listeners[0]!('doc-1')
+    expect((await stored())[0]).toBe(server.text)
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+  })
+
+  it.each([
+    ['is full', async () => false],
+    ['cannot be written', () => Promise.reject(new Error('disk'))],
+    ['does not answer', () => new Promise<never>(() => undefined)],
+  ])('sends them all the same when the disk %s', async (_, put) => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await killed(server, store, 'offline ')
+    const second = client(server, 'anna', { ...store, put }, { timing: { storeFirstMs: 50 } })
+    await online(second)
+    await vi.waitFor(() => expect(server.text).toContain('offline '))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+  })
+
+  it('takes in all texts beside the copy when the disk does not answer', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const stored = await killed(server, store)
+    const texts = Array.from({ length: 8 }, (_, i) => `Nummer${i} `)
+    for (const [i, text] of texts.entries()) {
+      // each one has another change under the same number
+      const doc = A.load<{ content: string }>(stored.bytes, { actor: stored.actorId })
+      const bytes = A.save(A.change(doc, (d) => A.splice(d, ['content'], 0, 0, text)))
+      await store.put({ ...stored, bytes, documentId: typedCopyId('doc-1', `a${i}`) })
+    }
+    const put = () => new Promise<never>(() => undefined)
+    const second = client(server, 'anna', { ...store, put }, { timing: { storeFirstMs: 50 } })
+    await online(second)
+    await vi.waitFor(() => {
+      for (const text of texts) expect(server.text.split(text)).toHaveLength(2)
+    })
+  })
+
+  it('goes on under a new actor, which it tells, from the first edit', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const stored = await killed(server, store)
+    server.offline = true
+    const second = client(server, 'anna', store)
+    await second.session.ready
+    const { actorId } = second.session.linkSource()!
+    expect(actorId).not.toBe(stored.actorId)
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+
+    second.insert(0, 'offline ')
+    second.insert(0, 'noch ')
+    expect(second.session.linkSource()!.actorId).toBe(actorId)
+    await vi.waitFor(async () => expect((await store.get('doc-1'))!.actorId).toBe(actorId))
+
+    server.offline = false
+    const text = 'noch offline Text\ngespeichert\nnur gesendet\n'
+    await vi.waitFor(() => expect(server.text).toBe(text))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    expect(second.mirror).toBe(text)
+    expect(actors(server.doc)).toContain(actorId)
+    // one connection was enough
+    expect(server.connections).toHaveLength(1)
+    expect(server.connections[0]!.socket.sent[0]).toMatchObject({ epoch: 'epoch-1', actorId })
+  })
+
+  it('keeps the actor of a copy that is only read', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const stored = await killed(server, store)
+    const second = client(server, 'anna', store)
+    await online(second)
+    await vi.waitFor(async () =>
+      expect(content((await store.get('doc-1'))!)).toContain('nur gesendet'),
+    )
+    expect((await store.get('doc-1'))!.actorId).toBe(stored.actorId)
+    expect(server.connections[0]!.socket.sent[0]!.actorId).toBe(stored.actorId)
+  })
+
+  it.each([
+    ['the client', 0],
+    ['the server', 1],
+  ])(
+    'applies the edits of such a copy to the document of the server when %s finds out',
+    async (_, refused) => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      const stored = await killed(server, store, 'offline ')
+      server.refuseSyncs = refused
+      const onActorChanged = vi.fn()
+      const second = client(server, 'anna', store, { onActorChanged })
+      const text = 'offline Text\ngespeichert\nnur gesendet\n'
+      await vi.waitFor(() => expect(server.text).toBe(text))
+      await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+      expect(second.mirror).toBe(text)
+      expect(second.session.status.value).toMatchObject({
+        connection: 'online',
+        message: undefined,
+      })
+      const { actorId } = second.session.linkSource()!
+      expect(actorId).not.toBe(stored.actorId)
+      expect(onActorChanged.mock.calls).toEqual([
+        [expect.objectContaining({ id: 'doc-1', actorId, text, typedAt: 5 })],
+      ])
+      expect(server.connections[0]!.socket.sent[0]!.epoch).toBeUndefined()
+      await vi.waitFor(async () => expect(content((await store.get('doc-1'))!)).toBe(text))
+
+      // it goes on as usual
+      second.insert(0, 'weiter ')
+      await vi.waitFor(() => expect(server.text).toBe(`weiter ${text}`))
+      await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+      // and could do the same again
+      server.refuseSyncs = 1
+      second.insert(0, 'noch ')
+      await vi.waitFor(() => expect(server.text).toBe(`noch weiter ${text}`))
+      await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+      // a new connection is like any other
+      server.disconnectAll()
+      await vi.waitFor(() => expect(server.connections).toHaveLength(1))
+      expect(server.connections[0]!.socket.sent[0]!.epoch).toBe('epoch-1')
+    },
+  )
+
+  it('has edits once that the server took without the copy knowing it', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const stored = await killed(server, store, 'offline ')
+    // only the first text of the page is known to be on the server
+    const doc = A.load<{ content: string }>(stored.bytes)
+    const [first] = A.getAllChanges(doc)
+    await store.put({ ...stored, serverHeads: [A.decodeChange(first!).hash] })
+    const second = client(server, 'anna', store)
+    const text = 'offline Text\ngespeichert\nnur gesendet\n'
+    await vi.waitFor(() => expect(server.text).toBe(text))
+    await vi.waitFor(() => expect(second.mirror).toBe(text))
+  })
+
+  it('keeps such a copy aside, and says so, when nothing tells what the server has of it', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const stored = await killed(server, store, 'offline ')
+    await store.put({ ...stored, serverHeads: ['ff'.repeat(32)] })
+    const second = client(server, 'anna', store)
+    await vi.waitFor(() =>
+      expect(second.session.status.value.message).toMatch(/could not be merged.*Kept copies/),
+    )
+    expect(second.session.getText()).toBe('Text\ngespeichert\nnur gesendet\n')
+    expect(content((await store.get(refusedCopyId('doc-1', stored.actorId)))!)).toBe(
+      'offline Text\ngespeichert\n',
+    )
+  })
+
+  it('shows a reader the page of the server together with such edits', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await killed(server, store, 'offline ')
+    server.readOnlyUsers.add('anna')
+    const second = client(server, 'anna', store)
+    await vi.waitFor(() => expect(second.mirror).toBe('offline Text\ngespeichert\nnur gesendet\n'))
+    await online(second)
+    expect(second.session.status.value).toMatchObject({ readOnly: true, unsynced: true })
+    expect(server.text).not.toContain('offline ')
+  })
+
+  it('stops when the server does not take the edits after that either', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await killed(server, store, 'offline ')
+    server.refuseSyncs = 2
+    const second = client(server, 'anna', store)
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('closed'))
+    expect(second.session.status.value.failure).toBe('refused')
+    expect(server.refuseSyncs).toBe(0)
+    expect(second.session.getText()).toContain('offline ')
+    expect(server.text).not.toContain('offline ')
+  })
+
+  it('stops at once when the server does not take a message without edits', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    server.refuseSyncs = 1
+    const anna = client(server, 'anna')
+    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('closed'))
+    expect(server.ticketsIssued).toBe(1)
+  })
+
+  it('stops at once when the server closes for another reason', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const anna = client(server, 'anna')
+    await online(anna)
+    anna.insert(0, 'x')
+    await vi.waitFor(() => expect(anna.session.status.value.unsynced).toBe(false))
+    server.refusal = 'invalid sync message'
+    server.refuseSyncs = 1
+    anna.insert(0, 'y')
+    await vi.waitFor(() => expect(anna.session.status.value.connection).toBe('closed'))
+    expect(server.ticketsIssued).toBe(1)
+  })
+
+  it('takes in the edits of such a copy that it can read only later', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const stored = await killed(server, store, 'offline ')
+    // it does not know either that the server has the text stored before
+    const [change] = A.getAllChanges(A.load<{ content: string }>(stored.bytes))
+    await store.put({ ...stored, serverHeads: [A.decodeChange(change!).hash] })
+    let broken = true
+    const failing: OfflineStore = {
+      ...store,
+      get: async (id, strict) => {
+        if (!broken) return store.get(id, strict)
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    const second = client(server, 'anna', failing, { timing: { retryClaimMs: 5 } })
+    await online(second)
+    broken = false
+    second.insert('end', 'neu\n')
+    const text = 'offline Text\ngespeichert\nnur gesendet\nneu\n'
+    await vi.waitFor(() => expect(server.text).toBe(text))
+    await vi.waitFor(async () => expect(content((await store.get('doc-1'))!)).toBe(text))
+    expect(second.mirror).toBe(text)
+  })
+})
+
 describe('Automerge session: records without an owner', () => {
   /** A record of an older version under the plain id, with an unsynced edit. */
   async function olderRecord(server: FakeSyncServer, raw: OfflineStore) {
@@ -1058,7 +1572,13 @@ describe('Automerge session: records without an owner', () => {
     return (await raw.get('doc-1'))!
   }
 
-  function open(server: FakeSyncServer, user: string, raw: OfflineStore, documentId?: string) {
+  function open(
+    server: FakeSyncServer,
+    user: string,
+    raw: OfflineStore,
+    documentId?: string,
+    retryClaimMs = timing.retryClaimMs,
+  ) {
     const session = createAutomergeSession({
       documentId: documentId ?? server.documentId,
       automerge: A,
@@ -1066,7 +1586,7 @@ describe('Automerge session: records without an owner', () => {
       store: accountStore(raw, user),
       unowned: unownedStore(raw),
       createSocket: server.socketFactory,
-      timing,
+      timing: { ...timing, retryClaimMs },
     })
     sessions.push(session)
     return session
@@ -1108,6 +1628,172 @@ describe('Automerge session: records without an owner', () => {
     await vi.waitFor(() => expect(server.text).toBe('Hallo\nvon Anna\n'))
     await vi.waitFor(async () => expect(await raw.get('doc-1')).toBeUndefined())
     expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe('Hallo\nvon Anna\n')
+  })
+
+  it('sends its edits of an older epoch once the copy of the account is stored', async () => {
+    const server = new FakeSyncServer(A, 'Hallo\n')
+    const raw = memoryStore()
+    await olderRecord(server, raw)
+    server.restartWithNewEpoch('Neu\nHallo\n')
+    server.offline = false
+    open(server, 'anna', raw)
+    await vi.waitFor(() => expect(server.text).toBe('Neu\nHallo\nvon Anna\n'))
+    expect(content((await accountStore(raw, 'anna').get('doc-1'))!)).toBe(server.text)
+  })
+
+  /** `raw`, whose records without an owner cannot be read until `broken` is false. */
+  function unreadable(raw: OfflineStore) {
+    const state = { broken: true }
+    const failing: OfflineStore = {
+      ...raw,
+      get: async (id, strict) => {
+        if (!state.broken || id !== 'doc-1') return raw.get(id, strict)
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    return { failing, state }
+  }
+
+  it('is not passed over when it cannot be read: a later start takes it', async () => {
+    const server = new FakeSyncServer(A, 'Hallo\n')
+    const raw = memoryStore()
+    const record = await olderRecord(server, raw)
+    server.offline = false
+    const { failing, state } = unreadable(raw)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    const first = open(server, 'anna', failing, undefined, 5)
+    await vi.waitFor(() => expect(first.status.value.connection).toBe('online'))
+    expect(first.status.value.unreadable).toBe(true)
+    state.broken = false
+    // the text of this session is on the server's already: whose record it is cannot be asked
+    first.applyLocalChanges([{ from: 0, to: 0, insert: 'neu ' }])
+    await vi.waitFor(() => expect(server.text).toBe('neu Hallo\n'))
+    await new Promise((r) => setTimeout(r, 30))
+    expect((await raw.get('doc-1'))!.actorId).toBe(record.actorId)
+    expect(await accountStore(raw, 'anna').get('doc-1')).toBeUndefined()
+    expect(first.status.value.unreadable).toBe(true)
+    first.close()
+    await first.released
+
+    open(server, 'anna', failing)
+    await vi.waitFor(() => expect(server.text).toBe('neu Hallo\nvon Anna\n'))
+    error.mockRestore()
+  })
+
+  it('stops saying that it cannot be read once another tab has taken it', async () => {
+    const server = new FakeSyncServer(A, 'Hallo\n')
+    const raw = memoryStore()
+    await olderRecord(server, raw)
+    server.offline = false
+    const { failing, state } = unreadable(raw)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const own = accountStore(raw, 'anna')
+    const first = open(server, 'anna', failing, undefined, 20)
+    await vi.waitFor(() => expect(first.status.value.connection).toBe('online'))
+    state.broken = false
+    // it can be read, but is left to a session that starts with it
+    await new Promise((r) => setTimeout(r, 60))
+    expect(first.status.value.unreadable).toBe(true)
+    await vi.waitFor(async () => expect(await own.claim('doc-1')).not.toBeNull())
+    await vi.waitFor(() => expect(first.status.value.unreadable).toBeUndefined())
+    error.mockRestore()
+  })
+
+  it('is not taken when the server answers while it is loaded a second time', async () => {
+    const server = new FakeSyncServer(A, 'Hallo\n')
+    const raw = memoryStore()
+    const record = await olderRecord(server, raw)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let blocked = true
+    let failures = 0
+    const gated: OfflineStore = {
+      ...raw,
+      claim: async (id) => (blocked && id !== 'doc-1' ? null : raw.claim(id)),
+    }
+    const load = A.load
+    const flaky = {
+      ...A,
+      load: ((bytes: Uint8Array, options: never) => {
+        if (bytes.length === record.bytes.length && failures++ === 0) throw new Error('no memory')
+        return load(bytes, options)
+      }) as typeof A.load,
+    } as typeof Automerge
+    const ben = createAutomergeSession({
+      documentId: 'doc-1',
+      automerge: flaky,
+      api: server.api('ben'),
+      store: accountStore(gated, 'ben'),
+      unowned: unownedStore(gated),
+      createSocket: server.socketFactory,
+      timing: { ...timing, retryClaimMs: 5, reloadMs: 200 },
+    })
+    sessions.push(ben)
+    await new Promise((r) => setTimeout(r, 10))
+    blocked = false
+    await vi.waitFor(() => expect(failures).toBe(1))
+    server.offline = false
+    await vi.waitFor(() => expect(ben.status.value.connection).toBe('online'))
+    expect(failures).toBe(1)
+    await vi.waitFor(() => expect(failures).toBeGreaterThan(1))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(ben.getText()).toBe('Hallo\n')
+    expect(server.text).toBe('Hallo\n')
+    expect((await raw.get('doc-1'))!.actorId).toBe(record.actorId)
+    error.mockRestore()
+    warn.mockRestore()
+  })
+
+  it('takes in what was typed while it could not be read, once its owner is known', async () => {
+    const server = new FakeSyncServer(A, 'Hallo\n')
+    const raw = memoryStore()
+    await olderRecord(server, raw)
+    server.offline = false
+    const { failing } = unreadable(raw)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const first = open(server, 'anna', failing)
+    await vi.waitFor(() => expect(first.status.value.connection).toBe('online'))
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.status.value.connection).toBe('offline'))
+    first.applyLocalChanges([{ from: 0, to: 0, insert: 'neu ' }])
+    first.close()
+    await first.released
+    const own = accountStore(raw, 'anna')
+    expect(await own.keptKeys()).toHaveLength(1)
+
+    // not into the record while only the server can tell whose it is
+    const second = open(server, 'anna', { ...raw, put: async (c) => (await raw.put(c), true) })
+    await second.ready
+    await new Promise((r) => setTimeout(r, 30))
+    expect(second.getText()).toBe('Hallo\nvon Anna\n')
+    second.close()
+    await second.released
+
+    server.offline = false
+    open(server, 'anna', { ...raw, put: async (c) => (await raw.put(c), true) })
+    await vi.waitFor(() => expect(server.text).toBe('neu Hallo\nvon Anna\n'))
+    await vi.waitFor(async () => expect(await own.keptKeys()).toEqual([]))
+    error.mockRestore()
+  })
+
+  it('is taken later by a session that has no text yet', async () => {
+    const server = new FakeSyncServer(A, 'Hallo\n')
+    const raw = memoryStore()
+    await olderRecord(server, raw)
+    const { failing, state } = unreadable(raw)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const anna = open(server, 'anna', failing, undefined, 5)
+    await vi.waitFor(() => expect(anna.status.value.unreadable).toBe(true))
+    state.broken = false
+    await anna.ready
+    expect(anna.getText()).toBe('Hallo\nvon Anna\n')
+    server.offline = false
+    await vi.waitFor(() => expect(server.text).toBe('Hallo\nvon Anna\n'))
+    await vi.waitFor(async () => expect(await raw.get('doc-1')).toBeUndefined())
+    error.mockRestore()
   })
 
   it('is read-only while the server cannot tell whose it is', async () => {
@@ -1186,22 +1872,6 @@ describe('Automerge session: records without an owner', () => {
       })
     })
   }
-
-  it('follows a rename and still ends up with its owner', async () => {
-    const server = new FakeSyncServer(A, 'Hallo\n')
-    const raw = memoryStore()
-    await olderRecord(server, raw)
-    server.offline = false
-    server.rename('doc-2')
-
-    const anna = open(server, 'anna', raw, 'doc-1')
-    await vi.waitFor(() => expect(server.text).toBe('Hallo\nvon Anna\n'))
-    expect(anna.getText()).toBe('Hallo\nvon Anna\n')
-    await vi.waitFor(async () => expect(await raw.get('doc-1')).toBeUndefined())
-    await vi.waitFor(async () =>
-      expect(content((await accountStore(raw, 'anna').get('doc-2'))!)).toBe('Hallo\nvon Anna\n'),
-    )
-  })
 })
 
 describe('Automerge session: failures of the connection', () => {
@@ -1260,40 +1930,6 @@ describe('Automerge session: failures of the connection', () => {
     await new Promise((r) => setTimeout(r, 30))
     expect(server.connections).toHaveLength(1)
   })
-
-  it('waits for the stored copy to follow a rename, also when the socket just drops', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const realClaim = store.claim
-    let allowClaim!: () => void
-    const blocked = new Promise<void>((resolve) => (allowClaim = resolve))
-    store.claim = async (id) => {
-      if (id === 'doc-2') await blocked
-      return realClaim(id)
-    }
-    const anna = client(server, 'anna', store)
-    await online(anna)
-    const socket = server.connections[0]!.socket
-    socket.deliver({ type: 'document-renamed', newDocumentId: 'doc-2' })
-    await new Promise((r) => setTimeout(r, 5))
-    server.oldIds.add('doc-1')
-    server.documentId = 'doc-2'
-    server.disconnectAll(1006)
-
-    await new Promise((r) => setTimeout(r, 50))
-    const tickets = server.ticketsIssued
-    expect(tickets).toBe(1)
-    allowClaim()
-    await online(anna)
-    await vi.waitFor(() =>
-      expect(server.connections[0]?.socket.sent[0]).toMatchObject({
-        type: 'hello',
-        documentId: 'doc-2',
-        epoch: 'epoch-1',
-      }),
-    )
-    await vi.waitFor(async () => expect(await store.keys()).toEqual(['doc-2']))
-  })
 })
 
 describe('Automerge session: read-only state', () => {
@@ -1339,6 +1975,42 @@ describe('Automerge session: stored copy and other tabs', () => {
     release?.()
   })
 
+  it('does not write over offline edits when their copy cannot be read, and sends them later', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const first = client(server, 'anna', store)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', 'nicht verloren\n')
+    first.session.close()
+    await first.session.released
+    server.offline = false
+
+    let broken = true
+    const failing: OfflineStore = {
+      ...store,
+      get: async (id, strict) => {
+        if (!broken) return store.get(id, strict)
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    const second = client(server, 'anna', failing, { timing: { retryClaimMs: 5 } })
+    await online(second)
+    second.insert(0, 'neu ')
+    await vi.waitFor(() => expect(server.text).toBe('neu Text\n'))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(content((await store.get('doc-1'))!)).toContain('nicht verloren')
+
+    broken = false
+    await vi.waitFor(() => expect(server.text).toBe('neu Text\nnicht verloren\n'))
+    await vi.waitFor(async () =>
+      expect(content((await store.get('doc-1'))!)).toBe('neu Text\nnicht verloren\n'),
+    )
+  })
+
   it('a second tab takes over the stored copy when the first one is gone', async () => {
     const server = new FakeSyncServer(A, 'Text\n')
     const store = memoryStore()
@@ -1374,6 +2046,471 @@ describe('Automerge session: stored copy and other tabs', () => {
     })
   })
 
+  it.each([
+    ['the first', ['first']],
+    ['the second', ['second']],
+    ['both, the first one first', ['first', 'second']],
+    ['both, the second one first', ['second', 'first']],
+  ] as const)(
+    'keeps what was typed offline in two tabs with the same page when these close: %s',
+    async (_, closing) => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      const tabs = {
+        first: client(server, 'anna', store),
+        second: client(server, 'anna', store, { timing: { retryClaimMs: 5 } }),
+      }
+      await online(tabs.first)
+      await online(tabs.second)
+      server.offline = true
+      server.disconnectAll()
+      for (const { session } of Object.values(tabs))
+        await vi.waitFor(() => expect(session.status.value.connection).toBe('offline'))
+      tabs.first.insert('end', 'von Tab 1\n')
+      tabs.second.insert('end', 'von Tab 2\n')
+      for (const tab of closing) {
+        tabs[tab].session.close()
+        await tabs[tab].session.released
+      }
+
+      server.offline = false
+      if (closing.length > 1) await online(client(server, 'anna', store))
+      const lines = () => server.text.split('\n').sort()
+      await vi.waitFor(() => expect(lines()).toEqual(['', 'Text', 'von Tab 1', 'von Tab 2']))
+      await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+    },
+  )
+
+  /** What the tabs of one browser tell each other (`leftText.ts`). */
+  function leftTexts() {
+    const listeners = new Set<(id: string) => void>()
+    return {
+      announce: (id: string) => listeners.forEach((listener) => listener(id)),
+      onAnnounced: (listener: (id: string) => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    }
+  }
+
+  /** Two tabs with the same page: `first` has the stored copy. */
+  async function twoTabs(server: FakeSyncServer, store: OfflineStore, options: ClientOptions = {}) {
+    const leftText = leftTexts()
+    const first = client(server, 'anna', store, { leftText, ...options })
+    await online(first)
+    const second = client(server, 'anna', store, { leftText, ...options })
+    await online(second)
+    return { first, second, leftText }
+  }
+
+  it('keeps the texts of several tabs without the stored copy apart', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const { first, second } = await twoTabs(server, store)
+    const third = client(server, 'anna', store)
+    await online(third)
+    server.offline = true
+    server.disconnectAll()
+    for (const { session } of [first, second, third])
+      await vi.waitFor(() => expect(session.status.value.connection).toBe('offline'))
+    second.insert('end', 'von Tab 2\n')
+    third.insert('end', 'von Tab 3\n')
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(2))
+    for (const { session } of [third, second, first]) {
+      session.close()
+      await session.released
+    }
+    // offline too: the page has all of it when it is opened again
+    const again = client(server, 'anna', store)
+    await vi.waitFor(() =>
+      expect(again.mirror.split('\n').sort()).toEqual(['', 'Text', 'von Tab 2', 'von Tab 3']),
+    )
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+  })
+
+  it('sends what another tab left without a new connection', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const { first, second } = await twoTabs(server, store)
+    // only the second tab does not reach the server any more
+    const receive = server.receive.bind(server)
+    const [, cut] = server.connections
+    server.receive = (socket, message) => {
+      if (socket !== cut!.socket) receive(socket, message)
+    }
+    second.insert('end', 'von Tab 2\n')
+    second.session.close()
+    await vi.waitFor(() => expect(server.text).toBe('Text\nvon Tab 2\n'))
+    expect(first.mirror).toBe(server.text)
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+  })
+
+  it('takes in what a crashed tab left once the user is back at any tab of the page', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const { first, second } = await twoTabs(server, store)
+    const copy = await vi.waitFor(async () => (await store.get('doc-1'))!)
+    const actorId = 'bb'.repeat(16)
+    const typed = A.change(A.load<{ content: string }>(copy.bytes, { actor: actorId }), (d) =>
+      A.splice(d, ['content'], 0, 0, 'vor dem Absturz '),
+    )
+    const documentId = typedCopyId('doc-1', actorId)
+    await store.put({ ...copy, documentId, actorId, bytes: A.save(typed) })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(first.mirror).toBe('Text\n')
+
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    visible.mockRestore()
+    await vi.waitFor(() => expect(first.mirror).toBe('vor dem Absturz Text\n'))
+    await vi.waitFor(() => expect(second.mirror).toBe(first.mirror))
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+  })
+
+  it('has a text once that the server took from the other tab without an answer', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const { first, second } = await twoTabs(server, store)
+    second.insert('end', 'vorher\n')
+    await vi.waitFor(() => expect(first.mirror).toBe('Text\nvorher\n'))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    server.connections[1]!.socket.mute()
+    second.insert('end', 'von Tab 2\n')
+    // the first tab has it from the server
+    await vi.waitFor(() => expect(first.mirror).toBe('Text\nvorher\nvon Tab 2\n'))
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+    second.session.close()
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+    await vi.waitFor(() => expect(first.session.status.value.unsynced).toBe(false))
+    expect(first.mirror).toBe('Text\nvorher\nvon Tab 2\n')
+    expect(server.text).toBe(first.mirror)
+  })
+
+  it('keeps the text another tab left before a new epoch under "Kept copies", and says so', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const leftText = leftTexts()
+    const first = client(server, 'anna', store, { leftText })
+    await online(first)
+    const second = client(server, 'anna', store)
+    await online(second)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+    second.insert('end', 'von Tab 2\n')
+    second.session.close()
+    await second.session.released
+    const [key] = await store.keptKeys()
+    server.restartWithNewEpoch('Text\nvon Git\n')
+    server.offline = false
+    await online(first)
+    await vi.waitFor(() => expect(first.session.status.value.keptVersion).toBe(1))
+    leftText.announce('doc-1')
+    await new Promise((r) => setTimeout(r, 30))
+    // once is enough
+    expect(first.session.status.value.keptVersion).toBe(1)
+    expect(await store.keptKeys()).toEqual([key])
+    expect(content((await store.get(key!))!)).toBe('Text\nvon Tab 2\n')
+    expect(server.text).toBe('Text\nvon Git\n')
+  })
+
+  it('keeps the text of a tab without the stored copy when the page is deleted', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const { second } = await twoTabs(server, store)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+    second.insert('end', 'von Tab 2\n')
+    server.deleted = true
+    server.offline = false
+    await vi.waitFor(() => expect(second.session.status.value.failure).toBe('deleted'))
+    await second.session.released
+    // beside the copy, or in it when the first tab took it in before it heard of the deletion
+    const keys = [...(await store.keys()), ...(await store.keptKeys())]
+    const texts = await Promise.all(keys.map(async (key) => content((await store.get(key))!)))
+    expect(texts).toContain('Text\nvon Tab 2\n')
+  })
+
+  it.each([true, false])(
+    'says that changes are only in the tab until they are stored beside the copy (stored: %s)',
+    async (stored) => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      const disk = {
+        ...store,
+        persistent: true,
+        put: async (copy: StoredCopy) => (await store.put(copy), stored),
+      }
+      const { second } = await twoTabs(server, disk)
+      server.offline = true
+      server.disconnectAll()
+      await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+      second.insert('end', 'von Tab 2\n')
+      expect(second.session.status.value.onlyInTab).toBe(true)
+      await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+      await new Promise((r) => setTimeout(r, 20))
+      expect(second.session.status.value.onlyInTab).toBe(stored ? undefined : true)
+    },
+  )
+
+  /** Both tabs are offline, and the second one typed something. */
+  async function typedInSecond(server: FakeSyncServer, tabs: Awaited<ReturnType<typeof twoTabs>>) {
+    server.offline = true
+    server.disconnectAll()
+    for (const { session } of [tabs.first, tabs.second])
+      await vi.waitFor(() => expect(session.status.value.connection).toBe('offline'))
+    tabs.second.insert('end', 'von Tab 2\n')
+  }
+
+  it('stores the text of a tab without the stored copy at once when the page is hidden or left', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const tabs = await twoTabs(server, store, { timing: { persistMs: 60_000 } })
+    const announced: string[] = []
+    tabs.leftText.onAnnounced((id) => announced.push(id))
+    await typedInSecond(server, tabs)
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    hidden.mockRestore()
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+    tabs.second.insert('end', 'mehr\n')
+    globalThis.dispatchEvent(new Event('beforeunload'))
+    const stored = async () => content((await store.get((await store.keptKeys())[0]!))!)
+    await vi.waitFor(async () => expect(await stored()).toBe('Text\nvon Tab 2\nmehr\n'))
+    // the browser may show the page again
+    globalThis.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }))
+    expect(announced).toEqual([])
+
+    // it was stored already
+    globalThis.dispatchEvent(new Event('pagehide'))
+    expect(announced).toEqual(['doc-1'])
+    tabs.second.insert('end', 'am Ende\n')
+    globalThis.dispatchEvent(new Event('pagehide'))
+    expect(announced).toEqual(['doc-1', 'doc-1'])
+    await vi.waitFor(async () => expect(await stored()).toContain('am Ende'))
+  })
+
+  it('leaves the text of a tab that is still open to it, so a new epoch does not double it', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const tabs = await twoTabs(server, store)
+    await typedInSecond(server, tabs)
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+    tabs.leftText.announce('doc-1')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(tabs.first.mirror).toBe('Text\n')
+    server.restartWithNewEpoch('Text\nvon Git\n')
+    server.offline = false
+    await online(tabs.first)
+    await online(tabs.second)
+    await vi.waitFor(() => expect(server.text).toContain('von Tab 2'))
+    await vi.waitFor(() => expect(tabs.first.mirror).toBe(server.text))
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+    expect(server.text.match(/von Tab 2/g)).toHaveLength(1)
+    // it was never in trouble
+    expect(tabs.first.session.status.value.keptVersion).toBeUndefined()
+  })
+
+  it('takes it in when that tab needs a while to be gone', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const slow = {
+      ...store,
+      claim: async (id: string) => {
+        const release = await store.claim(id)
+        return release && (() => void setTimeout(release, id === 'doc-1' ? 0 : 30))
+      },
+    }
+    const tabs = await twoTabs(server, slow, { timing: { leftTextMs: 20 } })
+    await typedInSecond(server, tabs)
+    tabs.second.session.close()
+    await vi.waitFor(() => expect(tabs.first.mirror).toBe('Text\nvon Tab 2\n'))
+  })
+
+  it('keeps text that came after the one it took in, and takes it in as well', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const leftText = leftTexts()
+    let write!: () => void
+    let slow: Promise<void> | null = null
+    const waiting = {
+      ...store,
+      put: async (copy: StoredCopy) => {
+        await slow
+        return store.put(copy)
+      },
+    }
+    const first = client(server, 'anna', waiting, { leftText })
+    await online(first)
+    const copy = await vi.waitFor(async () => (await store.get('doc-1'))!)
+    const actorId = 'bb'.repeat(16)
+    const documentId = typedCopyId('doc-1', actorId)
+    let typed = A.load<{ content: string }>(copy.bytes, { actor: actorId })
+    const type = async (text: string, savedAt: number) => {
+      typed = A.change(typed, (d) => A.splice(d, ['content'], 0, 0, text))
+      await store.put({ ...copy, documentId, actorId, bytes: A.save(typed), savedAt })
+    }
+    slow = new Promise((resolve) => (write = resolve))
+    await type('eins ', 1)
+    leftText.announce('doc-1')
+    await vi.waitFor(() => expect(first.mirror).toBe('eins Text\n'))
+    // the other tab stores more before the text is in the copy of the page
+    await type('zwei ', 2)
+    slow = null
+    write()
+    await vi.waitFor(() => expect(first.mirror).toBe('zwei eins Text\n'))
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+  })
+
+  it('keeps the text under its old actor until it is stored under the new one', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    let full = false
+    const disk = {
+      ...store,
+      persistent: true,
+      put: async (copy: StoredCopy) => (full ? false : (await store.put(copy), true)),
+    }
+    const tabs = await twoTabs(server, disk)
+    await typedInSecond(server, tabs)
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+    const [key] = await store.keptKeys()
+    full = true
+    // the text has a new actor now, and the server does not get it
+    server.receive = ((receive) => (socket, message) => {
+      if (message.type === 'hello') receive.call(server, socket, message)
+    })(server.receive)
+    server.restartWithNewEpoch('Text\nvon Git\n')
+    server.offline = false
+    await vi.waitFor(() => expect(tabs.second.mirror).toContain('von Git'))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(await store.keptKeys()).toEqual([key])
+    full = false
+    tabs.second.insert('end', 'x')
+    await vi.waitFor(async () => {
+      const keys = await store.keptKeys()
+      expect(keys).toHaveLength(1)
+      expect(keys).not.toEqual([key])
+    })
+  })
+
+  it('sets text beside the copy aside when it is damaged, and says so', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const disk = { ...store, put: async (copy: StoredCopy) => (await store.put(copy), true) }
+    const { first, leftText } = await twoTabs(server, disk)
+    const copy = await vi.waitFor(async () => (await store.get('doc-1'))!)
+    const damaged = { ...copy, actorId: 'b', bytes: new Uint8Array([1, 2, 3]) }
+    await store.put({ ...damaged, documentId: typedCopyId('doc-1', 'b') })
+    leftText.announce('doc-1')
+    await vi.waitFor(async () =>
+      expect(await store.keptKeys()).toEqual([refusedCopyId('doc-1', 'b')]),
+    )
+    expect(first.session.status.value.message).toMatch(/damaged/)
+  })
+
+  it('tells every tab when such text is gone, and none of a closed page', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const tabs = await twoTabs(server, store)
+    const third = client(server, 'anna', store, { leftText: tabs.leftText })
+    await online(third)
+    await typedInSecond(server, tabs)
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+    expect(third.session.status.value.leftTexts).toBeUndefined()
+    tabs.first.session.close()
+    await tabs.first.session.released
+    tabs.leftText.announce('another')
+    server.offline = false
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+    await vi.waitFor(() => expect(third.session.status.value.leftTexts).toBe(1))
+    expect(tabs.first.session.status.value.leftTexts).toBeUndefined()
+  })
+
+  it('does not count on taking such text in while the copy of the page cannot be read', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    let damaged = true
+    const disk: OfflineStore = {
+      ...store,
+      get: async (id, strict) => {
+        if (damaged && id === 'doc-1') throw new Error('unreadable')
+        return store.get(id, strict)
+      },
+    }
+    const options = { timing: { retryClaimMs: 20 } }
+    const first = client(server, 'anna', disk, options)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', 'verloren?\n')
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+    first.session.close()
+    await first.session.released
+    server.offline = false
+
+    const second = client(server, 'anna', disk, options)
+    await online(second)
+    expect(second.mirror).toBe('Text\n')
+    expect(await store.keptKeys()).toHaveLength(1)
+    expect(second.session.status.value).toMatchObject({ unreadable: true, takesIn: null })
+
+    damaged = false
+    second.insert(0, 'x')
+    await vi.waitFor(() => expect(second.session.status.value.takesIn).toBe('epoch-1'))
+    await vi.waitFor(() => expect(second.mirror).toBe('xText\nverloren?\n'))
+  })
+
+  it('does not count on taking such text in after that failed', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const leftText = leftTexts()
+    const automerge = {
+      ...A,
+      merge: () => {
+        throw new Error('does not go together')
+      },
+    }
+    const anna = client(server, 'anna', store, { leftText, automerge })
+    await online(anna)
+    const copy = await vi.waitFor(async () => (await store.get('doc-1'))!)
+    expect(anna.session.status.value.takesIn).toBe('epoch-1')
+    const documentId = typedCopyId('doc-1', 'ff'.repeat(16))
+    await store.put({ ...copy, documentId })
+    leftText.announce('doc-1')
+    await vi.waitFor(() => expect(anna.session.status.value.takesIn).toBeNull())
+    expect(await store.keptKeys()).toEqual([documentId])
+    // for the rest of the session
+    const { socket } = server.connections[0]!
+    server.disconnectAll()
+    await vi.waitFor(() => expect(server.connections[0]?.socket).not.toBe(socket))
+    await online(anna)
+    expect(anna.session.status.value.takesIn).toBeNull()
+  })
+
+  it('says which text beside the copy the page takes in', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const anna = client(server, 'anna', store)
+    const takesIn = () => anna.session.status.value.takesIn
+    expect(takesIn()).toBeUndefined()
+    await online(anna)
+    expect(takesIn()).toBe('epoch-1')
+    server.restartWithNewEpoch()
+    await vi.waitFor(() => expect(takesIn()).toBe(server.epoch))
+    server.readOnlyUsers.add('anna')
+    server.refuse(server.connections[0]!.socket, 'role-changed')
+    await vi.waitFor(() => expect(takesIn()).toBeNull())
+    server.readOnlyUsers.clear()
+    server.refuse(server.connections[0]!.socket, 'role-changed')
+    await vi.waitFor(() => expect(takesIn()).toBe(server.epoch))
+    server.deleted = true
+    server.disconnectAll(4004)
+    await vi.waitFor(() => expect(takesIn()).toBeNull())
+  })
+
   it('a second tab keeps its caret at its text when it takes in the copy of the first', async () => {
     const server = new FakeSyncServer(A, 'Kopf\nMitte\nFuß\n')
     const store = memoryStore()
@@ -1403,29 +2540,640 @@ describe('Automerge session: stored copy and other tabs', () => {
     expect(caret).toBe(second.mirror.indexOf('Mitte!') + 6)
   })
 
-  it('a second tab leaves a stored copy of another epoch alone', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
+  /** The stored copy of a page as another tab left it, which this tab gets once `free` is called. */
+  async function besideAnotherTab(
+    server: FakeSyncServer,
+    typed = '',
+    onActorChanged?: (page: RebasedPage) => void,
+  ) {
     const store = memoryStore()
     const first = client(server, 'anna', store)
     await online(first)
-    // the second tab asks for the record until it gets it: keep it out while the record changes
     let blocked = true
     const gated = { ...store, claim: async (id: string) => (blocked ? null : store.claim(id)) }
-    const second = client(server, 'anna', gated, { timing: { retryClaimMs: 0 } })
+    const second = client(server, 'anna', gated, { timing: { retryClaimMs: 0 }, onActorChanged })
     await online(second)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    if (typed) first.insert('end', typed)
     first.session.close()
-    await new Promise((r) => setTimeout(r, 5))
-    const stored = (await store.get('doc-1'))!
-    await store.put({ ...stored, epoch: 'another' })
-    blocked = false
+    await first.session.released
+    return { store, second, free: () => (blocked = false) }
+  }
 
+  it('leaves a stored copy of another epoch alone while the server cannot say which is newer', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const { store, second, free } = await besideAnotherTab(server)
+    await store.put({ ...(await store.get('doc-1'))!, epoch: 'another' })
+    free()
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
     second.insert('end', 'x')
-    await vi.waitFor(() => expect(server.text).toBe('Text\nx'))
-    await new Promise((r) => setTimeout(r, 10))
+    await new Promise((r) => setTimeout(r, 20))
     expect((await store.get('doc-1'))!.epoch).toBe('another')
     const release = await store.claim('doc-1')
     expect(release).not.toBeNull()
     release?.()
+    expect(second.session.status.value.onlyInTab).toBe(true)
+  })
+
+  it('keeps the later time of the unsynced edits of two tabs', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n')
+    const typedAt = Date.now() + 60_000
+    await store.put({ ...(await store.get('doc-1'))!, typedAt })
+    second.insert(0, 'x')
+    free()
+    await vi.waitFor(() => expect(second.session.getText()).toBe('xText\nvon Tab 1\n'))
+    await vi.waitFor(async () => {
+      const stored = (await store.get('doc-1'))!
+      expect(content(stored)).toBe('xText\nvon Tab 1\n')
+      expect(stored.typedAt).toBe(typedAt)
+    })
+  })
+
+  it('applies the edits of a stored copy that it gets after a new epoch started', async () => {
+    const server = new FakeSyncServer(A, 'Zeile 1\nZeile 2\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    // later than what this tab types below
+    const typedAt = Date.now() + 60_000
+    await store.put({ ...(await store.get('doc-1'))!, typedAt })
+    server.restartWithNewEpoch('von Git\nZeile 1\nZeile 2\n')
+    server.offline = false
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Git'))
+    await online(second)
+    free()
+    second.insert(0, 'x')
+    await vi.waitFor(() => expect(server.text).toBe('xvon Git\nZeile 1\nZeile 2\nvon Tab 1\n'))
+    expect(second.mirror).toBe(server.text)
+    // the later time of the two tabs
+    expect(changed.at(-1)!.typedAt).toBe(typedAt)
+    await vi.waitFor(async () => {
+      const stored = (await store.get('doc-1'))!
+      expect(stored.epoch).toBe(server.epoch)
+      expect(content(stored)).toBe(server.text)
+    })
+  })
+
+  it('knows no time for such a copy without edits left', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    const stored = (await store.get('doc-1'))!
+    const undone = A.change(
+      A.load<{ content: string }>(stored.bytes, { actor: stored.actorId }),
+      (d) => A.splice(d, ['content'], 'Text\n'.length, 'von Tab 1\n'.length),
+    )
+    await store.put({ ...stored, bytes: A.save(undone) })
+    server.restartWithNewEpoch('Neu\n')
+    server.offline = false
+    await vi.waitFor(() => expect(second.session.getText()).toBe('Neu\n'))
+    await online(second)
+    // this tab has edits of its own that the server did not confirm
+    server.connections.at(-1)!.socket.mute()
+    changed.length = 0
+    second.insert(0, 'x')
+    free()
+    await vi.waitFor(() => expect(changed).toHaveLength(1))
+    expect(second.session.status.value.unsynced).toBe(true)
+    expect(changed[0]).toMatchObject({ text: 'xNeu\n', typedAt: undefined })
+  })
+
+  it('tells of the later edits its actor has synced when it takes over older ones', async () => {
+    const server = new FakeSyncServer(A, 'Zeile 1\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: 1_000 })
+    server.restartWithNewEpoch('von Git\nZeile 1\n')
+    server.offline = false
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Git'))
+    await online(second)
+    const before = Date.now()
+    second.insert(0, 'x')
+    await vi.waitFor(() => expect(server.text).toBe('xvon Git\nZeile 1\n'))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    free()
+    // the session asks for the copy when it stores something
+    second.session.setLocalSelections([])
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Tab 1'))
+    expect(changed.at(-1)!.typedAt).toBeGreaterThanOrEqual(before)
+    // of the unsynced edits, only the older one is left
+    await vi.waitFor(() => expect(server.text).toBe('xvon Git\nZeile 1\nvon Tab 1\n'))
+  })
+
+  it('tells only of the edits since the new epoch when it takes over older ones', async () => {
+    const server = new FakeSyncServer(A, 'Zeile 1\n')
+    const changed: RebasedPage[] = []
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n', (page) =>
+      changed.push(page),
+    )
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: 1_000 })
+    server.offline = false
+    await online(second)
+    second.insert(0, 'x')
+    await vi.waitFor(() => expect(server.text).toBe('xZeile 1\n'))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    // what it typed belongs to the actor of the epoch before
+    server.restartWithNewEpoch('von Git\nxZeile 1\n')
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Git'))
+    await online(second)
+    free()
+    await vi.waitFor(() => expect(second.session.getText()).toContain('von Tab 1'))
+    expect(changed.at(-1)!.typedAt).toBe(1_000)
+  })
+
+  it('does not know the time of the edits when the other tab did not know that of its own', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n')
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: undefined })
+    second.insert(0, 'x')
+    free()
+    await vi.waitFor(() => expect(second.session.getText()).toBe('xText\nvon Tab 1\n'))
+    // later than any other time
+    await vi.waitFor(async () => expect((await store.get('doc-1'))!.typedAt).toBe(Infinity))
+  })
+
+  for (const durable of [true, false]) {
+    it(`sets such a copy without server heads aside (${durable ? 'stored' : 'only in memory, so it also stays'})`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const { store, second, free } = await besideAnotherTab(server, 'von Tab 1\n')
+      const stored = (await store.get('doc-1'))!
+      await store.put({ ...stored, serverHeads: [], serverHeadsUnusable: true })
+      const put = vi.spyOn(second.store, 'put')
+      put.mockImplementation(async (copy) => (await store.put(copy), durable))
+      server.restartWithNewEpoch('Neu\n')
+      server.offline = false
+      await vi.waitFor(() => expect(second.session.getText()).toBe('Neu\n'))
+      await online(second)
+      free()
+      second.insert('end', 'x')
+      const aside = refusedCopyId('doc-1', stored.actorId)
+      await vi.waitFor(async () =>
+        expect(content((await store.get(aside))!)).toBe('Text\nvon Tab 1\n'),
+      )
+      await vi.waitFor(() => expect(second.session.status.value.message).toBeTruthy())
+      expect(server.text).not.toContain('von Tab 1')
+      await new Promise((r) => setTimeout(r, 20))
+      expect((await store.get('doc-1'))!.epoch).toBe(durable ? server.epoch : stored.epoch)
+    })
+  }
+})
+
+describe('Automerge session: a stored copy that cannot be used', () => {
+  const DAMAGED = new Uint8Array([1, 2, 3, 4])
+
+  /** A stored copy with an edit the server does not have; the server is reachable again. */
+  async function offlineEdit(server: FakeSyncServer, store: OfflineStore) {
+    const first = client(server, 'anna', store)
+    await online(first)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
+    first.insert('end', 'nicht verloren\n')
+    first.session.close()
+    await first.session.released
+    server.offline = false
+    return (await store.get('doc-1'))!
+  }
+
+  /** `store` in a browser that stores (`persistent`), whose reads of the page fail at first. */
+  function unreadableStore(store: OfflineStore) {
+    const state = { broken: true }
+    const failing: OfflineStore = {
+      ...store,
+      persistent: true,
+      put: async (copy) => (await store.put(copy), true),
+      get: async (id, strict) => {
+        if (!state.broken || id !== 'doc-1') return store.get(id, strict)
+        if (strict) throw new Error('read failed')
+        return undefined
+      },
+    }
+    return { failing, state }
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  for (const when of ['at the start', 'when it gets the claim later']) {
+    it(`keeps a damaged copy aside, tells it, and the page is stored again (${when})`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      const stored = await offlineEdit(server, store)
+      await store.put({ ...stored, bytes: DAMAGED })
+      let blocked = when !== 'at the start'
+      const durable: OfflineStore = {
+        ...store,
+        claim: async (id) => (blocked ? null : store.claim(id)),
+        put: async (copy) => (await store.put(copy), true),
+      }
+      const second = client(server, 'anna', durable, { timing: { retryClaimMs: 0 } })
+      const { session } = second
+      await online(second)
+      blocked = false
+      second.insert(0, 'neu ')
+      await vi.waitFor(() => expect(server.text).toBe('neu Text\n'))
+      await vi.waitFor(async () => expect(content((await store.get('doc-1'))!)).toBe('neu Text\n'))
+      const kept = await store.get(refusedCopyId('doc-1', stored.actorId))
+      expect(kept!.bytes).toEqual(DAMAGED)
+      expect(session.status.value.message).toContain('damaged')
+      expect(session.status.value.message).toContain('Kept copies')
+      expect(session.status.value.keptVersion).toBe(1)
+      expect(session.status.value.unreadable).toBeUndefined()
+    })
+  }
+
+  it('writes nothing over a damaged copy that it cannot set aside', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    const stored = await offlineEdit(server, store)
+    await store.put({ ...stored, bytes: DAMAGED })
+    const full: OfflineStore = {
+      ...store,
+      put: async (copy) => {
+        if (!copy.documentId.includes('refused:')) await store.put(copy)
+        return false
+      },
+    }
+    const second = client(server, 'anna', full, { timing: { retryClaimMs: 0 } })
+    await online(second)
+    second.insert(0, 'neu ')
+    await vi.waitFor(() => expect(server.text).toBe('neu Text\n'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect((await store.get('doc-1'))!.bytes).toEqual(DAMAGED)
+    expect(second.session.status.value).toMatchObject({ unreadable: true })
+    expect(second.session.status.value.message).toContain('damaged')
+    expect(second.session.status.value.message).not.toContain('Kept copies')
+  })
+
+  it('says while a copy cannot be read, and stores what is typed meanwhile beside it', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await offlineEdit(server, store)
+    const { failing, state } = unreadableStore(store)
+    const second = client(server, 'anna', failing, { timing: { retryClaimMs: 5 } })
+    await online(second)
+    expect(second.session.status.value.unreadable).toBe(true)
+    expect(second.session.status.value.message).toContain('cannot read')
+
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+    second.insert(0, 'offline ')
+    await vi.waitFor(async () => {
+      const [key] = await store.keptKeys()
+      expect(content((await store.get(key!))!)).toBe('offline Text\n')
+    })
+    await vi.waitFor(() => expect(second.session.status.value.onlyInTab).toBeUndefined())
+    expect(content((await store.get('doc-1'))!)).toBe('Text\nnicht verloren\n')
+
+    state.broken = false
+    await vi.waitFor(async () =>
+      expect(content((await store.get('doc-1'))!)).toBe('offline Text\nnicht verloren\n'),
+    )
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+    expect(second.session.status.value.unreadable).toBeUndefined()
+    expect(second.session.status.value.message).toBeUndefined()
+    server.offline = false
+    await vi.waitFor(() => expect(server.text).toBe('offline Text\nnicht verloren\n'))
+  })
+
+  it('stores what is typed beside the record while the browser refuses the claim', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await offlineEdit(server, store)
+    let refused = 0
+    let broken = true
+    const failing: OfflineStore = {
+      ...store,
+      persistent: true,
+      put: async (copy) => (await store.put(copy), true),
+      claim: async (id) => {
+        if (!broken) return store.claim(id)
+        refused += 1
+        throw new DOMException('denied', 'SecurityError')
+      },
+    }
+    const second = client(server, 'anna', failing, { timing: { retryClaimMs: 5 } })
+    await online(second)
+    expect(second.session.status.value.unreadable).toBe(true)
+
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+    second.insert(0, 'offline ')
+    await vi.waitFor(async () => {
+      const [key] = await store.keptKeys()
+      expect(content((await store.get(key!))!)).toBe('offline Text\n')
+    })
+    expect(content((await store.get('doc-1'))!)).toBe('Text\nnicht verloren\n')
+    // the claim is asked for again and again, but only the first failure is logged
+    await vi.waitFor(() => expect(refused).toBeGreaterThan(4))
+    expect(
+      vi
+        .mocked(console.error)
+        .mock.calls.filter(([text]) => String(text).includes('could not claim')),
+    ).toHaveLength(1)
+
+    broken = false
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+    expect(second.session.status.value.unreadable).toBeUndefined()
+    server.offline = false
+    await vi.waitFor(() => expect(server.text).toBe('offline Text\nnicht verloren\n'))
+  })
+
+  it('removes the text stored beside it once the server has it', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await offlineEdit(server, store)
+    const { failing } = unreadableStore(store)
+    const second = client(server, 'anna', failing)
+    await online(second)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+    second.insert(0, 'offline ')
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+    server.offline = false
+    await vi.waitFor(() => expect(server.text).toBe('offline Text\n'))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    second.session.close()
+    await second.session.released
+    expect(await store.keptKeys()).toEqual([])
+    expect(content((await store.get('doc-1'))!)).toBe('Text\nnicht verloren\n')
+  })
+
+  for (const durable of [true, false]) {
+    it(`keeps the text stored beside it when the server refuses the actor (${durable ? 'stored' : 'the disk is full by then'})`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      await offlineEdit(server, store)
+      const { failing } = unreadableStore(store)
+      const second = client(server, 'anna', {
+        ...failing,
+        put: async (copy) => {
+          // a full disk takes only what is there already
+          if (!durable && !copy.documentId.includes('.typed:')) return false
+          await store.put(copy)
+          return true
+        },
+      })
+      await online(second)
+      server.offline = true
+      server.disconnectAll()
+      await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+      second.insert(0, 'offline ')
+      await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+      const typed = (await store.get((await store.keptKeys())[0]!))!
+      server.foreignActors.add(typed.actorId)
+      server.offline = false
+      await vi.waitFor(() => expect(second.session.getText()).toBe('Text\n'))
+      await online(second)
+      second.insert('end', 'x')
+      await vi.waitFor(() => expect(server.text).toBe('Text\nx'))
+      // else it would store this edit beside the record as well
+      await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+      second.session.close()
+      await second.session.released
+      const keys = await store.keptKeys()
+      expect(keys).toEqual([
+        durable ? refusedCopyId('doc-1', typed.actorId) : typedCopyId('doc-1', typed.actorId),
+      ])
+      expect(content((await store.get(keys[0]!))!)).toBe('offline Text\n')
+    })
+  }
+
+  for (const when of ['at the start', 'when it gets the claim later']) {
+    it(`does not take one failure to load a copy for damage (${when})`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      const stored = await offlineEdit(server, store)
+      let blocked = when !== 'at the start'
+      let failures = 1
+      const gated = { ...store, claim: async (id: string) => (blocked ? null : store.claim(id)) }
+      const load = A.load
+      const flaky = {
+        ...A,
+        load: ((bytes: Uint8Array, options: never) => {
+          if (bytes.length === stored.bytes.length && failures-- > 0) throw new Error('no memory')
+          return load(bytes, options)
+        }) as typeof A.load,
+      } as typeof Automerge
+      const second = client(server, 'anna', gated, {
+        automerge: flaky,
+        timing: { retryClaimMs: 0 },
+      })
+      await online(second)
+      blocked = false
+      second.insert(0, 'neu ')
+      await vi.waitFor(() => expect(server.text).toBe('neu Text\nnicht verloren\n'))
+      expect(failures).toBeLessThan(1)
+      expect(await store.keptKeys()).toEqual([])
+      expect(second.session.status.value.message).toBeUndefined()
+    })
+  }
+
+  /** The record as it is, and beside it what a session typed offline while it was unreadable. */
+  async function typedBeside(server: FakeSyncServer, store: OfflineStore, text = 'offline ') {
+    await offlineEdit(server, store)
+    const { failing } = unreadableStore(store)
+    const second = client(server, 'anna', failing)
+    await online(second)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+    second.insert(0, text)
+    second.session.close()
+    await second.session.released
+    expect(await store.keptKeys()).toHaveLength(1)
+    return (await store.get((await store.keptKeys())[0]!))!
+  }
+
+  it('takes in at the next start what was typed beside the record, also offline', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await typedBeside(server, store)
+    const durable = { ...store, put: async (c: StoredCopy) => (await store.put(c), true) }
+    const third = client(server, 'anna', durable)
+    await vi.waitFor(() => expect(third.mirror).toBe('offline Text\nnicht verloren\n'))
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+    expect(content((await store.get('doc-1'))!)).toBe('offline Text\nnicht verloren\n')
+    expect(third.session.status.value.leftTexts).toBe(1)
+    expect(third.session.status.value.keptVersion).toBeUndefined()
+    server.offline = false
+    await vi.waitFor(() => expect(server.text).toBe('offline Text\nnicht verloren\n'))
+  })
+
+  it('does not know the time of its edits either when only that of the text beside them is known', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await typedBeside(server, store)
+    await store.put({ ...(await store.get('doc-1'))!, typedAt: undefined })
+    const third = client(server, 'anna', store)
+    await vi.waitFor(() => expect(third.mirror).toBe('offline Text\nnicht verloren\n'))
+    await vi.waitFor(async () => expect((await store.get('doc-1'))!.typedAt).toBe(Infinity))
+  })
+
+  for (const when of ['before', 'after']) {
+    it(`does not double what others wrote when a new epoch starts ${when} the page opens with it`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      await offlineEdit(server, store)
+      // the text typed beside the record knows more of the server than the record
+      const bob = client(server, 'bob')
+      await online(bob)
+      bob.insert('end', 'BOB\n')
+      await vi.waitFor(() => expect(server.text).toBe('Text\nBOB\n'))
+      const second = client(server, 'anna', unreadableStore(store).failing)
+      await online(second)
+      expect(second.session.getText()).toBe('Text\nBOB\n')
+      server.offline = true
+      server.disconnectAll()
+      await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+      second.insert(0, 'offline ')
+      second.session.close()
+      await second.session.released
+      bob.session.close()
+
+      if (when === 'before') server.restartWithNewEpoch()
+      const third = client(server, 'anna', store)
+      await vi.waitFor(() => expect(third.session.getText()).toContain('offline '))
+      if (when === 'after') server.restartWithNewEpoch()
+      server.offline = false
+      await online(third)
+      await vi.waitFor(() => expect(server.text).toContain('offline '))
+      await vi.waitFor(() => expect(third.session.status.value.unsynced).toBe(false))
+      expect(server.text.match(/BOB/g)).toHaveLength(1)
+      expect(server.text.match(/nicht verloren/g)).toHaveLength(1)
+      expect(server.text.match(/offline /g)).toHaveLength(1)
+    })
+  }
+
+  it('takes it in as well when the record can be read only later', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await typedBeside(server, store)
+    server.offline = false
+    const { failing, state } = unreadableStore(store)
+    const third = client(server, 'anna', failing, { timing: { retryClaimMs: 5 } })
+    await online(third)
+    state.broken = false
+    await vi.waitFor(() => expect(server.text).toBe('offline Text\nnicht verloren\n'))
+    await vi.waitFor(async () => expect(await store.keptKeys()).toEqual([]))
+  })
+
+  it('leaves it when the user may only read the page now', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await typedBeside(server, store)
+    await store.delete('doc-1')
+    server.readOnlyUsers.add('anna')
+    server.offline = false
+    const third = client(server, 'anna', store)
+    await online(third)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(third.session.getText()).toBe('Text\n')
+    expect(await store.keptKeys()).toHaveLength(1)
+  })
+
+  it('keeps what was typed beside the record until the page with it is stored', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await typedBeside(server, store)
+    const full = { ...store, persistent: true, put: async () => false }
+    const third = client(server, 'anna', full)
+    await vi.waitFor(() => expect(third.mirror).toContain('offline '))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(await store.keptKeys()).toHaveLength(1)
+  })
+
+  for (const [why, account, epoch, taken] of [
+    ['the same account', 'anna', undefined, true],
+    ['another account', 'ben', undefined, false],
+    ['another epoch', 'anna', 'another', false],
+  ] as const) {
+    it(`${taken ? 'takes in' : 'leaves'} such text of ${why} when the page starts from the server`, async () => {
+      const server = new FakeSyncServer(A, 'Text\n')
+      const store = memoryStore()
+      const typed = await typedBeside(server, store)
+      if (epoch) await store.put({ ...typed, epoch })
+      // no record in use: the server says who this is
+      await store.delete('doc-1')
+      server.offline = false
+      const durable = { ...store, put: async (c: StoredCopy) => (await store.put(c), true) }
+      const third = client(server, 'anna', durable, { account })
+      await online(third)
+      await new Promise((r) => setTimeout(r, 200))
+      expect(server.text).toBe(taken ? 'offline Text\n' : 'Text\n')
+      expect(await store.keptKeys()).toHaveLength(taken ? 0 : 1)
+    })
+  }
+
+  it('does not say it any more in a second tab once the first one has the record', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await offlineEdit(server, store)
+    const { failing, state } = unreadableStore(store)
+    const second = client(server, 'anna', failing, { timing: { retryClaimMs: 5 } })
+    await online(second)
+    expect(second.session.status.value.unreadable).toBe(true)
+    const release = await vi.waitFor(async () => {
+      const claim = await store.claim('doc-1')
+      expect(claim).not.toBeNull()
+      return claim!
+    })
+    state.broken = false
+    await vi.waitFor(() => expect(second.session.status.value.unreadable).toBeUndefined())
+    expect(second.session.status.value.message).toBeUndefined()
+    release()
+  })
+
+  it('still removes the text typed beside the record when another tab has that by now', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await offlineEdit(server, store)
+    const { failing } = unreadableStore(store)
+    const second = client(server, 'anna', failing, { timing: { retryClaimMs: 5 } })
+    await online(second)
+    server.offline = true
+    server.disconnectAll()
+    await vi.waitFor(() => expect(second.session.status.value.connection).toBe('offline'))
+    second.insert(0, 'eins ')
+    await vi.waitFor(async () => expect(await store.keptKeys()).toHaveLength(1))
+    await vi.waitFor(async () => expect(await store.claim('doc-1')).not.toBeNull())
+    await vi.waitFor(() => expect(second.session.status.value.unreadable).toBeUndefined())
+    // what is typed now is stored there as well
+    second.insert(0, 'zwei ')
+    await vi.waitFor(async () =>
+      expect(content((await store.get((await store.keptKeys())[0]!))!)).toBe('zwei eins Text\n'),
+    )
+    server.offline = false
+    await vi.waitFor(() => expect(server.text).toBe('zwei eins Text\n'))
+    await vi.waitFor(() => expect(second.session.status.value.unsynced).toBe(false))
+    second.session.close()
+    await second.session.released
+    expect(await store.keptKeys()).toEqual([])
+  })
+
+  it('says it also when it starts without the server', async () => {
+    const server = new FakeSyncServer(A, 'Text\n')
+    const store = memoryStore()
+    await offlineEdit(server, store)
+    server.offline = true
+    const second = client(server, 'anna', unreadableStore(store).failing)
+    await vi.waitFor(() => expect(second.session.status.value.unreadable).toBe(true))
+    expect(second.session.status.value.message).toContain('cannot read')
   })
 })
 
@@ -1470,23 +3218,23 @@ describe('rebaseChanges', () => {
     )
   })
 
-  it('puts a change whose removed text changed next to its context, not at the old position', () => {
+  it('puts a change next to the other version of what it replaced, not at the old position', () => {
     const base = 'Anfang\nApfel und Birne\nEnde'
     const from = base.indexOf('Birne')
     const unsynced = [{ from, to: from + 5, insert: 'Kirsche' }]
     const target = 'Viel neuer Text davor.\nAnfang\nApfel und Banane\nEnde'
     expect(applyChanges(target, rebaseChanges(base, unsynced, target))).toBe(
-      'Viel neuer Text davor.\nAnfang\nApfel und Kirsche\nBanane\nEnde',
+      'Viel neuer Text davor.\nAnfang\nApfel und Kirsche Banane\nEnde',
     )
   })
 
-  it('puts it before its following context when the preceding one is gone', () => {
+  it('puts it before the other version also when the text around it is gone', () => {
     const base = 'Anfang\nApfel und Birne\nEnde'
     const from = base.indexOf('Birne')
     const unsynced = [{ from, to: from + 5, insert: 'Kirsche' }]
     const target = 'Ganz anders: Banane\nEnde'
     expect(applyChanges(target, rebaseChanges(base, unsynced, target))).toBe(
-      'Ganz anders: Banane\nKirsche\nEnde',
+      'Kirsche Ganz anders: Banane\nEnde',
     )
   })
 
@@ -1497,88 +3245,6 @@ describe('rebaseChanges', () => {
     const result = applyChanges(target, rebaseChanges(base, unsynced, target))
     expect(result).toContain('B')
     expect(result).toContain('X')
-  })
-
-  it('follows a rename and moves the stored copy to the new id', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const renamed: string[] = []
-    const anna = client(server, 'anna', memoryStore(), { onRenamed: (id) => renamed.push(id) })
-    await online(anna)
-    anna.insert('end', 'mehr\n')
-    await vi.waitFor(() => expect(server.text).toBe('Text\nmehr\n'))
-    server.rename('doc-2')
-    await vi.waitFor(() => expect(renamed).toEqual(['doc-2']))
-    // the session may still count as online here: wait for the hello of the new connection
-    await vi.waitFor(() =>
-      expect(server.connections.at(-1)?.socket.sent[0]).toMatchObject({
-        type: 'hello',
-        documentId: 'doc-2',
-        epoch: 'epoch-1',
-      }),
-    )
-    await online(anna)
-    anna.insert('end', 'danach\n')
-    await vi.waitFor(() => expect(server.text).toBe('Text\nmehr\ndanach\n'))
-    await vi.waitFor(async () => expect(await anna.store.keys()).toEqual(['doc-2']))
-    expect((await anna.store.get('doc-2'))!.epoch).toBe('epoch-1')
-  })
-
-  it('moves the copies set aside along with a rename', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const kept = A.save(A.from({ content: 'Alt\n' }))
-    await store.put({
-      documentId: refusedCopyId('doc-1', 'ab'.repeat(16)),
-      epoch: 'epoch-0',
-      actorId: 'ab'.repeat(16),
-      bytes: kept,
-      serverHeads: [],
-      savedAt: 1,
-    })
-    const anna = client(server, 'anna', store)
-    await online(anna)
-    anna.insert('end', 'mehr\n')
-    await vi.waitFor(async () => expect(await store.get('doc-1')).toBeDefined())
-    server.rename('doc-2')
-    await vi.waitFor(async () => expect(await store.keys()).toContain('doc-2'))
-    await vi.waitFor(async () =>
-      expect(await store.keptKeys()).toEqual([refusedCopyId('doc-2', 'ab'.repeat(16))]),
-    )
-    expect(content((await store.get(refusedCopyId('doc-2', 'ab'.repeat(16))))!)).toBe('Alt\n')
-  })
-
-  it('brings offline edits of a document that moved meanwhile to its new id', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const first = client(server, 'anna', store)
-    await online(first)
-    server.offline = true
-    server.disconnectAll()
-    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
-    first.insert('end', 'offline\n')
-    first.session.close()
-    await vi.waitFor(async () =>
-      expect(A.load<{ content: string }>((await store.get('doc-1'))!.bytes).content).toBe(
-        'Text\noffline\n',
-      ),
-    )
-
-    // the page moves while the client is offline
-    server.offline = false
-    server.rename('doc-2')
-    server.externalEdit((t) => t.replace('Text', 'Link geändert'))
-
-    const renamed: string[] = []
-    const again = client(server, 'anna', store, {
-      documentId: 'doc-1',
-      onRenamed: (id) => renamed.push(id),
-    })
-    await again.session.ready
-    expect(again.session.getText()).toBe('Text\noffline\n')
-    await vi.waitFor(() => expect(server.text).toBe('Link geändert\noffline\n'))
-    expect(again.session.getText()).toBe('Link geändert\noffline\n')
-    expect(renamed).toEqual(['doc-2'])
-    await vi.waitFor(async () => expect(await store.keys()).toEqual(['doc-2']))
   })
 
   it('writes a pending change at once when the page is hidden', async () => {
@@ -1599,49 +3265,5 @@ describe('rebaseChanges', () => {
     await vi.waitFor(async () =>
       expect(A.load<{ content: string }>((await store.get('doc-1'))!.bytes).content).toBe('Text!'),
     )
-  })
-
-  it('opened by its old id, picks up a copy that was re-keyed already', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const first = client(server, 'anna', store)
-    await online(first)
-    server.offline = true
-    server.disconnectAll()
-    await vi.waitFor(() => expect(first.session.status.value.connection).toBe('offline'))
-    first.insert('end', 'offline\n')
-    first.session.close()
-    await vi.waitFor(async () => expect(await store.keys()).toEqual(['doc-1']))
-    server.offline = false
-    server.rename('doc-2')
-    // the tree's rescue moved the copy before the page opened
-    const copy = (await store.get('doc-1'))!
-    await store.put({ ...copy, documentId: 'doc-2' })
-    await store.delete('doc-1')
-
-    const again = client(server, 'anna', store, { documentId: 'doc-1' })
-    await vi.waitFor(() => expect(server.text).toBe('Text\noffline\n'))
-    expect(again.session.getText()).toBe('Text\noffline\n')
-    expect(again.mirror).toBe('Text\noffline\n')
-    await vi.waitFor(async () => expect(await store.keys()).toEqual(['doc-2']))
-  })
-
-  it('keeps the copy under the old id while another tab holds the new one', async () => {
-    const server = new FakeSyncServer(A, 'Text\n')
-    const store = memoryStore()
-    const anna = client(server, 'anna', store)
-    await online(anna)
-    const blocker = await store.claim('doc-2')
-    server.rename('doc-2')
-    await online(anna)
-    anna.insert('end', 'x')
-    await vi.waitFor(() => expect(server.text).toBe('Text\nx'))
-    await vi.waitFor(async () =>
-      expect(A.load<{ content: string }>((await store.get('doc-1'))!.bytes).content).toBe(
-        'Text\nx',
-      ),
-    )
-    expect(await store.get('doc-2')).toBeUndefined()
-    blocker?.()
   })
 })

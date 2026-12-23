@@ -14,7 +14,7 @@ import { LabelMotion } from './labelMotion'
 import { WrapCarries } from './wrapCarry'
 import type { Carried } from './wrapCarry'
 import type { Box } from './labelMotion'
-import { GHOST_OPACITY, GONE, remoteSelections, setPeers } from './remoteCursors'
+import { GHOST_OPACITY, GONE, remoteSelections, setPeers } from './remotePeers'
 
 /**
  * Remote cursors (and their name flags) glide to a new place instead of jumping: an ease-out
@@ -575,7 +575,7 @@ class CursorGlider {
       this.fading.appendChild(copy)
       // faint for a ghost: the copy has its classes
       const from = getComputedStyle(copy).opacity || '1'
-      copy
+      void copy
         .animate([{ opacity: from }, { opacity: 0 }], {
           duration: FADE_OUT_MS,
           easing: 'linear',

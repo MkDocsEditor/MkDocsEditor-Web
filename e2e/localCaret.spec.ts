@@ -1,13 +1,14 @@
 import { expect, test } from './fixtures'
+import { agentToken, callTool } from './agentTools'
 import {
-  backendRequest,
   createDocument,
   editorText,
   openEditor,
+  serverFeatures,
   testName,
   userPage,
 } from './helpers'
-import { BACKEND_URL, USERS } from './ports'
+import { USERS } from './ports'
 
 /** Calls a tool of the wiki MCP with `token`: its structured result and its text. */
 async function tool(
@@ -15,23 +16,7 @@ async function tool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<{ revision?: string; text: string }> {
-  const answer = await fetch(`${BACKEND_URL}/mcp`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name, arguments: args },
-    }),
-  })
-  const body = await answer.text()
-  expect(answer.ok, body).toBe(true)
-  expect(body).not.toContain('"isError":true')
+  const body = await callTool(token, name, args)
   // a JSON answer, or one event of a stream
   const json = JSON.parse(body.startsWith('{') ? body : body.slice(body.indexOf('{'))) as {
     result?: { structuredContent?: { revision?: string }; content?: { text?: string }[] }
@@ -67,17 +52,8 @@ test('the own caret stays where it is while an agent edits the page live', async
   browser,
 }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', 'the same on every screen')
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  test.skip(!info.features?.includes('agent-focus'), 'the backend has no agent focus yet')
-  const created = await backendRequest(
-    'POST',
-    '/account/tokens/',
-    { name: testName('Agent neben mir', testInfo), scope: 'write', expiresInDays: 1 },
-    USERS.alice,
-  )
-  const { token } = (await created.json()) as { token: string }
+  test.skip(!(await serverFeatures()).includes('agent-focus'), 'the backend has no agent focus yet')
+  const token = await agentToken(testName('Agent neben mir', testInfo), USERS.alice)
   const id = await createDocument(testName('Cursor bleibt', testInfo))
   let { revision } = await tool(token, 'edit_document', {
     document: id,
@@ -157,17 +133,8 @@ test('the own caret goes a line up into text an agent is still typing out', asyn
   browser,
 }, testInfo) => {
   test.skip(testInfo.project.name !== 'desktop', 'the same on every screen')
-  const info = (await (await fetch(`${BACKEND_URL}/server-info/`)).json()) as {
-    features?: string[]
-  }
-  test.skip(!info.features?.includes('agent-focus'), 'the backend has no agent focus yet')
-  const created = await backendRequest(
-    'POST',
-    '/account/tokens/',
-    { name: testName('Agent tippt', testInfo), scope: 'write', expiresInDays: 1 },
-    USERS.alice,
-  )
-  const { token } = (await created.json()) as { token: string }
+  test.skip(!(await serverFeatures()).includes('agent-focus'), 'the backend has no agent focus yet')
+  const token = await agentToken(testName('Agent tippt', testInfo), USERS.alice)
   const id = await createDocument(testName('Hoch in Verborgenes', testInfo))
   await tool(token, 'edit_document', {
     document: id,

@@ -5,7 +5,7 @@ import { ref } from 'vue'
 import { localLabel } from '@/services/localItems'
 import { localTreeItem } from '@/services/treeIndex'
 import { useItemActionsStore } from '@/stores/itemActions'
-import { treeItemOf, useLocalPagesStore } from '@/stores/localPages'
+import { nameOf as currentName, treeItemOf, useLocalPagesStore } from '@/stores/localPages'
 import { useTreeStore } from '@/stores/tree'
 import type { StagedPage } from '@/sync/pageQueue'
 
@@ -22,8 +22,15 @@ const localPages = useLocalPagesStore()
 const tree = useTreeStore()
 const actions = useItemActionsStore()
 
+/** The name a page or folder was created with. */
 const nameOf = (record: StagedPage) =>
   (record.path.split('/').pop() ?? record.path).replace(/\.md$/i, '')
+
+const STUCK: Record<NonNullable<StagedPage['stuck']>, string> = {
+  'too-large': 'the changes are too large for the server',
+  'read-only': 'you can only read this page now',
+  refused: 'the server refused the connection for this page',
+}
 
 function text(record: StagedPage): string {
   const what = record.type === 'section' ? 'folder' : 'page'
@@ -101,6 +108,14 @@ function discard(record: StagedPage): void {
         {{ record.reason === 'page-deleted' ? 'Create again' : 'Try again' }}
       </v-btn>
       <v-btn
+        v-if="localPages.canRename(record)"
+        size="small"
+        data-testid="local-page-notice-rename"
+        @click="actions.renameLocal(record)"
+      >
+        Rename…
+      </v-btn>
+      <v-btn
         v-if="record.type === 'document'"
         size="small"
         :to="{ name: 'document', params: { id: record.reservationId } }"
@@ -108,7 +123,7 @@ function discard(record: StagedPage): void {
         Open
       </v-btn>
       <v-btn
-        v-if="record.type === 'document' && record.reason !== 'lost'"
+        v-if="record.type === 'document' && !['lost', 'unreadable'].includes(record.reason ?? '')"
         size="small"
         data-testid="local-page-notice-save"
         @click="localPages.saveAsFile(record)"
@@ -122,6 +137,46 @@ function discard(record: StagedPage): void {
         @click="discard(record)"
       >
         Discard…
+      </v-btn>
+    </v-card-actions>
+  </v-card>
+  <v-card
+    v-for="record in localPages.stuck"
+    :key="record.reservationId"
+    class="mb-2"
+    elevation="3"
+    data-testid="stuck-page-notice"
+  >
+    <v-card-text class="d-flex align-start ga-2 pb-0">
+      <span class="flex-grow-1 text-body-medium">
+        The latest text of “{{ currentName(record) }}” is not on the server:
+        {{ STUCK[record.stuck!] }}. It is still in this browser.
+      </span>
+      <v-btn
+        :icon="mdiClose"
+        size="x-small"
+        variant="text"
+        aria-label="Close"
+        @click="localPages.closeStuck(record.reservationId)"
+      />
+    </v-card-text>
+    <v-card-actions class="flex-wrap">
+      <v-btn
+        size="small"
+        data-testid="stuck-page-notice-retry"
+        @click="localPages.sendStuck(record.reservationId)"
+      >
+        Try again
+      </v-btn>
+      <v-btn size="small" :to="{ name: 'document', params: { id: record.reservationId } }">
+        Open
+      </v-btn>
+      <v-btn
+        size="small"
+        data-testid="stuck-page-notice-save"
+        @click="localPages.saveAsFile(record)"
+      >
+        Save as file
       </v-btn>
     </v-card-actions>
   </v-card>

@@ -5,6 +5,7 @@ const REASONS: Record<string, string> = {
   'page-deleted': 'Deleted on the server since it was created',
   'too-long': 'Too long for the server',
   lost: 'Not in this browser any more',
+  unreadable: 'Its text in this browser is damaged',
   'invalid-document': 'The server cannot take this page',
   'foreign-actor': 'Written in another account',
   'not-allowed': 'You may not create it',
